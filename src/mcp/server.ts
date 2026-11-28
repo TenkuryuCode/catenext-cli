@@ -80,17 +80,28 @@ export function inferPlatformFromClientName(name: string | undefined): PlatformI
   return undefined;
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control chars from untrusted MCP clientInfo
+const CLIENT_INFO_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+
+function sanitizeClientInfoField(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(CLIENT_INFO_CONTROL_CHARS_RE, "").trim().slice(0, maxLen).trim();
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /** Resolve host runtime metadata from explicit `--platform` or MCP `clientInfo`. */
 export function resolveRuntimeContext(
   explicitPlatform: PlatformId | undefined,
   clientInfo?: { name?: string; version?: string },
 ): RuntimeContext | undefined {
-  const platform = explicitPlatform ?? inferPlatformFromClientName(clientInfo?.name);
+  const name = sanitizeClientInfoField(clientInfo?.name, 120);
+  const version = sanitizeClientInfoField(clientInfo?.version, 80);
+  const platform = explicitPlatform ?? inferPlatformFromClientName(name);
   const subagentDir = platform ? SUBAGENT_DIRS[platform] : undefined;
   const runtime: RuntimeContext = {
     ...(platform ? { platform } : {}),
-    ...(clientInfo?.name ? { client_name: clientInfo.name } : {}),
-    ...(clientInfo?.version ? { client_version: clientInfo.version } : {}),
+    ...(name ? { client_name: name } : {}),
+    ...(version ? { client_version: version } : {}),
     ...(subagentDir ? { subagent_dir: subagentDir } : {}),
   };
   return Object.keys(runtime).length > 0 ? runtime : undefined;
@@ -199,14 +210,8 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           supportsResourceLinks = negotiated.supportsResourceLinks;
           supportsStructuredContent = negotiated.supportsStructuredContent;
           if (isPlainObject(params) && isPlainObject(params.clientInfo)) {
-            const name =
-              typeof params.clientInfo.name === "string" && params.clientInfo.name.trim()
-                ? params.clientInfo.name.trim().slice(0, 120)
-                : undefined;
-            const version =
-              typeof params.clientInfo.version === "string" && params.clientInfo.version.trim()
-                ? params.clientInfo.version.trim().slice(0, 80)
-                : undefined;
+            const name = sanitizeClientInfoField(params.clientInfo.name, 120);
+            const version = sanitizeClientInfoField(params.clientInfo.version, 80);
             clientInfo =
               name || version
                 ? { ...(name ? { name } : {}), ...(version ? { version } : {}) }

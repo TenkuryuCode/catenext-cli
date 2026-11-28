@@ -5,6 +5,13 @@ import { LocalStore } from "./db/store.js";
 import { queryTaskEvents, type TaskEventRecord } from "./db/task-events.js";
 import type { LocalProject, LocalTask } from "./local-state.js";
 import { scrubText } from "./scrubber.js";
+import {
+  createStyler,
+  formatRelativeTime,
+  renderTable,
+  type Styler,
+  statusBadge,
+} from "./ui/index.js";
 
 export type WatchOptions = {
   epic?: string;
@@ -182,68 +189,131 @@ export async function collectWatchSnapshot(
   });
 }
 
-export function formatWatchSnapshot(snapshot: WatchSnapshot): string {
+export function formatWatchSnapshot(
+  snapshot: WatchSnapshot,
+  opts: { styler?: Styler } = {},
+): string {
+  const styler = opts.styler ?? createStyler();
   const lines: string[] = [];
   const filter = snapshot.epic_filter ? ` · epic=${snapshot.epic_filter.slice(0, 8)}` : "";
-  lines.push(`catenext watch  ${snapshot.generated_at}${filter}`);
+  lines.push(
+    `${styler.bold("catenext watch")}  ${styler.dim(formatRelativeTime(snapshot.generated_at))} ${styler.dim(`(${snapshot.generated_at})`)}${filter}`,
+  );
   lines.push("");
 
-  lines.push("## Board");
+  lines.push(styler.bold("## Board"));
   if (snapshot.epics.length === 0) {
-    lines.push("  (no epics)");
+    lines.push(styler.dim("  (no epics)"));
   } else {
-    for (const epic of snapshot.epics) {
-      const counts = formatCounts(epic.counts) || "empty";
-      lines.push(`  # ${briefText(epic.title, 60)}  {${counts}}`);
-    }
+    const epicRows = snapshot.epics.map((epic) => ({
+      epic: `# ${briefText(epic.title, 60)}`,
+      counts: `{${formatCounts(epic.counts) || "empty"}}`,
+    }));
+    lines.push(
+      renderTable(
+        [
+          { key: "epic", label: "EPIC" },
+          { key: "counts", label: "COUNTS" },
+        ],
+        epicRows,
+        { styler, header: false },
+      ),
+    );
   }
   const totals = formatCounts(snapshot.status_totals);
-  if (totals) lines.push(`  totals: ${totals}`);
+  if (totals) lines.push(styler.dim(`  totals: ${totals}`));
 
   lines.push("");
-  lines.push("## Active leases / worktrees");
+  lines.push(styler.bold("## Active leases / worktrees"));
   if (snapshot.leases.length === 0) {
-    lines.push("  (none)");
+    lines.push(styler.dim("  (none)"));
   } else {
-    for (const lease of snapshot.leases) {
+    const leaseRows = snapshot.leases.map((lease) => {
       const who = lease.persona ?? "?";
       const branch = lease.branch
         ? lease.base_branch
           ? `${lease.branch} (base=${lease.base_branch})`
           : lease.branch
         : "no-branch";
-      const path = lease.worktree_path ? ` · ${lease.worktree_path}` : "";
-      lines.push(
-        `  ${lease.task_id.slice(0, 8)}  @${who}  ${branch}${path}  exp=${lease.expires_at}`,
-      );
-      lines.push(`    ${lease.title}`);
-    }
+      return {
+        task: lease.task_id.slice(0, 8),
+        who: `@${who}`,
+        branch,
+        worktree: lease.worktree_path ?? "-",
+        expires: formatRelativeTime(lease.expires_at),
+        title: briefText(lease.title, 40),
+      };
+    });
+    lines.push(
+      renderTable(
+        [
+          { key: "task", label: "TASK" },
+          { key: "who", label: "WHO" },
+          { key: "branch", label: "BRANCH" },
+          { key: "worktree", label: "WORKTREE" },
+          { key: "expires", label: "EXPIRES" },
+          { key: "title", label: "TITLE" },
+        ],
+        leaseRows,
+        { styler },
+      ),
+    );
   }
 
   lines.push("");
-  lines.push("## Pending human approvals");
+  lines.push(styler.bold("## Pending human approvals"));
   if (snapshot.approvals.length === 0) {
-    lines.push("  (none)");
+    lines.push(styler.dim("  (none)"));
   } else {
-    for (const row of snapshot.approvals) {
-      lines.push(
-        `  ${row.status.padEnd(12)} ${row.task_id.slice(0, 8)}  ${row.title}  — ${row.summary}`,
-      );
-    }
+    const approvalRows = snapshot.approvals.map((row) => ({
+      status: statusBadge(row.status, styler),
+      task: row.task_id.slice(0, 8),
+      title: row.title,
+      summary: briefText(row.summary, 48),
+    }));
+    lines.push(
+      renderTable(
+        [
+          { key: "status", label: "STATUS" },
+          { key: "task", label: "TASK" },
+          { key: "title", label: "TITLE" },
+          { key: "summary", label: "SUMMARY" },
+        ],
+        approvalRows,
+        { styler },
+      ),
+    );
   }
 
   lines.push("");
-  lines.push("## Recent task_events");
+  lines.push(styler.bold("## Recent task_events"));
   if (snapshot.events.length === 0) {
-    lines.push("  (none)");
+    lines.push(styler.dim("  (none)"));
   } else {
-    for (const ev of snapshot.events) {
-      const title = ev.task_title ? ` (${ev.task_title})` : "";
-      const note = ev.note ? `  — ${ev.note}` : "";
-      lines.push(
-        `  ${ev.created_at}  ${ev.event.padEnd(16)}  ${ev.actor}  ${ev.task_id.slice(0, 8)}${title}${note}`,
-      );
-    }
+    const eventRows = snapshot.events.map((ev) => {
+      const title = ev.task_title ? `(${ev.task_title})` : "";
+      const note = ev.note ? ` — ${ev.note}` : "";
+      return {
+        when: formatRelativeTime(ev.created_at),
+        event: ev.event,
+        actor: ev.actor,
+        task: ev.task_id.slice(0, 8),
+        detail: `${title}${note}`.trim(),
+      };
+    });
+    lines.push(
+      renderTable(
+        [
+          { key: "when", label: "WHEN" },
+          { key: "event", label: "EVENT" },
+          { key: "actor", label: "ACTOR" },
+          { key: "task", label: "TASK" },
+          { key: "detail", label: "DETAIL", maxWidth: 60 },
+        ],
+        eventRows,
+        { styler },
+      ),
+    );
   }
 
   return `${lines.join("\n")}\n`;

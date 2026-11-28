@@ -230,7 +230,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     description: "Add epic summary_json and epic/task archived_at retention metadata",
     up(db) {
       db.exec(EPIC_RUNS_SQL);
-      ensureRetentionColumns(db);
+      applyRetentionColumns(db);
     },
   },
   {
@@ -250,10 +250,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       }
     },
   },
+  {
+    version: 12,
+    description: "Ensure epic summary_json and epic/task archived_at retention columns",
+    up(db) {
+      applyRetentionColumns(db);
+    },
+  },
 ];
 
-/** Idempotently ensure epic summary and epic/task archival columns exist on an open DB. */
-export function ensureRetentionColumns(db: DatabaseSync): void {
+function applyRetentionColumns(db: DatabaseSync): void {
   const epicColumns = new Set(
     (db.prepare("PRAGMA table_info(epics)").all() as { name: string }[]).map((col) => col.name),
   );

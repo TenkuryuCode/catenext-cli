@@ -26,10 +26,24 @@ Antigravity, OpenCode, dan agen lain.
 [Laporkan masalah](https://github.com/TenkuryuCode/catenext-cli/issues)
 
 <p align="center">
-  <img src="docs/assets/catenext-agent-flow.jpg" alt="Alur Catenext: manusia, orchestrator, persona di worktree terpisah, SQLite lokal" width="720" />
+  <img src="docs/assets/catenext-agent-flow.jpg" alt="How Catenext MCP Works: Human, Orchestrator over MCP stdio, Persona subagents in isolated git worktrees, and Local SQLite + Code Graph" width="720" />
 </p>
 
-<p align="center"><em>Manusia → orchestrator → persona (bisa ditambah) di worktree sendiri → SQLite lokal.</em></p>
+<p align="center"><em>Manusia → Orchestrator (MCP stdio) → Subagent persona di worktree terisolasi → SQLite lokal + Code Graph.</em></p>
+
+## Apa itu MCP Catenext & bagaimana cara kerjanya?
+
+**Catenext** adalah CLI dan server **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)** lokal berbasis **stdio** (`catenext mcp`) yang membuat agen AI coding di IDE/terminal Anda bekerja layaknya satu tim terkoordinasi — **tanpa cloud, tanpa login, dan tanpa menyalin transkrip chat antar sesi**.
+
+Semua rencana tugas, dependensi, dokumen koordinasi (`sync-board`), peta kode, dan catatan serah terima (*handoff*) disimpan di SQLite lokal proyek Anda (`.catenext/catenext.sqlite`, schema v12):
+
+1. **Manusia ↔ Orchestrator (`session_brief`):** Orchestrator membaca `CATENEXT.md` / `AGENTS.md`, memanggil `session_brief` untuk mendeteksi platform aktif (`runtime.platform`) dan tugas siap kerja, lalu menyusun rencana `DRAFT` (`scope_files`, `verify_command`, `depends_on`). Manusia menyetujui rencana (`DRAFT → TODO`) lewat CLI (`--if-snapshot`).
+2. **Kickoff Brainstorm (`sync-board`):** Sebelum coding paralel, persona terkait menyepakati kontrak API/schema di dokumen `sync-board`.
+3. **Claim 1-Shot + Worktree Terisolasi (`claim_task` / `catenext claim --create-worktree`):** Subagent mengambil tugas di **git worktree & branch terpisah** agar tidak saling menimpa, dan langsung menerima `scope_files`, `verify_command`, `doc_refs`, serta `context_pack` (maks. **4.096 B** berisi ringkasan epic, cuplikan `sync-board`, irisan graf kode, dan daftar file test).
+4. **Implementasi, Verifikasi & Handoff (`complete_handoff` / `catenext done`):** Subagent mengerjakan dan menguji kode di worktree-nya, lalu mengirim handoff ringkas (`NEEDS_REVIEW`).
+5. **Review & Persetujuan Akhir (`review_pull_request` → `catenext review approve`):** Reviewer memeriksa `review_context_pack` (termasuk `scope_drift` & `verification_command`), lalu manusia menyetujui `DONE` dan memutuskan PR atau merge ke `main`.
+
+> **Hemat token & aman:** Konteks dikirim ringkas (`context_pack` ≤ 4.096 B, baca dokumen per `--outline`/`--section`), graf kode poliglot & FTS5 berjalan 100% offline, akses MCP dipisah per peran (`--role orchestrator | worker | reviewer`), dan secret otomatis disaring sebelum tersimpan ke SQLite/handoff.
 
 ## Mulai cepat
 
@@ -38,28 +52,17 @@ Butuh Node.js **22.12+**.
 ```bash
 npm install -g catenext
 cd ~/code/proyek-anda
-catenext init --platform cursor          # tip: tambah --dry-run dulu, atau --yes untuk default
+catenext init --platform cursor          # interaktif: banner logo + interview [1/3]-[3/3] + Next Steps
+# atau non-interaktif:
+catenext init --yes --platform cursor
 catenext verify --platform cursor
 ```
 
 Restart IDE/CLI, lalu percayai server MCP `catenext` jika diminta.
-`catenext mcp` adalah proses **stdio** (bukan HTTP). Konfigurasi MCP yang dihasilkan otomatis memakai `--role orchestrator` dan `stableScriptPath` agar path peluncur tetap stabil; `prompts/get` juga mendukung fallback interaktif bila `goal`/`task_id` tidak diisi.
+`catenext mcp` berjalan sebagai proses **stdio** (bukan server HTTP). Konfigurasi MCP yang dihasilkan otomatis memakai `--role orchestrator`, `--platform <id>`, dan `stableScriptPath` agar path peluncur tetap stabil; `prompts/get` juga mendukung fallback interaktif bila `goal`/`task_id` tidak diisi. Output CLI menghormati `NO_COLOR`, non-TTY, dan `--json` (tanpa kode warna ANSI).
 
 Orchestrator mengikuti **bahasa Anda** di chat; stub persona dan nama tool tetap **Inggris**.
-
-Dokumen lokal (`sync-board`, blueprint): `catenext doc save|get` — baca ringkas dengan
-`--outline` / `--section`, arsip dengan `doc archive|restore` ([detail](#dokumen-dan-skill)).
-
-**v0.20.0 (sudah publish di npm):**
-- **Opt-in Hybrid Progressive Embeddings (schema v10):** `ollama` / `gemini` (`GEMINI_API_KEY`) / `openai` (`OPENAI_API_KEY`), `catenext index --embeddings`, RRF hybrid search + fallback otomatis ke FTS5.
-- **Performa, keamanan & DX:** `store.read` bebas lock, `taskTransaction`, scrubber input/output/resource penuh, lock atomik `wx` + `0o600`, stub `reviewer` + `disallowedTools` Antigravity, default `--role orchestrator` + `stableScriptPath`, fallback `prompts/get`, dan modularisasi `apps/cli/src/commands/*`.
-
-**v0.20.1 (source `main`; npm belum publish):**
-- **Frontmatter izin & tool native lintas platform (`apps/cli/src/subagents.ts`):** menyelaraskan frontmatter izin/tool pada stub subagent untuk `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` untuk `read`/`verify`), `vscode` (`tools` untuk `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), dan `antigravity` (dipertahankan).
-
-**v0.21.1 (source `main`; menanti release bump):**
-- **Orchestrator sadar-platform (`runtime.platform`):** deteksi klien lewat `--platform <id>` di konfigurasi MCP + fallback `clientInfo` saat MCP `initialize`, terekspos sebagai `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) di `session_brief` dan `get_project_context`.
-- **Model persona per platform (`schema v11`):** `personas.platform_models_json` menyimpan override model per platform (default `"inherit"`), diatur lewat `catenext persona set <alias> --platform <id> --model <model>`, dilihat lewat `catenext persona matrix`, dan dirender ke stub subagent native (`apps/cli/src/subagents.ts`).
+Dokumen lokal (`sync-board`, blueprint): `catenext doc save|get` — baca ringkas dengan `--outline` / `--section`, arsip dengan `doc archive|restore` ([detail](#dokumen-dan-skill)). Riwayat perubahan lengkap ada di [CHANGELOG.md](CHANGELOG.md).
 
 | Klien | `--platform` | Konfigurasi |
 | --- | --- | --- |
@@ -183,7 +186,8 @@ catenext epic create "Tambah ekspor billing"   # atau: --template fitur-login
 catenext task create --epic <epic_id> --file tasks.json
 catenext task approve <task_id>          # manusia: DRAFT → TODO
 catenext next --as bambang
-catenext claim <task_id> --as bambang --worktree
+catenext claim <task_id> --as bambang --create-worktree   # buat worktree & tampilkan scope_files/context_pack
+cd ../<repo>-bambang-<task_id>
 catenext done <task_id> --lease <lease_id> --notes "Exporter siap" --verify "pnpm test"
 catenext review approve <task_id>        # manusia: NEEDS_REVIEW → DONE
 ```
@@ -333,20 +337,53 @@ catenext search "login handler" --code
 - **Graf poliglot:** mendukung JS/TS (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) dengan resolusi workspace monorepo (`package.json`/`pnpm-workspace.yaml`), `tsconfig.json` (`baseUrl`, `paths`, `extends` dalam batas `realRoot`), dan barrel re-export (`export *`, `export { ... } from`), `.vue`/`.svelte` (blok `<script>`), Python (impor lokal + relatif), Go (`go.mod`), Rust (`mod`, `crate::`, `super::`, `self::`), PHP (`composer.json` PSR-4 dalam batas `realRoot`), serta simbol `.java`/`.kt`.
 - **Peta arsitektur & analisis dampak hemat token:** tool MCP `graph_summary` (`depth` 1–5 default `2`, `max_hubs` 1–30 default `12`, `include_mermaid` default `true`, `include_tests` default `false`) dan `graph_impact` (`depth` 1–3 default `2`, `limit` 1–40 default `20`, `include_tests` default `false`) tersedia read-only untuk `orchestrator` dan `worker` (**31** tool MCP default; **35** dengan `--allow-crud`; `--role worker` **14** tool, `--role reviewer` **11** tool), bersama `graph_neighbors`, `symbol_search` (keempatnya menyertakan hint kesegaran `stale` / `stale_reason` yang dibatasi), dan `search_context` (`sources: ["code"]`).
 - **Pencarian FTS5 (default, offline):** SQLite FTS5 (`unicode61`, fallback `LIKE`) + graf kode tanpa konfigurasi tambahan, termasuk `.php`, `.vue`, `.svelte`, `.astro`, `.graphql`, `.proto`, dengan penelusuran `.gitignore`-aware, batas 256 KiB per file, guard symlink `lstat`/`realpath`, dan checkpoint WAL bersih saat koneksi ditutup.
-- **Embedding hibrida opt-in:** aktifkan lewat `embeddings` di `.catenext/config.yaml` (`provider`: `ollama` | `gemini` | `openai`, plus opsional `model`, `dimensions`, `endpoint`) dan env var `GEMINI_API_KEY` atau `OPENAI_API_KEY` untuk provider cloud (`ollama` lokal tanpa key). `catenext index --embeddings` menyimpan chunk vektor ber-hash `sha256` secara inkremental ke tabel `embedding_chunks` (**schema v10**). `search_context` menggabungkan skor kosinus vektor dan FTS5 BM25 lewat RRF (`k=60`), serta `claim_task` (`include_context: true`) mengurutkan ulang `graph_slice` dan `test_files` dalam batas `4.096 B` — dengan fallback otomatis ke FTS5 bila embedding belum diatur, belum diindeks, atau provider tidak terjangkau.
+- **Embedding hibrida opt-in:** aktifkan lewat blok `embeddings` di `.catenext/config.yaml`:
+
+```yaml
+embeddings:
+  provider: ollama          # ollama | gemini | openai
+  # model: nomic-embed-text # opsional (default per provider)
+  # dimensions: 768         # opsional
+  # endpoint: http://127.0.0.1:11434 # opsional (default provider)
+```
+
+Untuk provider cloud (`gemini` / `openai`), simpan API key di environment variable `GEMINI_API_KEY` atau `OPENAI_API_KEY` (jangan tulis di `config.yaml`; `ollama` lokal tanpa key). Lalu jalankan `catenext index --embeddings` untuk menyimpan chunk vektor ber-hash `sha256` secara inkremental ke tabel `embedding_chunks` (**schema v10**). `search_context` menggabungkan skor kosinus vektor dan FTS5 BM25 lewat RRF (`k=60`), serta `claim_task` (`include_context: true`) mengurutkan ulang `graph_slice` dan `test_files` dalam batas `4.096 B` — dengan fallback otomatis ke FTS5 bila embedding belum diatur, belum diindeks, atau provider tidak terjangkau.
 
 ## Data lokal
 
 | Path | Isi |
 | --- | --- |
 | `.catenext/config.yaml` | Proyek, repo, layout, `state_file`, `embeddings` (opsional) |
-| `.catenext/catenext.sqlite` | Task, handoff, persona (`platform_models_json`), dokumen, graf, FTS5, `embedding_chunks`, `epic_runs`, ringkasan/arsip epic (**schema v11**; WAL bersih saat keluar) |
+| `.catenext/catenext.sqlite` | Task, handoff, persona (`platform_models_json`), dokumen, graf, FTS5, `embedding_chunks`, `epic_runs`, ringkasan/arsip epic (**schema v12**; WAL bersih saat keluar) |
 | `.catenext/skills/` | Skill Markdown repo (+ katalog user-global opsional) |
 | `.catenext/cache/` | `cli-session-id` / indeks standalone (cache `*.json` lama dibersihkan otomatis) |
 | `CATENEXT.md` | Master prompt sesi baru |
 | `AGENTS.md` | Aturan orchestrator |
 
-Jangan commit state/cache. Buat snapshot dan pulihkan state SQLite dengan aman:
+Jangan commit state/cache. Contoh lengkap `.catenext/config.yaml`:
+
+```yaml
+schema_version: 1
+project_id: 00000000-0000-4000-8000-000000000000
+project_name: my-project
+repo_name: my-repo
+layout: polyrepo          # polyrepo | monorepo
+stack: [node, typescript]
+platforms: [cursor, claude-code, antigravity] # claude-code | cursor | codex | antigravity | opencode | windsurf | vscode
+state_file: .catenext/catenext.sqlite         # opsional: path SQLite bersama untuk multi-repo
+embeddings:               # opsional
+  provider: ollama        # ollama | gemini | openai
+  model: nomic-embed-text # opsional
+  dimensions: 768         # opsional
+  endpoint: http://127.0.0.1:11434 # opsional (http/https tanpa kredensial di URL)
+overrides:                # opsional
+  default_agent_alias: be
+  default_role: backend
+  extra_rules:
+    - "Always run pnpm test before handoff."
+```
+
+Buat snapshot dan pulihkan state SQLite dengan aman:
 
 ```bash
 catenext backup ./catenext-backup.sqlite           # snapshot konsisten (VACUUM INTO, mode 0600)

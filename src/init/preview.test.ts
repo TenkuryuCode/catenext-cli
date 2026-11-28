@@ -73,4 +73,9 @@ it("discovers pre-existing native skills during init dry-run preview without mod
   expect(formatInitDryRunPreview(preview).join("\n")).toContain(
     "1 skill terdeteksi (0 repo, 1 native: .claude/skills (1))",
   );
+  const rendered = formatInitDryRunPreview(preview).join("\n");
+  expect(rendered).toContain("✓ personas: be");
+  expect(rendered).toContain("✓ dokumen starter:");
+  expect(rendered).toContain("(dry-run) Stub agen");
+  expect(rendered).toContain("(dry-run) Skills:");
 });

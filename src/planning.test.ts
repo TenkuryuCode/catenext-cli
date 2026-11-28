@@ -385,7 +385,10 @@ describe("persona, board, doc, and search handlers", () => {
     logs.length = 0;
     await boardShow(service, { epic: epic.id, status: ["DRAFT"], json: false });
     expect(logs.join("\n")).toContain("# BoardEpic");
+    expect(logs.join("\n")).toContain("STATUS");
+    expect(logs.join("\n")).toContain("DRAFT");
     expect(logs.join("\n")).toContain("BoardTask");
+    expect(logs.join("\n")).not.toContain("\u001b[");
 
     logs.length = 0;
     await docList(service, { json: false });

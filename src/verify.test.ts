@@ -424,4 +424,13 @@ describe("formatChecks", () => {
       ["✓ Config valid", "✗ State bad\n    → Run chmod 600", "✗ No hint fail"].join("\n"),
     );
   });
+
+  it("emits ANSI colors when styler has color enabled", async () => {
+    const { createStyler } = await import("./ui/index.js");
+    const colored = formatChecks([{ ok: true, label: "Config valid" }], {
+      styler: createStyler({ color: true, env: {} }),
+    });
+    expect(colored).toContain("\u001b[");
+    expect(colored).toContain("Config valid");
+  });
 });

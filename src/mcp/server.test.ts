@@ -480,15 +480,51 @@ describe("server MCP catenext", () => {
   });
 
   it("memfilter tool tools/list saat role orchestrator atau worker diset", async () => {
-    const orch = await setup(undefined, undefined, "orchestrator");
-    const orchList = await orch.client.listTools();
-    expect(orchList.tools.map((t) => t.name).sort()).toEqual([...ROLE_TOOLS.orchestrator].sort());
-    await close?.();
-    close = undefined;
+    for (const role of ["orchestrator", "worker", "reviewer"] as const) {
+      const { client } = await setup(undefined, undefined, role);
+      const list = await client.listTools();
+      expect(list.tools.map((t) => t.name).sort()).toEqual([...ROLE_TOOLS[role]].sort());
+      await close?.();
+      close = undefined;
+    }
+  });
 
-    const worker = await setup(undefined, undefined, "worker");
-    const workerList = await worker.client.listTools();
-    expect(workerList.tools.map((t) => t.name).sort()).toEqual([...ROLE_TOOLS.worker].sort());
+  it("enforces role boundaries on tools/call across orchestrator, worker, and reviewer", async () => {
+    const cases: Array<{
+      role: "reviewer" | "worker" | "orchestrator";
+      forbidden: string[];
+    }> = [
+      {
+        role: "reviewer",
+        forbidden: [
+          "claim_task",
+          "complete_handoff",
+          "report_blocker",
+          "create_tasks",
+          "manage_task",
+          "save_document",
+          "upsert_persona",
+        ],
+      },
+      {
+        role: "worker",
+        forbidden: ["create_tasks", "manage_task", "save_document", "upsert_persona"],
+      },
+      {
+        role: "orchestrator",
+        forbidden: ["claim_task", "complete_handoff", "report_blocker"],
+      },
+    ];
+    for (const entry of cases) {
+      const { client } = await setup(undefined, undefined, entry.role);
+      for (const forbidden of entry.forbidden) {
+        await expect(client.callTool({ name: forbidden, arguments: {} })).rejects.toThrow(
+          `Tool ${forbidden} not found`,
+        );
+      }
+      await close?.();
+      close = undefined;
+    }
   });
 
   it("menangani onframeerror, onparseerror, dan kegagalan transport.send tanpa unhandled rejection", async () => {
@@ -1988,6 +2024,23 @@ describe("server MCP catenext", () => {
       client_name: "custom-harness",
       client_version: "9.0.0",
     });
+    expect(
+      resolveRuntimeContext(undefined, {
+        name: "antigravity\u0000\u001b\n\t",
+        version: "1.0.0\u0007\u007f",
+      }),
+    ).toEqual({
+      platform: "antigravity",
+      client_name: "antigravity",
+      client_version: "1.0.0",
+      subagent_dir: join(".agents", "agents"),
+    });
+    expect(
+      resolveRuntimeContext(undefined, {
+        name: "\u0000\u001f\u007f",
+        version: "\n\r\t",
+      }),
+    ).toBeUndefined();
     expect(resolveRuntimeContext(undefined, undefined)).toBeUndefined();
   });
 
@@ -2074,6 +2127,41 @@ describe("server MCP catenext", () => {
       } finally {
         await client2.close();
         await explicitServer.close();
+      }
+
+      // Case 3: control characters in initialize.params.clientInfo are stripped end-to-end
+      const sanitizedServer = createCatenextMcpServer({
+        version: "test",
+        role: "orchestrator",
+        context: async () => ({ ok: true, service, root: repoDir }),
+      });
+      const [a3, b3] = InMemoryTransport.createLinkedPair();
+      const client3 = new Client({
+        name: "antigravity\u0000\u001b\n\r\t",
+        version: "0.4.2\u0007\u007f",
+      });
+      const t3: McpTransport = {
+        async start() {
+          a3.onmessage = t3.onmessage;
+          a3.onclose = t3.onclose;
+          await a3.start();
+        },
+        close: () => a3.close(),
+        send: (msg) => a3.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+      };
+      await Promise.all([sanitizedServer.connect(t3), client3.connect(b3)]);
+      try {
+        const briefRes = await client3.callTool({ name: "session_brief", arguments: {} });
+        const briefJson = JSON.parse(textOf(briefRes)) as { runtime?: unknown };
+        expect(briefJson.runtime).toEqual({
+          platform: "antigravity",
+          client_name: "antigravity",
+          client_version: "0.4.2",
+          subagent_dir: join(".agents", "agents"),
+        });
+      } finally {
+        await client3.close();
+        await sanitizedServer.close();
       }
     } finally {
       await rm(repoDir, { recursive: true, force: true });

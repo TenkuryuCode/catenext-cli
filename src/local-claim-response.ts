@@ -77,7 +77,7 @@ export function claimResponse({
       ...(task.verify_command !== undefined ? { verify_command: task.verify_command } : {}),
       ...(task.doc_refs !== undefined ? { doc_refs: task.doc_refs } : {}),
     },
-    ...(persona ? { persona } : {}),
+    ...(persona ? { persona: compact ? { ...persona, rules: [] } : persona } : {}),
     lease_id: leaseId,
     lease_expires_at: expiry,
     dependencies: claimDependencyHandoffs(task, tasks, compact),

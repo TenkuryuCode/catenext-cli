@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -23,6 +23,7 @@ import type { LocalService } from "./local-service.js";
 import { type LocalPermission, PERMISSION_ACTIONS } from "./local-state.js";
 import { PlanningInputError, prepare, readJsonInput } from "./planning.js";
 import { scrubText } from "./scrubber.js";
+import { checkBadge, createStyler, formatRelativeTime, renderTable } from "./ui/index.js";
 import { createClaimWorktree, readManagedWorktree, WorktreeError } from "./worktrees.js";
 
 /**
@@ -152,12 +153,35 @@ export function renderClaim(res: McpToolOutput<"claim_task">): string {
     out.push(`- Gunakan --lease ${res.lease_id} saat memperbarui atau menyerahkan task.`);
   if (res.task.role) out.push(`- Role: ${res.task.role}`);
   if (res.task.revision_count > 0) out.push(`- Revisi ke-${res.task.revision_count}`);
+  if (res.task.scope_files?.length) out.push(`- Scope: ${res.task.scope_files.join(", ")}`);
+  if (res.task.verify_command) out.push(`- Verifikasi: \`${res.task.verify_command}\``);
+  if (res.task.doc_refs?.length) out.push(`- Dokumen: ${res.task.doc_refs.join(", ")}`);
   out.push("", "## Instruksi", "", res.task.prompt_instruction.trim(), "");
   if (res.persona) {
     out.push(`## Persona: ${res.persona.alias} (${res.persona.role})`, "");
-    out.push("Patuhi aturan dan batas wilayah berikut:", "");
-    for (const r of res.persona.rules) out.push(`- ${r}`);
-    out.push("");
+    if (res.persona.rules.length > 0) {
+      out.push("Patuhi aturan dan batas wilayah berikut:", "");
+      for (const r of res.persona.rules) out.push(`- ${r}`);
+      out.push("");
+    }
+  }
+  if (res.context_pack) {
+    const cp = res.context_pack;
+    const cpLines: string[] = [];
+    if (cp.epic_summary) cpLines.push(`- Epic: ${cp.epic_summary}`);
+    if (cp.sync_board_excerpt) cpLines.push(`- Sync board: ${cp.sync_board_excerpt}`);
+    if (cp.test_files?.length) cpLines.push(`- Test files: ${cp.test_files.join(", ")}`);
+    if (cp.graph_slice?.length) {
+      const files = cp.graph_slice.map((f) => {
+        const syms =
+          f.symbol_locations?.map((s) => `${s.name}:${s.line}`) ?? f.symbols?.slice(0, 3);
+        return syms?.length ? `${f.path} (${syms.join(", ")})` : f.path;
+      });
+      cpLines.push(`- Graph slice: ${files.join("; ")}`);
+    }
+    if (cpLines.length > 0) {
+      out.push("## Konteks ringkas", "", ...cpLines, "");
+    }
   }
   if (res.revision) {
     out.push("## Feedback revisi dari reviewer", "", res.revision.review_feedback.trim(), "");
@@ -221,10 +245,11 @@ async function claimNewWorktree(
     throw new PlanningInputError("Config proyek diperlukan untuk --create-worktree.");
   const { root, config } = opts.project;
   // Validate task/persona syntax before touching Git. Only LocalService authorizes actual claims.
-  const claim = prepare(ClaimTaskInput, { task_id: taskId, agent_alias: opts.as }, [
-    "task_id",
-    "agent_alias",
-  ]);
+  const claim = prepare(
+    ClaimTaskInput,
+    { task_id: taskId, agent_alias: opts.as, compact: true, include_context: true },
+    ["task_id", "agent_alias"],
+  );
   const checkout = await createClaimWorktree(root, cwd, config, claim.task_id, randomUUID(), opts);
   const { branch, base_branch, worktree_path, session_id } = checkout.marker;
   const worktree = { branch, base_branch, worktree_path, session_id };
@@ -286,6 +311,8 @@ export async function taskClaim(service: LocalService, taskId: string, opts: Cla
     ClaimTaskInput,
     {
       task_id: taskId,
+      compact: true,
+      include_context: true,
       ...(opts.as ? { agent_alias: opts.as } : {}),
       ...(branch && sessionId
         ? {
@@ -359,13 +386,37 @@ export function buildHandoff(opts: DoneOptions, gitState: GitState): Partial<Han
   };
 }
 
+async function resolveDoneGitCwd(
+  service: LocalService,
+  taskId: string,
+  cwd: string = process.cwd(),
+): Promise<string> {
+  try {
+    const wtStatus = await service.callTool("worktree_status", {});
+    const activeWt = wtStatus.worktrees.find((w) => w.lease?.task_id === taskId && !w.prunable);
+    if (!activeWt?.path) return cwd;
+    const rawTop = await git(["rev-parse", "--show-toplevel"], cwd);
+    const currentTop = rawTop ? await realpath(rawTop) : await realpath(cwd);
+    const wtReal = await realpath(activeWt.path);
+    if (currentTop === wtReal) return cwd;
+    const mainWt = wtStatus.worktrees[0]?.path ? await realpath(wtStatus.worktrees[0].path) : null;
+    if (mainWt && currentTop === mainWt) {
+      return activeWt.path;
+    }
+  } catch {
+    // Best-effort fallback to cwd if worktree_status or path resolution fails.
+  }
+  return cwd;
+}
+
 export async function taskDone(service: LocalService, taskId: string, opts: DoneOptions) {
   if (opts.handoff && (opts.pr !== undefined || opts.base !== undefined)) {
     throw new PlanningInputError(
       "Sertakan metadata PR di JSON handoff, bukan lewat --pr atau --base bersamaan dengan --handoff.",
     );
   }
-  const gitState = await readGitState(opts.cwd);
+  const gitCwd = await resolveDoneGitCwd(service, taskId, opts.cwd);
+  const gitState = await readGitState(gitCwd);
   if (gitState.dirtyFiles?.length) {
     const preview = gitState.dirtyFiles.slice(0, 5).join(", ");
     const more =
@@ -594,18 +645,35 @@ export async function taskLog(service: LocalService, taskId?: string, opts: Task
         : "Belum ada event audit task.",
     );
   }
-  for (const ev of events) {
-    const taskPart = body.task_id
-      ? ""
-      : `  ${ev.task_id.slice(0, 8)}${ev.task_title ? ` (${briefText(ev.task_title, 40)})` : ""}`;
-    const notePart = ev.note ? `  — ${briefText(ev.note, 80)}` : "";
-    console.log(`${ev.created_at}  ${ev.event.padEnd(12)}  ${ev.actor}${taskPart}${notePart}`);
+  const styler = createStyler();
+  const rows = events.map((ev) => ({
+    when: styler.dim(formatRelativeTime(ev.created_at)),
+    event: styler.cyan(ev.event),
+    actor: ev.actor,
+    ...(body.task_id
+      ? {}
+      : {
+          task: `${ev.task_id.slice(0, 8)}${ev.task_title ? ` (${briefText(ev.task_title, 40)})` : ""}`,
+        }),
+    note: ev.note ? `— ${briefText(ev.note, 80)}` : "",
+  }));
+  const columns = [
+    { key: "when", label: "WHEN" },
+    { key: "event", label: "EVENT" },
+    { key: "actor", label: "ACTOR" },
+    ...(body.task_id ? [] : [{ key: "task", label: "TASK" }]),
+    { key: "note", label: "NOTE" },
+  ];
+  const table = renderTable(columns, rows, { styler, header: false });
+  for (const line of table.split("\n")) {
+    console.log(line);
   }
 }
 
 function renderPermissions(permissions: LocalPermission[]): void {
+  const styler = createStyler();
   if (permissions.length === 0) {
-    console.log("Belum ada aturan permission.");
+    console.log(styler.dim("Belum ada aturan permission."));
     return;
   }
   const byAction = new Map<string, string[]>();
@@ -614,10 +682,23 @@ function renderPermissions(permissions: LocalPermission[]): void {
     list.push(row.principal);
     byAction.set(row.action, list);
   }
-  for (const action of PERMISSION_ACTIONS) {
+  const rows = PERMISSION_ACTIONS.map((action) => {
     const principals = byAction.get(action) ?? [];
-    console.log(`${action.padEnd(16)} ${principals.length ? principals.join(", ") : "(none)"}`);
-  }
+    return {
+      action: styler.cyan(action),
+      principals: principals.length ? principals.join(", ") : styler.dim("(none)"),
+    };
+  });
+  console.log(
+    renderTable(
+      [
+        { key: "action", label: "ACTION" },
+        { key: "principals", label: "PRINCIPALS" },
+      ],
+      rows,
+      { styler },
+    ),
+  );
 }
 
 export async function permissionList(service: LocalService, asJson: boolean): Promise<void> {
@@ -635,7 +716,9 @@ export async function permissionSet(
   const permissions = await service.setPermissions(action, principals);
   if (asJson) return console.log(JSON.stringify({ permissions }, null, 2));
   const current = permissions.filter((row) => row.action === action).map((row) => row.principal);
-  console.log(`✓ Permission ${action}: ${current.join(", ") || "(none)"}`);
+  console.log(
+    `${checkBadge(true, createStyler())} Permission ${action}: ${current.join(", ") || "(none)"}`,
+  );
 }
 
 export async function permissionGrant(
@@ -647,7 +730,9 @@ export async function permissionGrant(
   const permissions = await service.grantPermission(action, principal);
   if (asJson) return console.log(JSON.stringify({ permissions }, null, 2));
   const current = permissions.filter((row) => row.action === action).map((row) => row.principal);
-  console.log(`✓ Permission ${action}: ${current.join(", ") || "(none)"}`);
+  console.log(
+    `${checkBadge(true, createStyler())} Permission ${action}: ${current.join(", ") || "(none)"}`,
+  );
 }
 
 export async function permissionRevoke(
@@ -659,5 +744,7 @@ export async function permissionRevoke(
   const permissions = await service.revokePermission(action, principal);
   if (asJson) return console.log(JSON.stringify({ permissions }, null, 2));
   const current = permissions.filter((row) => row.action === action).map((row) => row.principal);
-  console.log(`✓ Permission ${action}: ${current.join(", ") || "(none)"}`);
+  console.log(
+    `${checkBadge(true, createStyler())} Permission ${action}: ${current.join(", ") || "(none)"}`,
+  );
 }

@@ -25,6 +25,7 @@ import { LocalService } from "./local-service.js";
 import { applyFileEdits, summarize } from "./maintenance.js";
 import { describeRedactions, scrubDeep } from "./scrubber.js";
 import { planSubagents } from "./subagents.js";
+import { createStyler, renderTable, statusBadge } from "./ui/index.js";
 
 export class PlanningInputError extends Error {
   constructor(message: string) {
@@ -549,24 +550,53 @@ export async function boardShow(
   );
   const res = await service.callTool("get_project_board", body);
   if (opts.json) return console.log(JSON.stringify(res, null, 2));
-  console.log("Repo:");
-  for (const r of res.repos)
-    console.log(
-      `  ${r.repo}: ${r.personas.length ? r.personas.join(", ") : "(belum ada persona)"}`,
-    );
+  const styler = createStyler();
+  console.log(styler.bold("Repo:"));
+  for (const r of res.repos) {
+    const personas = r.personas.length ? r.personas.join(", ") : styler.dim("(belum ada persona)");
+    console.log(`  ${styler.cyan(r.repo)}: ${personas}`);
+  }
   for (const e of res.epics) {
-    console.log(`\n# ${e.title}  ${JSON.stringify(e.counts)}`);
-    for (const t of res.tasks.filter((x) => x.epic_id === e.id)) {
+    const counts =
+      Object.entries(e.counts)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(" ") || "empty";
+    console.log(`\n${styler.bold(`# ${e.title}`)}  ${styler.dim(`[${counts}]`)}`);
+    const epicTasks = res.tasks.filter((x) => x.epic_id === e.id);
+    if (epicTasks.length === 0) {
+      console.log(styler.dim("  (belum ada task)"));
+      continue;
+    }
+    const rows = epicTasks.map((t) => {
       const who = t.persona ? `@${t.persona}` : t.role ? `role ${t.role}` : "-";
       const flags = [t.is_ready ? "siap" : null, t.is_stale ? "stale" : null]
         .filter(Boolean)
         .join(",");
-      console.log(
-        `  ${t.status.padEnd(18)} ${t.id}  ${t.title}  [${t.target_repo ?? "repo bebas"} · ${who}]${flags ? ` (${flags})` : ""}`,
-      );
-    }
+      return {
+        status: statusBadge(t.status, styler),
+        id: t.id,
+        title: t.title,
+        owner: `${t.target_repo ?? "repo bebas"} · ${who}`,
+        flags,
+      };
+    });
+    console.log(
+      renderTable(
+        [
+          { key: "status", label: "STATUS" },
+          { key: "id", label: "ID" },
+          { key: "title", label: "TITLE", maxWidth: 48 },
+          { key: "owner", label: "OWNER" },
+          { key: "flags", label: "FLAGS" },
+        ],
+        rows,
+        { styler },
+      ),
+    );
   }
-  if (res.truncated) console.log("\n(daftar dipotong; pakai --epic untuk mempersempit)");
+  if (res.truncated) {
+    console.log(`\n${styler.dim("(daftar dipotong; pakai --epic untuk mempersempit)")}`);
+  }
 }
 
 export async function docList(

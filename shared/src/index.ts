@@ -7,6 +7,7 @@ export * from "./documents.js";
 export * from "./handoff.js";
 export * from "./mcp-tools.js";
 export * from "./orchestrator.js";
+export * from "./persona.js";
 export * from "./review.js";
 export * from "./search.js";
 export * from "./skill.js";

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { DEFAULT_PLATFORMS, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -9,6 +10,7 @@ import {
   parsePlatformChoices,
   runInitInterview,
 } from "./interview.js";
+import { createStyler } from "./ui/index.js";
 
 let root: string;
 
@@ -139,5 +141,39 @@ describe("runInitInterview", () => {
     });
     expect(overridden.platforms).toEqual(["claude-code", "codex"]);
     expect(overridden.stack).toEqual(["node", "react", "hono"]);
+  });
+
+  it("renders numbered steps, visible defaults, and re-prompts on invalid input in interactive mode", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let captured = "";
+    const answers = ["notepad\n", "cursor\n", "invalid-seed\n", "minimal\n", "fr\n", "id\n"];
+    let idx = 0;
+    output.on("data", (chunk: Buffer) => {
+      captured += chunk.toString("utf8");
+      if (captured.endsWith(": ") && idx < answers.length) {
+        input.write(answers[idx++]);
+      }
+    });
+
+    const result = await runInitInterview(root, {
+      isTTY: true,
+      styler: createStyler({ color: false }),
+      input,
+      output,
+    });
+    input.end();
+
+    expect(result.platforms).toEqual(["cursor"]);
+    expect(result.personaSeed).toBe("minimal");
+    expect(result.locale).toBe("id");
+
+    expect(captured).toContain("[1/3]");
+    expect(captured).toContain("[2/3]");
+    expect(captured).toContain("[3/3]");
+    expect(captured).toContain("[default:");
+    expect(captured).toContain("Unsupported platform: notepad");
+    expect(captured).toContain('Unsupported persona seed "invalid-seed"');
+    expect(captured).toContain('Unsupported locale "fr"');
   });
 });

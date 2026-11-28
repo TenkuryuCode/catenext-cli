@@ -1135,4 +1135,160 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       expect(statSync(distBundlePath).size).toBeLessThan(1_000_000);
     }
   });
+
+  it("bounds ClaimContextPack across non-sync_board_excerpt overflow paths and supports claim_task with worktree + compact + include_context", async () => {
+    const basePack = {
+      epic_summary: "Short epic summary",
+      sync_board_excerpt: "DECISION-OVERFLOW: keep pack bounded",
+      skills_hint: ["tdd", "docs-hygiene"],
+      test_files: ["src/auth.test.ts"],
+    };
+
+    // 1) graph_slice with oversized symbol_locations strips symbol_locations first and keeps graph_slice + test_files.
+    const withLargeLocations = boundClaimContextPack({
+      ...basePack,
+      graph_slice: [
+        {
+          path: "src/auth.ts",
+          symbols: ["verifyToken"],
+          edges: [{ kind: "imports", from: "src/auth.ts", to: "src/util.ts" }],
+          symbol_locations: Array.from({ length: 80 }, (_, idx) => ({
+            name: `sym_${idx}_${"a".repeat(24)}`,
+            line: idx + 1,
+          })),
+        },
+      ],
+    });
+    expect(withLargeLocations.truncated).toBe(true);
+    expect(withLargeLocations.test_files).toEqual(["src/auth.test.ts"]);
+    expect(withLargeLocations.graph_slice?.[0]?.path).toBe("src/auth.ts");
+    expect(withLargeLocations.graph_slice?.[0]?.symbol_locations).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(withLargeLocations), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    // 2) Oversized test_files drops test_files while preserving graph_slice and sync_board_excerpt.
+    const withOversizedTests = boundClaimContextPack({
+      ...basePack,
+      test_files: Array.from({ length: 160 }, (_, idx) => `src/features/mod-${idx}/index.test.ts`),
+      graph_slice: [
+        {
+          path: "src/auth.ts",
+          symbols: ["verifyToken"],
+          edges: [{ kind: "imports", from: "src/auth.ts", to: "src/util.ts" }],
+        },
+      ],
+    });
+    expect(withOversizedTests.truncated).toBe(true);
+    expect(withOversizedTests.test_files).toBeUndefined();
+    expect(withOversizedTests.graph_slice?.[0]?.path).toBe("src/auth.ts");
+    expect(withOversizedTests.sync_board_excerpt).toBe(basePack.sync_board_excerpt);
+    expect(Buffer.byteLength(JSON.stringify(withOversizedTests), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    // 3) Oversized graph_slice (even without symbol_locations) drops test_files & graph_slice.
+    const withOversizedGraph = boundClaimContextPack({
+      ...basePack,
+      graph_slice: Array.from({ length: 80 }, (_, idx) => ({
+        path: `src/modules/area-${idx}/service.ts`,
+        symbols: [`handler_${idx}`, `helper_${idx}`],
+        edges: [
+          {
+            kind: "imports",
+            from: `src/modules/area-${idx}/service.ts`,
+            to: `src/modules/area-${idx}/repo.ts`,
+          },
+        ],
+      })),
+    });
+    expect(withOversizedGraph.truncated).toBe(true);
+    expect(withOversizedGraph.test_files).toBeUndefined();
+    expect(withOversizedGraph.graph_slice).toBeUndefined();
+    expect(withOversizedGraph.sync_board_excerpt).toBe(basePack.sync_board_excerpt);
+    expect(Buffer.byteLength(JSON.stringify(withOversizedGraph), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    // 4) Oversized skills_hint and epic_summary trigger defensive fallback so final size stays <= 4096 B.
+    const withOversizedMeta = boundClaimContextPack({
+      epic_summary: "E".repeat(4200),
+      skills_hint: Array.from({ length: 120 }, (_, idx) => `skill-${idx}-${"s".repeat(20)}`),
+      sync_board_excerpt: "DECISION-SHORT",
+    });
+    expect(withOversizedMeta.truncated).toBe(true);
+    expect(withOversizedMeta.skills_hint).toBeUndefined();
+    expect(withOversizedMeta.epic_summary).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(withOversizedMeta), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    // 5) MCP claim_task combining worktree + compact: true + include_context: true.
+    const repoRoot = await createTempGitRepo("catenext-bench-wt-claim-");
+    const wtDir = await mkdtemp(join(tmpdir(), "catenext-bench-wt-checkout-"));
+    tempRoots.push(wtDir);
+    await rm(wtDir, { recursive: true, force: true });
+
+    const { stdout: baseBranchRaw } = await exec("git", ["symbolic-ref", "--short", "HEAD"], {
+      cwd: repoRoot,
+    });
+    const baseBranch = baseBranchRaw.trim();
+
+    const { service, epicId } = await setupSeededProject(repoRoot);
+    const taskRes = await service.callTool("create_tasks", {
+      epic_id: epicId,
+      tasks: [
+        {
+          ref: "wt-t1",
+          title: "Scoped worktree task",
+          prompt_instruction: "Update src/auth.ts in worktree",
+          persona: "be",
+          scope_files: ["src/auth.ts"],
+          verify_command: "pnpm test",
+        },
+      ],
+    });
+    const taskId = (taskRes as { created: Array<{ task_id: string }> }).created[0]?.task_id;
+    if (!taskId) throw new Error("Expected created task");
+    await service.callTool("manage_task", { task_id: taskId, action: "approve_plan" });
+    await service.callTool("save_document", {
+      slug: "sync-board",
+      title: "Sync Board",
+      kind: "decision",
+      updated_by: "orchestrator",
+      content: buildSyncBoardContent([{ taskId, decision: "DECISION-WT-COMPACT" }]),
+    });
+
+    const wtBranch = `catenext/${taskId}`;
+    await exec("git", ["worktree", "add", "-b", wtBranch, wtDir, baseBranch], { cwd: repoRoot });
+
+    const client = await connectMcp(service, repoRoot, { role: "worker" });
+    const sessionId = randomUUID();
+    const claimCall = await callMcpTool(client, "claim_task", {
+      task_id: taskId,
+      agent_alias: "be",
+      compact: true,
+      include_context: true,
+      worktree: {
+        branch: wtBranch,
+        base_branch: baseBranch,
+        worktree_path: wtDir,
+        session_id: sessionId,
+      },
+    });
+    const claimed = JSON.parse(claimCall.text) as {
+      lease_id: string;
+      persona?: { rules: string[] };
+      context_pack?: { sync_board_excerpt?: string };
+    };
+    expect(claimed.lease_id).toBeTruthy();
+    expect(claimed.persona?.rules).toEqual([]);
+    expect(claimed.context_pack?.sync_board_excerpt).toContain("DECISION-WT-COMPACT");
+    expect(Buffer.byteLength(JSON.stringify(claimed.context_pack), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    const wtStatus = await service.callTool("worktree_status", {});
+    expect(wtStatus.worktrees.some((w) => w.branch === wtBranch)).toBe(true);
+  });
 });

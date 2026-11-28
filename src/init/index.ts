@@ -17,7 +17,7 @@ import {
   stateFilePath,
 } from "../config.js";
 import { AGENTS_MD, upsertAgentsBlock } from "./agents-md.js";
-import { renderNewConfig, updateConfig } from "./config-file.js";
+import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { ensureGitignore } from "./gitignore.js";
 import {
@@ -97,7 +97,7 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
   };
   const configAfter =
     configBefore !== null
-      ? updateConfig(configBefore, fields)
+      ? ensureOptionalConfigComments(updateConfig(configBefore, fields))
       : renderNewConfig({
           ...fields,
           project_id: opts.projectId ?? randomUUID(),

@@ -11,13 +11,34 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.20.2] - 2026-11-28
+
 ### Ditambahkan
-- **Orchestrator sadar-platform & model persona per platform (`v0.21.1`):**
-  - **Deteksi `runtime.platform` (`m1`):** menambahkan `--platform <id>` pada konfigurasi MCP yang dihasilkan (`mcp-config.ts`) dengan fallback `clientInfo` dari MCP `initialize` (`mcp/server.ts`), serta mengekspos `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) pada `session_brief` dan `get_project_context`.
-  - **Model persona per platform & `persona matrix` (`m2`, SQLite schema v11):** menambahkan kolom `personas.platform_models_json` (**schema v11**) dan `PersonaSchema.platform_models` (default `"inherit"`), opsi `catenext persona set <alias> --platform <id> --model <model>` / `upsert_persona`, serta perintah `catenext persona matrix` (tabel Persona × Platform × Model × Permission).
-  - **Render stub subagent per platform (`m3`):** `apps/cli/src/subagents.ts` merender `platform_models[platform]` (fallback `"inherit"`) ke stub native untuk `antigravity`, `opencode`, `claude-code`, `cursor`, `codex`, dan `vscode`, serta menyelaraskan hint orchestrator dengan `runtime.platform`.
+- **UI CLI zero-dep, banner logo & flow setup ergonomis (`apps/cli/src/ui/`):**
+  - Menambahkan primitif UI berbasis `node:util` `styleText`/`stripVTControlCharacters` (`color.ts`, `table.ts`, `badges.ts`, `banner.ts`) yang menghormati `NO_COLOR`, `FORCE_COLOR=0`, `TERM=dumb`, `--json`, dan `!process.stdout.isTTY`.
+  - Menambahkan `renderCatenextBanner` (logo chain-link Unicode + wordmark `catenext`), flow interview bernomor `[1/3]`–`[3/3]` dengan `[default: ...]` (`apps/cli/src/interview.ts`), section visual di `formatInitDryRunPreview` (`apps/cli/src/init/preview.ts`), serta blok `Next Steps` pasca-`catenext init` (`apps/cli/src/commands/init.ts`).
+- **Parity konteks CLI `claim`/`done` & test E2E (`apps/cli/src/fallback.ts`):**
+  - `taskClaim` & `claimNewWorktree` mengirim `compact: true` dan `include_context: true`, serta `renderClaim` menampilkan `scope_files`, `verify_command`, `doc_refs`, dan `context_pack` ringkas (tanpa mengubah `--json`).
+  - `taskDone` menambahkan fallback `resolveDoneGitCwd` ke `worktree_path` milik lease aktif saat dijalankan dari root utama.
+  - Menambahkan test E2E multi-agent `--create-worktree` paralel (`apps/cli/src/cli-stdio.test.ts`), regresi `NO_COLOR`/non-TTY/`--json`, serta test overflow `boundClaimContextPack` (`apps/cli/src/mcp/context-benchmark.test.ts`).
+
+### Diubah
+- **Upgrade tampilan dashboard & status CLI:** memperbarui `boardShow` (`planning.ts`), `formatWatchSnapshot` (`watch.ts`), `formatWorktreeStatus` (`worktree-status.ts`), `formatDoctorReport` (`doctor.ts`), `formatChecks` (`verify.ts`), `taskLog`/`renderPermissions` (`fallback.ts`), dan `epic run` non-`--json` (`commands/epic.ts`) memakai `renderTable`, `statusBadge`, `checkBadge`, dan `formatRelativeTime`.
+- **Kebijakan kapabilitas persona terpadu (`@catenext/shared`):** memusatkan `isReadVerifyPersona` dan `getPersonaPermission` di `packages/shared/src/persona.ts`, mengklasifikasikan `architect` sebagai `read/verify` bersama `reviewer`, `scribe`, dan `docs`.
+- **Pemangkasan token delegasi subagent:** `claimResponse` (`apps/cli/src/local-claim-response.ts`) mengosongkan duplikasi `persona.rules` saat `compact: true`; `renderSubagentBody` (`apps/cli/src/subagents.ts`) dan `renderMasterPrompt` (`apps/cli/src/agents/entry-pointers.ts`) memangkas boilerplate berulang, memperbaiki contoh CLI (`--create-worktree`, `cd <worktree_path>`, `--verify`), memisahkan alur `read/verify` non-reviewer, dan menambahkan checklist `diff_meta.scope_drift` & `task_verify_command` untuk `reviewer`.
+- **Konsolidasi migrasi retensi SQLite (schema v12):** menggabungkan `ensureRetentionColumns` ke dalam `SCHEMA_MIGRATIONS` v9 dan v12 (`SCHEMA_VERSION = 12` di `apps/cli/src/db/schema.ts` dan `apps/cli/src/db/migrate.ts`).
+
+### Diperbaiki
+- **Hardening `PersonaModelNameSchema` & frontmatter YAML/TOML:** memperketat validasi nama model persona (`packages/shared/src/mcp-tools.ts`) serta menambahkan `yamlScalar` quoting dan `tomlQuote` sadar-karakter-kontrol pada `apps/cli/src/subagents.ts`.
+- **Frontmatter `orchestrator.md` Antigravity, sanitasi `clientInfo`, & skema `EpicRunOutput`:** menghilangkan `subagent: true` / `mainAgent: false` pada `renderOrchestratorStub` untuk Antigravity (`apps/cli/src/subagents.ts`), menyaring karakter kontrol pada `clientInfo` MCP (`apps/cli/src/mcp/server.ts`), dan memperketat skema `EpicRunOutput` (`z.strictObject`).
 
 ## [0.20.1] - 2026-11-28
+
+### Ditambahkan
+- **Orchestrator sadar-platform & model persona per platform (PR #90):**
+  - **Deteksi `runtime.platform`:** menambahkan `--platform <id>` pada konfigurasi MCP (`mcp-config.ts`) dengan fallback `clientInfo` dari MCP `initialize` (`mcp/server.ts`), serta mengekspos `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) pada `session_brief` dan `get_project_context`.
+  - **Model persona per platform & `persona matrix` (SQLite schema v11):** menambahkan `personas.platform_models_json`, `PersonaSchema.platform_models` (default `"inherit"`), opsi `catenext persona set <alias> --platform <id> --model <model>` / `upsert_persona`, serta perintah `catenext persona matrix`.
+  - **Render stub subagent per platform:** `apps/cli/src/subagents.ts` merender `platform_models[platform]` ke stub native lintas platform dan menyelaraskan hint orchestrator dengan `runtime.platform`.
 
 ### Diubah
 - **Frontmatter izin & tool native lintas platform (`apps/cli/src/subagents.ts`):** menyelaraskan frontmatter izin/tool pada stub subagent untuk `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` untuk `read`/`verify`), `vscode` (daftar `tools` untuk `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), dan `antigravity` (dipertahankan).

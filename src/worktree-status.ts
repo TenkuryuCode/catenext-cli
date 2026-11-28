@@ -8,6 +8,7 @@ import { isConsistent, LocalStore } from "./db/store.js";
 import { LocalServiceError } from "./errors.js";
 import type { LocalTask } from "./local-state.js";
 import { scrubText } from "./scrubber.js";
+import { checkBadge, createStyler, renderTable, type Styler } from "./ui/index.js";
 import { WorktreeError } from "./worktrees.js";
 
 const MAX_MODIFIED_FILES = 50;
@@ -714,31 +715,58 @@ async function scanWorktreeStatus(
   };
 }
 
-export function formatWorktreeStatus(result: WorktreeStatusResult): string {
+export function formatWorktreeStatus(
+  result: WorktreeStatusResult,
+  opts: { styler?: Styler } = {},
+): string {
+  const styler = opts.styler ?? createStyler();
   const lines: string[] = [];
-  for (const wt of result.worktrees) {
-    const branchLabel = wt.branch ?? "(detached)";
-    const headLabel = wt.head ? wt.head.slice(0, 7) : "-";
-    const stateParts: string[] = [];
-    if (wt.prunable) stateParts.push("missing/prunable");
-    stateParts.push(wt.dirty_count === 0 ? "clean" : `${wt.dirty_count} dirty`);
-    if (wt.ahead_count > 0) stateParts.push(`${wt.ahead_count} ahead`);
-    if (wt.lease) {
-      const who = wt.lease.persona ?? "unassigned";
-      stateParts.push(`lease=${who}:${wt.lease.task_id}`);
-    }
+  if (result.worktrees.length > 0) {
+    const rows = result.worktrees.map((wt) => {
+      const branchLabel = wt.branch ?? "(detached)";
+      const headLabel = wt.head ? wt.head.slice(0, 7) : "-";
+      const stateParts: string[] = [];
+      if (wt.prunable) stateParts.push("missing/prunable");
+      stateParts.push(wt.dirty_count === 0 ? "clean" : `${wt.dirty_count} dirty`);
+      if (wt.ahead_count > 0) stateParts.push(`${wt.ahead_count} ahead`);
+      if (wt.lease) {
+        const who = wt.lease.persona ?? "unassigned";
+        stateParts.push(`lease=${who}:${wt.lease.task_id}`);
+      }
+      const stateText = `[${stateParts.join(", ")}]`;
+      const styledState = wt.prunable
+        ? styler.red(stateText)
+        : wt.dirty_count > 0
+          ? styler.yellow(stateText)
+          : styler.green(stateText);
+      return {
+        branch: wt.branch ? styler.cyan(branchLabel) : styler.dim(branchLabel),
+        head: styler.dim(headLabel),
+        state: styledState,
+        path: JSON.stringify(wt.path),
+      };
+    });
     lines.push(
-      `${branchLabel}  ${JSON.stringify(wt.path)}  head=${headLabel}  [${stateParts.join(", ")}]`,
+      renderTable(
+        [
+          { key: "branch", label: "BRANCH" },
+          { key: "head", label: "HEAD" },
+          { key: "state", label: "STATE" },
+          { key: "path", label: "PATH" },
+        ],
+        rows,
+        { styler },
+      ),
     );
   }
   if (result.overlaps.length > 0) {
     for (const overlap of result.overlaps) {
       lines.push(
-        `OVERLAP: ${overlap.file}  (${overlap.worktrees.map((p) => JSON.stringify(p)).join(", ")})`,
+        `${checkBadge("warn", styler)} ${styler.yellow(`OVERLAP: ${overlap.file}`)}  (${overlap.worktrees.map((p) => JSON.stringify(p)).join(", ")})`,
       );
     }
   } else {
-    lines.push("No cross-worktree file overlaps.");
+    lines.push(`${checkBadge(true, styler)} No cross-worktree file overlaps.`);
   }
   if (result.merge_conflicts !== undefined) {
     if (result.merge_conflicts.length > 0) {
@@ -746,11 +774,11 @@ export function formatWorktreeStatus(result: WorktreeStatusResult): string {
         const preview = conflict.conflicts.slice(0, 5).join(", ");
         const more = conflict.conflict_count > 5 ? `, +${conflict.conflict_count - 5} more` : "";
         lines.push(
-          `MERGE CONFLICT: ${conflict.source} <-> ${conflict.target} (${conflict.conflict_count}): ${preview}${more}`,
+          `${checkBadge(false, styler)} ${styler.red(`MERGE CONFLICT: ${conflict.source} <-> ${conflict.target} (${conflict.conflict_count}):`)} ${preview}${more}`,
         );
       }
     } else {
-      lines.push("No merge-tree conflicts.");
+      lines.push(`${checkBadge(true, styler)} No merge-tree conflicts.`);
     }
   }
   return lines.join("\n");

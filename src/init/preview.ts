@@ -8,6 +8,7 @@ import {
   type SkillCatalogResult,
 } from "../skill-catalog.js";
 import { planSubagents } from "../subagents.js";
+import { checkBadge, createStyler, type Styler } from "../ui/index.js";
 import type { FileChange } from "./index.js";
 
 export type InitDryRunPreview = {
@@ -56,30 +57,48 @@ export async function planInitDryRunPreview(opts: {
   };
 }
 
-export function formatInitDryRunPreview(preview: InitDryRunPreview): string[] {
+export function formatInitDryRunPreview(
+  preview: InitDryRunPreview,
+  styler: Styler = createStyler(),
+): string[] {
   const lines: string[] = [];
-  lines.push("(dry-run) SQLite seed (tidak ditulis):");
+  lines.push("");
+  lines.push(styler.bold("(dry-run) SQLite seed (tidak ditulis):"));
   if (preview.personaSeed === "none") {
-    lines.push("  personas: (lewati)");
+    lines.push(`  ${checkBadge("warn", styler)} personas: (lewati)`);
   } else {
     lines.push(
       preview.personaAliases.length > 0
-        ? `  personas: ${preview.personaAliases.join(", ")}`
-        : "  personas: (kosong)",
+        ? `  ${checkBadge(true, styler)} personas: ${preview.personaAliases.join(", ")}`
+        : `  ${checkBadge("warn", styler)} personas: (kosong)`,
     );
   }
-  lines.push("  dokumen starter: blueprint, orchestrator, permissions, sync-board");
-  lines.push("(dry-run) Stub agen (preview, belum ditulis):");
+  lines.push(
+    `  ${checkBadge(true, styler)} dokumen starter: blueprint, orchestrator, permissions, sync-board`,
+  );
+
+  lines.push("");
+  lines.push(styler.bold("(dry-run) Stub agen (preview, belum ditulis):"));
   if (preview.stubEdits.length === 0) {
-    lines.push("  (tidak ada stub baru)");
+    lines.push(`  ${styler.dim("(tidak ada stub baru)")}`);
   } else {
-    for (const line of summarize(preview.stubEdits)) lines.push(`  ${line}`);
+    for (const line of summarize(preview.stubEdits)) {
+      lines.push(`  ${checkBadge(true, styler)} ${line}`);
+    }
   }
   for (const path of preview.skipped) {
-    lines.push(`! ${path} sudah ada dan bukan milik Catenext; dilewati.`);
+    lines.push(
+      `  ${checkBadge("warn", styler)} ${path} sudah ada dan bukan milik Catenext; dilewati.`,
+    );
   }
-  for (const line of formatSkillCatalogSummary(preview.skillCatalog)) {
-    lines.push(line);
+
+  const skillLines = formatSkillCatalogSummary(preview.skillCatalog);
+  if (skillLines.length > 0) {
+    lines.push("");
+    lines.push(styler.bold("(dry-run) Skills:"));
+    for (const line of skillLines) {
+      lines.push(`  ${line}`);
+    }
   }
   return lines;
 }

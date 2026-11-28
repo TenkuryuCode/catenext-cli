@@ -94,11 +94,21 @@ afterAll(async () => {
 function runCli(
   args: string[],
   input?: string,
-  { cwd = root, command = process.execPath, timeout = 15_000 } = {},
+  {
+    cwd = root,
+    command = process.execPath,
+    timeout = 15_000,
+    env: extraEnv,
+  }: {
+    cwd?: string;
+    command?: string;
+    timeout?: number;
+    env?: Record<string, string>;
+  } = {},
 ) {
   const result = spawnSync(command, [entry, ...args], {
     cwd,
-    env,
+    env: extraEnv ? { ...env, ...extraEnv } : env,
     encoding: "utf8",
     input,
     timeout,
@@ -815,4 +825,271 @@ describe("CLI dan MCP stdio lokal", () => {
       principal: "orchestrator",
     });
   }, 20_000);
+
+  it("emits zero ANSI escapes under NO_COLOR/non-TTY and pure JSON under --json across UI commands", () => {
+    git("init", "-b", "main");
+    git(
+      "-c",
+      "user.name=Catenext Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "UI regression fixture",
+    );
+
+    const ansiPrefix = "\u001b[";
+    const noColorEnv = { NO_COLOR: "1", FORCE_COLOR: "1" };
+
+    // 1) init under NO_COLOR=1 (even with FORCE_COLOR=1) and non-TTY
+    const initNoColor = runCli(["init", "--platform", "claude-code"], undefined, {
+      env: noColorEnv,
+    });
+    expect(initNoColor.status).toBe(0);
+    expect(initNoColor.stdout).toContain("Next Steps");
+    expect(initNoColor.stdout).not.toContain(ansiPrefix);
+    expect(initNoColor.stderr).not.toContain(ansiPrefix);
+
+    const { epic } = cliJson("create_epic", ["epic", "create", "UI regression epic"]);
+    const { created } = cliJson(
+      "create_tasks",
+      ["task", "create", "--epic", epic.id, "--file", "-"],
+      JSON.stringify({
+        tasks: [
+          {
+            ref: "t1",
+            title: "Regression check task 1",
+            prompt_instruction: "Verify UI output 1",
+            persona: "be",
+            scope_files: ["src/a.ts"],
+            verify_command: "pnpm test",
+          },
+          {
+            ref: "t2",
+            title: "Regression check task 2",
+            prompt_instruction: "Verify UI output 2",
+            persona: "fe",
+            scope_files: ["src/b.ts"],
+            verify_command: "pnpm test",
+          },
+        ],
+      }),
+    );
+    expect(created).toHaveLength(2);
+    for (const task of created) {
+      cliJson("manage_task", ["task", "approve", task.task_id]);
+    }
+
+    const uiCommands: string[][] = [
+      ["board"],
+      ["worktree", "list"],
+      ["doctor"],
+      ["epic", "run", "preview", epic.id, "--base", "main", "--check", "pnpm test"],
+    ];
+
+    for (const args of uiCommands) {
+      // Non-TTY default
+      const nonTty = runCli(args);
+      expect(nonTty.status, `${args.join(" ")} non-TTY: ${nonTty.stderr}`).toBe(0);
+      expect(nonTty.stdout, `${args.join(" ")} non-TTY stdout`).not.toContain(ansiPrefix);
+      expect(nonTty.stderr, `${args.join(" ")} non-TTY stderr`).not.toContain(ansiPrefix);
+
+      // NO_COLOR=1 with FORCE_COLOR=1
+      const noColor = runCli(args, undefined, { env: noColorEnv });
+      expect(noColor.status, `${args.join(" ")} NO_COLOR`).toBe(0);
+      expect(noColor.stdout, `${args.join(" ")} NO_COLOR stdout`).not.toContain(ansiPrefix);
+      expect(noColor.stderr, `${args.join(" ")} NO_COLOR stderr`).not.toContain(ansiPrefix);
+
+      // --json with FORCE_COLOR=1 must still emit pure valid JSON without banner or ANSI
+      const jsonOut = runCli([...args, "--json"], undefined, { env: { FORCE_COLOR: "1" } });
+      expect(jsonOut.status, `${args.join(" ")} --json`).toBe(0);
+      expect(jsonOut.stdout, `${args.join(" ")} --json stdout`).not.toContain(ansiPrefix);
+      expect(jsonOut.stderr, `${args.join(" ")} --json stderr`).not.toContain(ansiPrefix);
+      expect(() => JSON.parse(jsonOut.stdout)).not.toThrow();
+    }
+  }, 20_000);
+
+  it("supports parallel multi-agent --create-worktree claims, bounded context_pack, and done handoffs without touching main", async () => {
+    git("init", "-b", "main");
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(join(root, "src/a.ts"), "export const a = 1;\n", "utf8");
+    await writeFile(
+      join(root, "src/a.test.ts"),
+      'import { a } from "./a.js";\nexport const okA = a === 1;\n',
+      "utf8",
+    );
+    await writeFile(join(root, "src/b.ts"), "export const b = 1;\n", "utf8");
+    await writeFile(
+      join(root, "src/b.test.ts"),
+      'import { b } from "./b.js";\nexport const okB = b === 1;\n',
+      "utf8",
+    );
+    git("add", "src");
+    git(
+      "-c",
+      "user.name=Catenext Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-m",
+      "Initial parallel worktree fixture",
+    );
+    const mainSha = git("rev-parse", "main");
+
+    cli(["init", "--platform", "claude-code"]);
+    cli(["index"]);
+
+    const { epic } = cliJson("create_epic", ["epic", "create", "Parallel Worktree E2E"]);
+    const { created } = cliJson(
+      "create_tasks",
+      ["task", "create", "--epic", epic.id, "--file", "-"],
+      JSON.stringify({
+        tasks: [
+          {
+            ref: "be-task",
+            title: "Backend parallel task",
+            prompt_instruction: "Update src/a.ts",
+            persona: "be",
+            scope_files: ["src/a.ts"],
+            verify_command: "pnpm test src/a.test.ts",
+          },
+          {
+            ref: "fe-task",
+            title: "Frontend parallel task",
+            prompt_instruction: "Update src/b.ts",
+            persona: "fe",
+            scope_files: ["src/b.ts"],
+            verify_command: "pnpm test src/b.test.ts",
+          },
+        ],
+      }),
+    );
+    expect(created).toHaveLength(2);
+    const [beTask, feTask] = created;
+    if (!beTask || !feTask) throw new Error("Expected two created tasks");
+
+    cliJson("manage_task", ["task", "approve", beTask.task_id]);
+    cliJson("manage_task", ["task", "approve", feTask.task_id]);
+
+    const claimSchema = MCP_TOOLS.claim_task.output.extend({
+      worktree: z.object({
+        branch: z.string(),
+        base_branch: z.string(),
+        worktree_path: z.string(),
+        session_id: z.string(),
+      }),
+    });
+
+    const claimBe = claimSchema.parse(
+      JSON.parse(cli(["claim", beTask.task_id, "--as", "be", "--create-worktree", "--json"])),
+    );
+    const claimFe = claimSchema.parse(
+      JSON.parse(cli(["claim", feTask.task_id, "--as", "fe", "--create-worktree", "--json"])),
+    );
+
+    expect(claimBe.worktree.branch).not.toBe("main");
+    expect(claimFe.worktree.branch).not.toBe("main");
+    expect(claimBe.worktree.branch).not.toBe(claimFe.worktree.branch);
+    expect(claimBe.worktree.worktree_path).not.toBe(claimFe.worktree.worktree_path);
+    expect(claimBe.persona?.rules).toEqual([]);
+    expect(claimFe.persona?.rules).toEqual([]);
+
+    expect(claimBe.context_pack).toBeDefined();
+    expect(claimFe.context_pack).toBeDefined();
+    expect(Buffer.byteLength(JSON.stringify(claimBe.context_pack), "utf8")).toBeLessThanOrEqual(
+      4096,
+    );
+    expect(Buffer.byteLength(JSON.stringify(claimFe.context_pack), "utf8")).toBeLessThanOrEqual(
+      4096,
+    );
+
+    const gitIn = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+
+    await writeFile(
+      join(claimBe.worktree.worktree_path, "src/a.ts"),
+      "export const a = 2;\n",
+      "utf8",
+    );
+    gitIn(claimBe.worktree.worktree_path, "add", "src/a.ts");
+    gitIn(
+      claimBe.worktree.worktree_path,
+      "-c",
+      "user.name=BE Agent",
+      "-c",
+      "user.email=be@example.invalid",
+      "commit",
+      "-m",
+      "Update a.ts",
+    );
+    const beSha = gitIn(claimBe.worktree.worktree_path, "rev-parse", "HEAD");
+
+    await writeFile(
+      join(claimFe.worktree.worktree_path, "src/b.ts"),
+      "export const b = 2;\n",
+      "utf8",
+    );
+    gitIn(claimFe.worktree.worktree_path, "add", "src/b.ts");
+    gitIn(
+      claimFe.worktree.worktree_path,
+      "-c",
+      "user.name=FE Agent",
+      "-c",
+      "user.email=fe@example.invalid",
+      "commit",
+      "-m",
+      "Update b.ts",
+    );
+    const feSha = gitIn(claimFe.worktree.worktree_path, "rev-parse", "HEAD");
+
+    const doneBe = cliJson(
+      "complete_handoff",
+      [
+        "done",
+        beTask.task_id,
+        "--lease",
+        claimBe.lease_id,
+        "--notes",
+        "Updated src/a.ts",
+        "--verify",
+        "pnpm test src/a.test.ts",
+      ],
+      undefined,
+      { cwd: claimBe.worktree.worktree_path },
+    );
+    const doneFe = cliJson(
+      "complete_handoff",
+      [
+        "done",
+        feTask.task_id,
+        "--lease",
+        claimFe.lease_id,
+        "--notes",
+        "Updated src/b.ts",
+        "--verify",
+        "pnpm test src/b.test.ts",
+      ],
+      undefined,
+      { cwd: claimFe.worktree.worktree_path },
+    );
+
+    expect(doneBe.status).toBe("NEEDS_REVIEW");
+    expect(doneFe.status).toBe("NEEDS_REVIEW");
+    expect(git("symbolic-ref", "--short", "HEAD")).toBe("main");
+    expect(git("rev-parse", "main")).toBe(mainSha);
+
+    const board = cliJson("get_project_board", ["board"]);
+    const beEntry = board.tasks.find((t) => t.id === beTask.task_id);
+    const feEntry = board.tasks.find((t) => t.id === feTask.task_id);
+    expect(beEntry?.status).toBe("NEEDS_REVIEW");
+    expect(feEntry?.status).toBe("NEEDS_REVIEW");
+    expect(git("rev-parse", claimBe.worktree.branch)).toBe(beSha);
+    expect(git("rev-parse", claimFe.worktree.branch)).toBe(feSha);
+  }, 30_000);
 });

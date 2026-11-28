@@ -17,6 +17,7 @@ import {
 } from "./init/mcp-config.js";
 import { readRepoFile } from "./init/repo-files.js";
 import { entryIsStale } from "./maintenance.js";
+import { checkBadge, createStyler, renderTable, type Styler } from "./ui/index.js";
 import {
   type CheckLine,
   formatNextFixTips,
@@ -618,11 +619,28 @@ export async function runDoctor(options: {
   };
 }
 
-export function formatDoctorReport(report: DoctorReport): string {
-  const body = report.checks
-    .map(
-      ({ id, status, message, path }) => `[${status}] ${id}${path ? ` (${path})` : ""}: ${message}`,
-    )
-    .join("\n");
+function doctorBadge(status: Status, styler: Styler): string {
+  if (status === "ok" || status === "fixed") return checkBadge(true, styler);
+  if (status === "warning") return checkBadge("warn", styler);
+  if (status === "skipped") return styler.dim("·");
+  return checkBadge(false, styler);
+}
+
+export function formatDoctorReport(report: DoctorReport, opts: { styler?: Styler } = {}): string {
+  const styler = opts.styler ?? createStyler();
+  const rows = report.checks.map(({ id, status, message, path }) => ({
+    badge: doctorBadge(status, styler),
+    check: `[${status}] ${id}${path ? ` (${path})` : ""}`,
+    message,
+  }));
+  const body = renderTable(
+    [
+      { key: "badge", label: "OK" },
+      { key: "check", label: "CHECK" },
+      { key: "message", label: "MESSAGE" },
+    ],
+    rows,
+    { styler, header: false },
+  );
   return report.nextFix ? `${body}\n\n${report.nextFix}` : body;
 }

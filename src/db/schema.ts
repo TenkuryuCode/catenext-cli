@@ -1,6 +1,6 @@
 /** SQLite DDL for local Catenext orchestration (schema version 11). */
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (

@@ -241,7 +241,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -487,7 +487,7 @@ describe("SQLite schema migrations", () => {
       expect(res).toEqual({
         fromVersion: 6,
         toVersion: SCHEMA_VERSION,
-        applied: [7, 8, 9, 10, 11],
+        applied: [7, 8, 9, 10, 11, 12],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -726,8 +726,8 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(toV9).toEqual({ fromVersion: 8, toVersion: 9, applied: [9] });
     expect(getSchemaVersion(db)).toBe(9);
 
-    const toV11 = runSchemaMigrations(db);
-    expect(toV11).toEqual({ fromVersion: 9, toVersion: SCHEMA_VERSION, applied: [10, 11] });
+    const toLatest = runSchemaMigrations(db);
+    expect(toLatest).toEqual({ fromVersion: 9, toVersion: SCHEMA_VERSION, applied: [10, 11, 12] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const embeddingCols = (
@@ -776,7 +776,7 @@ it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", a
     expect(beforeCols).not.toContain("platform_models_json");
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11] });
+    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11, 12] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
@@ -808,5 +808,30 @@ it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", a
   } finally {
     db.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("migrates v11 DB missing retention columns to v12 idempotently", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(
+      "CREATE TABLE epics(id TEXT); INSERT INTO epics VALUES ('e1'); CREATE TABLE tasks(id TEXT); INSERT INTO tasks VALUES ('t1'); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); PRAGMA user_version=11",
+    );
+    const res = runSchemaMigrations(db);
+    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12] });
+    expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
+    expect(db.prepare("SELECT id, summary_json, archived_at FROM epics").all()).toEqual([
+      { id: "e1", summary_json: null, archived_at: null },
+    ]);
+    expect(db.prepare("SELECT id, archived_at FROM tasks").all()).toEqual([
+      { id: "t1", archived_at: null },
+    ]);
+    expect(runSchemaMigrations(db)).toEqual({
+      fromVersion: SCHEMA_VERSION,
+      toVersion: SCHEMA_VERSION,
+      applied: [],
+    });
+  } finally {
+    db.close();
   }
 });

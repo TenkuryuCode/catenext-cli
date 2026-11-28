@@ -75,8 +75,15 @@ const PersonaFilter = {
 /** Repo yang dipegang persona. Kosong = boleh semua repo proyek. */
 export const PersonaReposSchema = z.array(RepoNameSchema).max(10);
 
-/** Nama model non-kosong untuk override per-platform (maks 120 karakter). */
-export const PersonaModelNameSchema = z.string().trim().min(1).max(120);
+/** Nama model non-kosong untuk override per-platform (maks 120 karakter, aman untuk YAML frontmatter). */
+export const PersonaModelNameSchema = z
+  .string()
+  .min(1)
+  .max(120)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,119}$/, {
+    message:
+      "Model name must start with an alphanumeric character and only contain A-Za-z0-9._/:@- (no whitespace, control chars, or YAML-unsafe characters).",
+  });
 
 /** Override model per-platform untuk persona (kosong/tidak ada = "inherit"). */
 export const PersonaPlatformModelsSchema = z.partialRecord(
@@ -616,7 +623,9 @@ export const UpsertPersonaInput = PersonaSchema.extend({
    * Tidak dikirim = override model per-platform yang ada dipertahankan.
    * Nilai "inherit" atau "" menghapus override untuk platform tersebut.
    */
-  platform_models: z.partialRecord(PlatformIdSchema, z.string().trim().max(120)).optional(),
+  platform_models: z
+    .partialRecord(PlatformIdSchema, z.union([z.literal(""), PersonaModelNameSchema]))
+    .optional(),
 });
 export const UpsertPersonaOutput = z.object({
   persona: PersonaSchema,
@@ -717,12 +726,76 @@ export const EpicRunInput = z
     }
   });
 
-export const EpicRunOutput = z.looseObject({
+const EpicRunPlannedTaskSchema = z.strictObject({
+  id: IdSchema,
+  title: z.string(),
+  instruction: z.string(),
+  dependencies: z.array(IdSchema).max(2),
+  target: z.string().nullable(),
+  persona: AgentAliasSchema,
+  role: z.string().nullable(),
+  position: z.number(),
+  requires_approval: z.boolean(),
+  scope: z.array(z.string()).min(1).max(20),
+  verify: TaskVerifyCommandSchema,
+  docs: z.array(z.string()).max(10),
+  persona_definition: z.strictObject({
+    role: z.string(),
+    rules: z.array(z.string()),
+    repos: z.array(z.string()),
+  }),
+});
+
+const EpicRunPlanSchema = z.strictObject({
+  epic_id: IdSchema,
+  repo: z.string(),
+  base: z.string(),
+  base_sha: CommitShaSchema,
+  check: TaskVerifyCommandSchema,
+  tasks: z.array(EpicRunPlannedTaskSchema).min(2).max(3),
+});
+
+const EpicRunReviewSchema = z.strictObject({
+  task: IdSchema,
+  head: CommitShaSchema,
+  reviewer: AgentAliasSchema,
+  decision: z.enum(["accept", "request_changes"]),
+  feedback: z.string(),
+  revision: z.number().int().min(0).max(2),
+  at: IsoDateTimeSchema,
+});
+
+const EpicRunVerificationSchema = z.strictObject({
+  attempt: IdSchema,
+  head: CommitShaSchema,
+  result: z.enum(["pass", "fail"]),
+  at: IsoDateTimeSchema,
+});
+
+const EpicRunTaskStateSchema = z.strictObject({
+  id: IdSchema,
+  status: TaskStatusSchema.nullable(),
+  revision: z.number().int().nullable(),
+  branch: z.string(),
+  head: CommitShaSchema.nullable(),
+});
+
+export const EpicRunOutput = z.strictObject({
+  plan: EpicRunPlanSchema.optional(),
   snapshot: EpicRunSnapshotSchema,
   integration_branch: z.string(),
+  max_worktrees: z.number().int().optional(),
+  max_revisions_per_task: z.number().int().optional(),
+  authorized_at: IsoDateTimeSchema.optional(),
   status: z.enum(["RUNNING", "PAUSED", "READY_FOR_PR", "CLOSED"]).optional(),
   reason: z.string().optional(),
+  reviews: z.array(EpicRunReviewSchema).max(9).optional(),
+  verification: z.array(EpicRunVerificationSchema).max(3).optional(),
+  ready_head: CommitShaSchema.optional(),
+  host_mode: z.literal("stepped").optional(),
+  unattended_supported: z.boolean().optional(),
   eligible: z.array(IdSchema).optional(),
+  tasks: z.array(EpicRunTaskStateSchema).optional(),
 });
 
 // --- Registry ---------------------------------------------------------------

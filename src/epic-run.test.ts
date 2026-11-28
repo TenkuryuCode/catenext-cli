@@ -470,4 +470,67 @@ describe("LocalService bounded epic runs", () => {
       git(root, "worktree", "remove", wt);
     }
   });
+
+  it("formats epic run preview and status views cleanly without ANSI when color is disabled", async () => {
+    const { formatEpicRunOutput } = await import("./commands/epic.js");
+    const { createStyler } = await import("./ui/index.js");
+    const plain = createStyler({ color: false });
+    const previewOut = formatEpicRunOutput(
+      {
+        plan: {
+          epic_id: "11111111-1111-4111-8111-111111111111",
+          repo: "catenext",
+          base: "main",
+          base_sha: "abcdef1234567",
+          check: "pnpm test",
+          tasks: [
+            {
+              id: "22222222-2222-4222-8222-222222222222",
+              persona: "dx",
+              scope: ["apps/cli/src/ui/"],
+              check: "pnpm test",
+            },
+          ],
+        },
+        snapshot: "a".repeat(64),
+        integration_branch: "catenext/run/11111111",
+        max_worktrees: 2,
+        max_revisions_per_task: 2,
+      },
+      { styler: plain },
+    );
+    expect(previewOut).toContain("Epic run preview");
+    expect(previewOut).toContain("TASK");
+    expect(previewOut).toContain("@dx");
+    expect(previewOut).not.toContain("\u001b[");
+
+    const viewOut = formatEpicRunOutput(
+      {
+        status: "RUNNING",
+        snapshot: "b".repeat(64),
+        integration_branch: "catenext/run/11111111",
+        eligible: ["22222222-2222-4222-8222-222222222222"],
+        plan: {
+          epic_id: "11111111-1111-4111-8111-111111111111",
+          repo: "catenext",
+          base: "main",
+          check: "pnpm test",
+        },
+        tasks: [
+          {
+            id: "22222222-2222-4222-8222-222222222222",
+            status: "IN_PROGRESS",
+            revision: 0,
+            branch: "catenext/run/11111111/22222222",
+            head: "1234567890",
+          },
+        ],
+      },
+      { styler: plain },
+    );
+    expect(viewOut).toContain("Epic run");
+    expect(viewOut).toContain("IN_PROGRESS");
+    expect(viewOut).toContain("1234567");
+    expect(viewOut).not.toContain("\u001b[");
+  });
 });

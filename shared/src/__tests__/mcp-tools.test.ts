@@ -17,6 +17,7 @@ import {
   GraphSummaryInput,
   ManageTaskInput,
   MCP_TOOL_NAMES,
+  PersonaModelNameSchema,
   PlannedTaskSchema,
   SearchContextInput,
   SymbolSearchOutput,
@@ -538,5 +539,156 @@ describe("worktree_status, epic_run, dan get_project_board filtering", () => {
     expect(parsed.status).toEqual(["TODO", "IN_PROGRESS"]);
     expect(parsed.limit).toBe(25);
     expect(parsed.compact).toBe(true);
+  });
+});
+
+describe("PersonaModelNameSchema", () => {
+  it.each([
+    "inherit",
+    "claude-3-7-sonnet",
+    "openai/gpt-4o",
+    "gemini-2.5-pro",
+    "flash_lite",
+    "anthropic/claude-3.5-sonnet:beta",
+    "model@v1",
+  ])("accepts valid model ID %s", (model) => {
+    expect(PersonaModelNameSchema.safeParse(model).success).toBe(true);
+  });
+
+  it.each([
+    "",
+    " claude-3-7-sonnet",
+    "claude-3-7-sonnet ",
+    "claude\nsonnet",
+    "claude\rsonnet",
+    "claude-3-7-sonnet\n",
+    "claude\x00sonnet",
+    "claude\tsonnet",
+    "claude sonnet",
+    "claude: sonnet",
+    "claude # comment",
+    '"claude"',
+    "'claude'",
+    "{evil: true}",
+    "[a, b]",
+    "-leading-dash",
+    ":leading-colon",
+    "claude\r\nsonnet",
+    "claude\u001b[31m",
+    "claude\u007fsonnet",
+    "#comment",
+    "---",
+    "> folded",
+    "| literal",
+    "*alias",
+    "&anchor",
+    "!tag",
+    "back\\slash",
+  ])("rejects unsafe or malformed model ID %j", (model) => {
+    expect(PersonaModelNameSchema.safeParse(model).success).toBe(false);
+    expect(
+      UpsertPersonaInput.safeParse({
+        alias: "be",
+        role: "backend",
+        platform_models: { cursor: model === "" ? "bad\nmodel" : model },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("EpicRunOutput", () => {
+  const SNAPSHOT = "b".repeat(64);
+  const SHA = "a".repeat(40);
+  const TASK_A = "11111111-1111-4111-8111-111111111111";
+  const TASK_B = "22222222-2222-4222-8222-222222222222";
+  const PLAN = {
+    epic_id: EPIC,
+    repo: "catenext",
+    base: "main",
+    base_sha: SHA,
+    check: "pnpm test",
+    tasks: [
+      {
+        id: TASK_A,
+        title: "Task A",
+        instruction: "Do A",
+        dependencies: [],
+        target: "catenext",
+        persona: "be",
+        role: "backend",
+        position: 0,
+        requires_approval: false,
+        scope: ["packages/shared/src/a.ts"],
+        verify: "pnpm test",
+        docs: [],
+        persona_definition: { role: "backend", rules: ["Write tests"], repos: [] },
+      },
+      {
+        id: TASK_B,
+        title: "Task B",
+        instruction: "Do B",
+        dependencies: [TASK_A],
+        target: null,
+        persona: "fe",
+        role: "frontend",
+        position: 1,
+        requires_approval: false,
+        scope: ["packages/shared/src/b.ts"],
+        verify: "pnpm test",
+        docs: [],
+        persona_definition: { role: "frontend", rules: ["Write tests"], repos: ["catenext"] },
+      },
+    ],
+  };
+
+  it("validates preview and runView payloads and rejects unknown keys", () => {
+    expect(
+      EpicRunOutput.safeParse({
+        plan: PLAN,
+        snapshot: SNAPSHOT,
+        integration_branch: `catenext/run/${EPIC}/integration`,
+        max_worktrees: 2,
+        max_revisions_per_task: 2,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      EpicRunOutput.safeParse({
+        plan: PLAN,
+        snapshot: SNAPSHOT,
+        authorized_at: "2026-11-28T14:00:00.000Z",
+        status: "RUNNING",
+        reviews: [],
+        verification: [],
+        integration_branch: `catenext/run/${EPIC}/integration`,
+        host_mode: "stepped",
+        unattended_supported: false,
+        eligible: [TASK_A],
+        tasks: [
+          {
+            id: TASK_A,
+            status: "TODO",
+            revision: 0,
+            branch: `catenext/run/${EPIC}/${TASK_A}`,
+            head: null,
+          },
+          {
+            id: TASK_B,
+            status: "TODO",
+            revision: 0,
+            branch: `catenext/run/${EPIC}/${TASK_B}`,
+            head: SHA,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      EpicRunOutput.safeParse({
+        snapshot: SNAPSHOT,
+        integration_branch: `catenext/run/${EPIC}/integration`,
+        unexpected_field: "not-allowed",
+      }).success,
+    ).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import {
+  getPersonaPermission,
   type Persona,
   type PlatformId,
   SUPPORTED_PLATFORMS,
@@ -25,28 +26,13 @@ type MatrixRow = {
   permission: "read/verify" | "write";
 };
 
-function personaPermission(persona: Pick<Persona, "alias" | "role">): "read/verify" | "write" {
-  const role = persona.role.toLowerCase();
-  const alias = persona.alias.toLowerCase();
-  if (
-    role === "reviewer" ||
-    alias === "reviewer" ||
-    role === "docs" ||
-    role === "scribe" ||
-    alias === "scribe"
-  ) {
-    return "read/verify";
-  }
-  return "write";
-}
-
 function buildPersonaMatrixRows(
   personas: readonly Persona[],
   platforms: readonly PlatformId[],
 ): MatrixRow[] {
   const rows: MatrixRow[] = [];
   for (const p of personas) {
-    const permission = personaPermission(p);
+    const permission = getPersonaPermission(p);
     for (const platform of platforms) {
       rows.push({
         persona: p.alias,

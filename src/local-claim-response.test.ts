@@ -242,5 +242,29 @@ describe("local-claim-response", () => {
         },
       ]);
     });
+
+    it("omits duplicate persona.rules when compact is true", () => {
+      const task = makeTask({ persona: "be" });
+      const persona: Persona = {
+        alias: "be",
+        role: "backend",
+        rules: ["Own API", "Write tests"],
+        repos: ["be"],
+      };
+      const res = claimResponse({
+        task,
+        tasks: new Map(),
+        persona,
+        leaseId: randomUUID(),
+        expiry: "2026-01-01T12:30:00.000Z",
+        compact: true,
+      });
+      expect(res.persona).toEqual({
+        alias: "be",
+        role: "backend",
+        rules: [],
+        repos: ["be"],
+      });
+    });
   });
 });

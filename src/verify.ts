@@ -29,6 +29,7 @@ import {
   SUBAGENT_MARKER,
   subagentExtension,
 } from "./subagents.js";
+import { checkBadge, createStyler, type Styler } from "./ui/index.js";
 
 export interface CheckLine {
   ok: boolean;
@@ -470,10 +471,12 @@ export async function verifySetup(
   return lines;
 }
 
-export function formatChecks(lines: CheckLine[]): string {
+export function formatChecks(lines: CheckLine[], opts: { styler?: Styler } = {}): string {
+  const styler = opts.styler ?? createStyler();
   const body = lines
     .map(
-      ({ ok, label, hint }) => `${ok ? "✓" : "✗"} ${label}${hint && !ok ? `\n    → ${hint}` : ""}`,
+      ({ ok, label, hint }) =>
+        `${checkBadge(ok, styler)} ${label}${hint && !ok ? `\n${styler.dim(`    → ${hint}`)}` : ""}`,
     )
     .join("\n");
   const nextFix = formatNextFixTips(lines);
