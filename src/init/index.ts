@@ -24,6 +24,7 @@ import {
   changeMcp,
   entryBase,
   entryMatchesRoot,
+  entryPlatform,
   entryRole,
   inspectMcp,
   McpConfigError,
@@ -123,7 +124,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
       continue;
     const role =
       current.entry && existing ? (entryRole(current.entry) ?? "orchestrator") : "orchestrator";
-    const entry = scopedEntry(root, adapter, existing ?? opts.mcpCommand, role);
+    const platform =
+      current.entry && existing ? (entryPlatform(current.entry) ?? adapter.ids[0]) : adapter.ids[0];
+    const entry = scopedEntry(root, adapter, existing ?? opts.mcpCommand, role, platform);
     const after = changeMcp(before, adapter, entry);
     if (after !== null) changes.push({ path: adapter.path, before, after });
   }

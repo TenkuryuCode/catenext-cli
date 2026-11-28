@@ -20,7 +20,9 @@ import { scrubText } from "../scrubber.js";
 import { ROLE_TOOLS } from "./catalog.js";
 import {
   createCatenextMcpServer,
+  inferPlatformFromClientName,
   LOCAL_TOOLS,
+  resolveRuntimeContext,
   SERVER_INSTRUCTIONS,
   type ServerContext,
 } from "./server.js";
@@ -1953,6 +1955,125 @@ describe("server MCP catenext", () => {
       } finally {
         await client.close();
         await server.close();
+      }
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("infers host platform from MCP clientInfo.name and resolves runtime context", () => {
+    expect(inferPlatformFromClientName("antigravity")).toBe("antigravity");
+    expect(inferPlatformFromClientName("OpenCode CLI")).toBe("opencode");
+    expect(inferPlatformFromClientName("claude-code")).toBe("claude-code");
+    expect(inferPlatformFromClientName("cursor-vscode")).toBe("cursor");
+    expect(inferPlatformFromClientName("openai-codex")).toBe("codex");
+    expect(inferPlatformFromClientName("Visual Studio Code")).toBe("vscode");
+    expect(inferPlatformFromClientName("windsurf")).toBe("windsurf");
+    expect(inferPlatformFromClientName("custom-unknown-client")).toBeUndefined();
+    expect(inferPlatformFromClientName(undefined)).toBeUndefined();
+
+    expect(resolveRuntimeContext(undefined, { name: "antigravity", version: "0.4.2" })).toEqual({
+      platform: "antigravity",
+      client_name: "antigravity",
+      client_version: "0.4.2",
+      subagent_dir: join(".agents", "agents"),
+    });
+    expect(resolveRuntimeContext("cursor", { name: "claude-code", version: "1.2.3" })).toEqual({
+      platform: "cursor",
+      client_name: "claude-code",
+      client_version: "1.2.3",
+      subagent_dir: join(".cursor", "agents"),
+    });
+    expect(resolveRuntimeContext(undefined, { name: "custom-harness", version: "9.0.0" })).toEqual({
+      client_name: "custom-harness",
+      client_version: "9.0.0",
+    });
+    expect(resolveRuntimeContext(undefined, undefined)).toBeUndefined();
+  });
+
+  it("exposes runtime in session_brief and get_project_context from --platform or clientInfo", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "catenext-mcp-runtime-"));
+    try {
+      const config = CatenextConfigSchema.parse({
+        schema_version: 1,
+        project_id: randomUUID(),
+        repo_name: "runtime-repo",
+        stack: ["typescript"],
+      });
+      const service = new LocalService(repoDir, config, "agent");
+
+      // Case 1: --platform omitted -> inferred from initialize.params.clientInfo
+      const inferredServer = createCatenextMcpServer({
+        version: "test",
+        role: "orchestrator",
+        context: async () => ({ ok: true, service, root: repoDir }),
+      });
+      const [a1, b1] = InMemoryTransport.createLinkedPair();
+      const client1 = new Client({ name: "antigravity", version: "0.4.2" });
+      const t1: McpTransport = {
+        async start() {
+          a1.onmessage = t1.onmessage;
+          a1.onclose = t1.onclose;
+          await a1.start();
+        },
+        close: () => a1.close(),
+        send: (msg) => a1.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+      };
+      await Promise.all([inferredServer.connect(t1), client1.connect(b1)]);
+      try {
+        const briefRes = await client1.callTool({ name: "session_brief", arguments: {} });
+        const briefJson = JSON.parse(textOf(briefRes)) as { runtime?: unknown };
+        expect(briefJson.runtime).toEqual({
+          platform: "antigravity",
+          client_name: "antigravity",
+          client_version: "0.4.2",
+          subagent_dir: join(".agents", "agents"),
+        });
+
+        const ctxRes = await client1.callTool({ name: "get_project_context", arguments: {} });
+        const ctxJson = JSON.parse(textOf(ctxRes)) as { runtime?: unknown };
+        expect(ctxJson.runtime).toEqual({
+          platform: "antigravity",
+          client_name: "antigravity",
+          client_version: "0.4.2",
+          subagent_dir: join(".agents", "agents"),
+        });
+      } finally {
+        await client1.close();
+        await inferredServer.close();
+      }
+
+      // Case 2: explicit --platform overrides clientInfo.name
+      const explicitServer = createCatenextMcpServer({
+        version: "test",
+        role: "orchestrator",
+        platform: "cursor",
+        context: async () => ({ ok: true, service, root: repoDir }),
+      });
+      const [a2, b2] = InMemoryTransport.createLinkedPair();
+      const client2 = new Client({ name: "claude-code", version: "1.2.3" });
+      const t2: McpTransport = {
+        async start() {
+          a2.onmessage = t2.onmessage;
+          a2.onclose = t2.onclose;
+          await a2.start();
+        },
+        close: () => a2.close(),
+        send: (msg) => a2.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+      };
+      await Promise.all([explicitServer.connect(t2), client2.connect(b2)]);
+      try {
+        const briefRes = await client2.callTool({ name: "session_brief", arguments: {} });
+        const briefJson = JSON.parse(textOf(briefRes)) as { runtime?: unknown };
+        expect(briefJson.runtime).toEqual({
+          platform: "cursor",
+          client_name: "claude-code",
+          client_version: "1.2.3",
+          subagent_dir: join(".cursor", "agents"),
+        });
+      } finally {
+        await client2.close();
+        await explicitServer.close();
       }
     } finally {
       await rm(repoDir, { recursive: true, force: true });

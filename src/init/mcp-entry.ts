@@ -1,3 +1,5 @@
+import { type PlatformId, PlatformIdSchema } from "@catenext/shared";
+
 export interface McpServerEntry {
   command: string;
   args: string[];
@@ -40,26 +42,49 @@ function isMcpRole(value: string | undefined): value is McpRole {
   return value === "orchestrator" || value === "worker" || value === "reviewer";
 }
 
-/** Extract explicit `--role <role>` override from a managed entry, if present. */
-export function entryRole(entry: McpServerEntry): McpRole | null {
+function isPlatformId(value: string | undefined): value is PlatformId {
+  return value !== undefined && PlatformIdSchema.safeParse(value).success;
+}
+
+function parseTrailingFlags(entry: McpServerEntry): {
+  args: string[];
+  role: McpRole | null;
+  platform: PlatformId | null;
+} {
   const args = entry.args.slice();
   if (args.at(-2) === "--root") args.splice(-2);
-  if (args.length >= 2 && args.at(-2) === "--role") {
-    const role = args.at(-1);
-    if (isMcpRole(role)) return role;
+  let role: McpRole | null = null;
+  let platform: PlatformId | null = null;
+  // Optional flags after `mcp`: --role <orchestrator|worker|reviewer>, --platform <id>, --allow-crud
+  while (args.length > 0) {
+    if (args.length >= 2 && args.at(-2) === "--role" && isMcpRole(args.at(-1))) {
+      role ??= args.at(-1) as McpRole;
+      args.splice(-2);
+    } else if (args.length >= 2 && args.at(-2) === "--platform" && isPlatformId(args.at(-1))) {
+      platform ??= args.at(-1) as PlatformId;
+      args.splice(-2);
+    } else if (args.at(-1) === "--allow-crud") {
+      args.pop();
+    } else {
+      break;
+    }
   }
-  return null;
+  return { args, role, platform };
+}
+
+/** Extract explicit `--role <role>` override from a managed entry, if present. */
+export function entryRole(entry: McpServerEntry): McpRole | null {
+  return parseTrailingFlags(entry).role;
+}
+
+/** Extract explicit `--platform <id>` override from a managed entry, if present. */
+export function entryPlatform(entry: McpServerEntry): PlatformId | null {
+  return parseTrailingFlags(entry).platform;
 }
 
 /** Recognize generated local launches; never take over another server named catenext. */
 export function entryBase(entry: McpServerEntry): McpServerEntry | null {
-  const args = entry.args.slice();
-  if (args.at(-2) === "--root") args.splice(-2);
-  // Optional flags after `mcp`: --role <orchestrator|worker|reviewer>, --allow-crud
-  if (args.length >= 2 && args.at(-2) === "--role" && isMcpRole(args.at(-1))) {
-    args.splice(-2);
-  }
-  if (args.at(-1) === "--allow-crud") args.pop();
+  const { args } = parseTrailingFlags(entry);
   if (args.pop() !== "mcp") return null;
   return { command: entry.command, args };
 }

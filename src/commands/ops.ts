@@ -1,3 +1,4 @@
+import { type PlatformId, PlatformIdSchema, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import { type Command, InvalidArgumentError } from "commander";
 import { backupDatabase, restoreDatabase } from "../backup.js";
 import {
@@ -234,8 +235,33 @@ export function registerOpsCommands(program: Command, version: string) {
         return parsed.data;
       },
     )
-    .action((opts: { root?: string; role?: "orchestrator" | "worker"; allowCrud?: boolean }) =>
-      runMcpServer({ root: opts.root, role: opts.role, allowCrud: opts.allowCrud, version }),
+    .option(
+      "--platform <id>",
+      `Platform IDE/CLI host (${SUPPORTED_PLATFORMS.join(" | ")})`,
+      (v: string) => {
+        const parsed = PlatformIdSchema.safeParse(v.trim());
+        if (!parsed.success) {
+          throw new InvalidArgumentError(
+            `Platform tidak valid: ${JSON.stringify(v)}. Pilih: ${SUPPORTED_PLATFORMS.join(", ")}.`,
+          );
+        }
+        return parsed.data;
+      },
+    )
+    .action(
+      (opts: {
+        root?: string;
+        role?: "orchestrator" | "worker" | "reviewer";
+        platform?: PlatformId;
+        allowCrud?: boolean;
+      }) =>
+        runMcpServer({
+          root: opts.root,
+          role: opts.role,
+          platform: opts.platform,
+          allowCrud: opts.allowCrud,
+          version,
+        }),
     );
 
   program

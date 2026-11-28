@@ -2694,4 +2694,72 @@ describe("LocalService code graph tools", () => {
       4096,
     );
   });
+
+  it("persists, merges, and clears per-platform persona model overrides across upsert_persona, list_personas, and get_project_board", async () => {
+    const first = await service.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      rules: ["Write tests"],
+      platform_models: { cursor: "claude-sonnet-4", codex: "gpt-5" },
+    });
+    expect(first.persona.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      codex: "gpt-5",
+    });
+
+    // Omitting platform_models preserves existing overrides
+    const preserved = await service.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      rules: ["Write tests", "Keep API clean"],
+    });
+    expect(preserved.persona.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      codex: "gpt-5",
+    });
+
+    // Merging adds/updates one platform and clears another via "inherit"
+    const merged = await service.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      platform_models: {
+        antigravity: "gemini-2.5-pro",
+        codex: "inherit",
+      },
+    });
+    expect(merged.persona.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      antigravity: "gemini-2.5-pro",
+    });
+
+    const listed = await service.callTool("list_personas", {});
+    expect(listed.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      antigravity: "gemini-2.5-pro",
+    });
+
+    const board = await service.callTool("get_project_board", { compact: false });
+    expect(board.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      antigravity: "gemini-2.5-pro",
+    });
+
+    // Persisted across fresh LocalService instance
+    const reopened = new LocalService(root, config);
+    const reopenedList = await reopened.callTool("list_personas", {});
+    expect(reopenedList.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      antigravity: "gemini-2.5-pro",
+    });
+
+    // Clearing all remaining overrides removes platform_models
+    const cleared = await reopened.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      platform_models: { cursor: "", antigravity: "inherit" },
+    });
+    expect(cleared.persona.platform_models).toBeUndefined();
+    const afterClear = await new LocalService(root, config).callTool("list_personas", {});
+    expect(afterClear.personas.find((p) => p.alias === "be")?.platform_models).toBeUndefined();
+  });
 });

@@ -9,6 +9,19 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [Belum dirilis]
+
+### Ditambahkan
+- **Orchestrator sadar-platform & model persona per platform (`v0.21.1`):**
+  - **Deteksi `runtime.platform` (`m1`):** menambahkan `--platform <id>` pada konfigurasi MCP yang dihasilkan (`mcp-config.ts`) dengan fallback `clientInfo` dari MCP `initialize` (`mcp/server.ts`), serta mengekspos `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) pada `session_brief` dan `get_project_context`.
+  - **Model persona per platform & `persona matrix` (`m2`, SQLite schema v11):** menambahkan kolom `personas.platform_models_json` (**schema v11**) dan `PersonaSchema.platform_models` (default `"inherit"`), opsi `catenext persona set <alias> --platform <id> --model <model>` / `upsert_persona`, serta perintah `catenext persona matrix` (tabel Persona × Platform × Model × Permission).
+  - **Render stub subagent per platform (`m3`):** `apps/cli/src/subagents.ts` merender `platform_models[platform]` (fallback `"inherit"`) ke stub native untuk `antigravity`, `opencode`, `claude-code`, `cursor`, `codex`, dan `vscode`, serta menyelaraskan hint orchestrator dengan `runtime.platform`.
+
+## [0.20.1] - 2026-11-28
+
+### Diubah
+- **Frontmatter izin & tool native lintas platform (`apps/cli/src/subagents.ts`):** menyelaraskan frontmatter izin/tool pada stub subagent untuk `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` untuk `read`/`verify`), `vscode` (daftar `tools` untuk `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), dan `antigravity` (dipertahankan).
+
 ## [0.20.0] - 2026-11-28
 
 ### Ditambahkan

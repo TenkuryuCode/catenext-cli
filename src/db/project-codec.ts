@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ProjectDocument } from "@catenext/shared";
+import { type Persona, PersonaPlatformModelsSchema, type ProjectDocument } from "@catenext/shared";
 import {
   type LocalEpic,
   type LocalPermission,
@@ -58,6 +58,32 @@ function parseEpicSummary(raw: unknown): VersionedEpicSummary | null {
 function documentsSelectSql(db: DatabaseSync): string {
   const base = "slug, title, kind, version, updated_by, updated_at, size, content";
   return tableColumnNames(db, "documents").has("archived_at") ? `${base}, archived_at` : base;
+}
+
+function personasSelectSql(db: DatabaseSync): string {
+  const base = "alias, role, rules_json";
+  return tableColumnNames(db, "personas").has("platform_models_json")
+    ? `${base}, platform_models_json`
+    : base;
+}
+
+function parsePlatformModels(raw: unknown): Persona["platform_models"] | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined;
+  const parsedJson = parseJson<unknown>(raw, null);
+  if (!parsedJson) return undefined;
+  const validated = PersonaPlatformModelsSchema.safeParse(parsedJson);
+  if (!validated.success) return undefined;
+  return Object.keys(validated.data).length > 0 ? validated.data : undefined;
+}
+
+function serializePlatformModels(platformModels: Persona["platform_models"]): string | null {
+  if (!platformModels) return null;
+  const entries = Object.entries(platformModels).filter(
+    ([, value]) => typeof value === "string" && value.length > 0,
+  );
+  if (entries.length === 0) return null;
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(Object.fromEntries(entries));
 }
 
 function tasksSelectSql(db: DatabaseSync): string {
@@ -216,9 +242,15 @@ export function loadProjectState(
     };
   });
 
+  const personaSelect = personasSelectSql(db);
   const personaRows = db
-    .prepare("SELECT alias, role, rules_json FROM personas WHERE project_id = ? ORDER BY alias")
-    .all(projectId) as { alias: string; role: string; rules_json: string }[];
+    .prepare(`SELECT ${personaSelect} FROM personas WHERE project_id = ? ORDER BY alias`)
+    .all(projectId) as {
+    alias: string;
+    role: string;
+    rules_json: string;
+    platform_models_json?: string | null;
+  }[];
   const repoRows = db
     .prepare("SELECT alias, repo FROM persona_repos WHERE project_id = ?")
     .all(projectId) as { alias: string; repo: string }[];
@@ -228,12 +260,16 @@ export function loadProjectState(
     list.push(row.repo);
     reposByAlias.set(row.alias, list);
   }
-  project.personas = personaRows.map((row) => ({
-    alias: row.alias,
-    role: row.role,
-    rules: parseJson<string[]>(row.rules_json, []),
-    repos: reposByAlias.get(row.alias) ?? [],
-  }));
+  project.personas = personaRows.map((row) => {
+    const platformModels = parsePlatformModels(row.platform_models_json);
+    return {
+      alias: row.alias,
+      role: row.role,
+      rules: parseJson<string[]>(row.rules_json, []),
+      repos: reposByAlias.get(row.alias) ?? [],
+      ...(platformModels ? { platform_models: platformModels } : {}),
+    };
+  });
 
   const documentSelect = documentsSelectSql(db);
   project.documents = (
@@ -733,6 +769,7 @@ export function saveProjectDiff(
   }
 
   // 3. personas + persona_repos
+  const hasPlatformModelsCol = tableColumnNames(db, "personas").has("platform_models_json");
   const beforePersonas = new Map(before.personas.map((p) => [p.alias, p]));
   const afterPersonas = new Map(after.personas.map((p) => [p.alias, p]));
   let delPersona: ReturnType<DatabaseSync["prepare"]> | undefined;
@@ -749,11 +786,19 @@ export function saveProjectDiff(
   for (const persona of after.personas) {
     const prev = beforePersonas.get(persona.alias);
     const rulesJson = JSON.stringify(persona.rules);
+    const platformModelsJson = serializePlatformModels(persona.platform_models);
     if (!prev) {
-      insPersona ??= db.prepare(
-        "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
-      );
-      insPersona.run(projectId, persona.alias, persona.role, rulesJson);
+      if (hasPlatformModelsCol) {
+        insPersona ??= db.prepare(
+          "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json) VALUES (?, ?, ?, ?, ?)",
+        );
+        insPersona.run(projectId, persona.alias, persona.role, rulesJson, platformModelsJson);
+      } else {
+        insPersona ??= db.prepare(
+          "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
+        );
+        insPersona.run(projectId, persona.alias, persona.role, rulesJson);
+      }
       for (const repo of new Set(persona.repos)) {
         insPersonaRepo ??= db.prepare(
           "INSERT OR IGNORE INTO persona_repos (project_id, alias, repo) VALUES (?, ?, ?)",
@@ -761,11 +806,23 @@ export function saveProjectDiff(
         insPersonaRepo.run(projectId, persona.alias, repo);
       }
     } else {
-      if (prev.role !== persona.role || JSON.stringify(prev.rules) !== rulesJson) {
-        updPersona ??= db.prepare(
-          "UPDATE personas SET role = ?, rules_json = ? WHERE project_id = ? AND alias = ?",
-        );
-        updPersona.run(persona.role, rulesJson, projectId, persona.alias);
+      const prevPlatformModelsJson = serializePlatformModels(prev.platform_models);
+      if (
+        prev.role !== persona.role ||
+        JSON.stringify(prev.rules) !== rulesJson ||
+        prevPlatformModelsJson !== platformModelsJson
+      ) {
+        if (hasPlatformModelsCol) {
+          updPersona ??= db.prepare(
+            "UPDATE personas SET role = ?, rules_json = ?, platform_models_json = ? WHERE project_id = ? AND alias = ?",
+          );
+          updPersona.run(persona.role, rulesJson, platformModelsJson, projectId, persona.alias);
+        } else {
+          updPersona ??= db.prepare(
+            "UPDATE personas SET role = ?, rules_json = ? WHERE project_id = ? AND alias = ?",
+          );
+          updPersona.run(persona.role, rulesJson, projectId, persona.alias);
+        }
       }
       if (!sameStringSet(prev.repos, persona.repos)) {
         const prevRepos = new Set(prev.repos);
@@ -1176,14 +1233,27 @@ export function saveProject(db: DatabaseSync, projectId: string, project: LocalP
     }
   }
 
+  const hasPlatformModelsCol = tableColumnNames(db, "personas").has("platform_models_json");
   const insertPersona = db.prepare(
-    "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
+    hasPlatformModelsCol
+      ? "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json) VALUES (?, ?, ?, ?, ?)"
+      : "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
   );
   const insertPersonaRepo = db.prepare(
     "INSERT INTO persona_repos (project_id, alias, repo) VALUES (?, ?, ?)",
   );
   for (const persona of project.personas) {
-    insertPersona.run(projectId, persona.alias, persona.role, JSON.stringify(persona.rules));
+    if (hasPlatformModelsCol) {
+      insertPersona.run(
+        projectId,
+        persona.alias,
+        persona.role,
+        JSON.stringify(persona.rules),
+        serializePlatformModels(persona.platform_models),
+      );
+    } else {
+      insertPersona.run(projectId, persona.alias, persona.role, JSON.stringify(persona.rules));
+    }
     for (const repo of persona.repos) insertPersonaRepo.run(projectId, persona.alias, repo);
   }
 

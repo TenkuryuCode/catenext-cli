@@ -240,6 +240,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       db.exec(EMBEDDING_CHUNKS_SQL);
     },
   },
+  {
+    version: 11,
+    description: "Add personas.platform_models_json for per-platform model overrides",
+    up(db) {
+      const columns = db.prepare("PRAGMA table_info(personas)").all() as { name: string }[];
+      if (columns.length > 0 && !columns.some(({ name }) => name === "platform_models_json")) {
+        db.exec("ALTER TABLE personas ADD COLUMN platform_models_json TEXT");
+      }
+    },
+  },
 ];
 
 /** Idempotently ensure epic summary and epic/task archival columns exist on an open DB. */
@@ -470,6 +480,7 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
         ...persona,
         repos: [...persona.repos],
         rules: [...persona.rules],
+        ...(persona.platform_models ? { platform_models: { ...persona.platform_models } } : {}),
       }));
       project.tasks = data.tasks.map((task, position) => ({
         ...task,

@@ -18,8 +18,10 @@ import {
   type McpToolName,
   type McpToolOutput,
   type Persona,
+  type PlatformId,
   type ProjectDocument,
   type ReviewResult,
+  type RuntimeContext,
   type ScopeFileOverlap,
   type SearchHit,
   SetDependenciesInput,
@@ -261,10 +263,16 @@ export class LocalService {
     private readonly capabilities: {
       readonly allowCrud?: boolean;
       readonly embeddingClient?: EmbeddingClient;
+      readonly runtime?: RuntimeContext | (() => RuntimeContext | undefined);
     } = {},
   ) {
     this.stateFile = resolve(repoRoot, config.state_file ?? ".catenext/catenext.sqlite");
     this.store = new LocalStore(this.stateFile);
+  }
+
+  private resolveRuntime(): RuntimeContext | undefined {
+    const rt = this.capabilities.runtime;
+    return typeof rt === "function" ? rt() : rt;
   }
 
   private resolveEmbeddingClient(): EmbeddingClient | undefined {
@@ -1362,6 +1370,8 @@ export class LocalService {
               throw new Error(`Unexpected state mutation in read-only tool: ${toolName}`);
             },
             this.caller,
+            undefined,
+            this.resolveRuntime(),
           );
           if (toolName === "session_brief") {
             const { verbose } = MCP_TOOLS.session_brief.input.parse(parsed.data);
@@ -1398,6 +1408,7 @@ export class LocalService {
           dirty,
           this.caller,
           this.resolveEmbeddingClient(),
+          this.resolveRuntime(),
         );
         tools.tick(leaseId, name);
         if (toolName === "session_brief") {
@@ -1497,6 +1508,7 @@ class LocalWorkflow {
     private readonly dirty: () => void,
     private readonly caller: "human" | "agent" = "human",
     private readonly embeddingClient?: EmbeddingClient,
+    private readonly runtime?: RuntimeContext,
   ) {
     this.tasks = new Map(project.tasks.map((task) => [task.id, task]));
     this.repo = config.repo_name;
@@ -2035,6 +2047,29 @@ class LocalWorkflow {
     return { created };
   }
 
+  private mergePlatformModels(
+    existing: Persona["platform_models"] | undefined,
+    incoming: Parsed<"upsert_persona">["platform_models"],
+  ): Persona["platform_models"] | undefined {
+    if (incoming === undefined) {
+      return existing && Object.keys(existing).length > 0 ? { ...existing } : undefined;
+    }
+    const merged: Partial<Record<PlatformId, string>> = existing ? { ...existing } : {};
+    for (const [platform, raw] of Object.entries(incoming) as [
+      PlatformId,
+      string | null | undefined,
+    ][]) {
+      if (raw === undefined) continue;
+      const trimmed = raw === null ? "" : raw.trim();
+      if (trimmed.length === 0 || trimmed === "inherit") {
+        delete merged[platform];
+      } else {
+        merged[platform] = trimmed;
+      }
+    }
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  }
+
   private upsertPersona(input: Parsed<"upsert_persona">): McpToolOutput<"upsert_persona"> {
     if (this.caller === "agent") {
       const allowed = (this.project.permissions ?? []).some(
@@ -2043,14 +2078,20 @@ class LocalWorkflow {
       if (!allowed) fail("permission_denied", "upsert_persona requires edit permission.");
     }
     const existing = this.project.personas.find((p) => p.alias === input.alias);
+    const platformModels = this.mergePlatformModels(
+      existing?.platform_models,
+      input.platform_models,
+    );
     const persona: Persona = {
       alias: input.alias,
       role: input.role,
       rules: input.rules ?? existing?.rules ?? [],
       repos: [...new Set(input.repos ?? existing?.repos ?? [])],
+      ...(platformModels ? { platform_models: platformModels } : {}),
     };
     if (existing) {
       Object.assign(existing, persona);
+      if (!platformModels) delete existing.platform_models;
       for (const task of this.tasks.values()) {
         if (task.persona === persona.alias && task.status !== "DONE") task.role = persona.role;
       }
@@ -2345,6 +2386,7 @@ class LocalWorkflow {
         ...(this.project.session_prefs?.locale
           ? { locale: this.project.session_prefs.locale }
           : {}),
+        ...(this.runtime ? { runtime: this.runtime } : {}),
       },
       hintSnapshot: {
         graphRoots: this.graphRootDirs(),
@@ -2482,6 +2524,7 @@ class LocalWorkflow {
         .sort((a, b) => a.kind.localeCompare(b.kind) || a.slug.localeCompare(b.slug)),
       workspace_roots: this.workspaceRootSummaries(),
       ...(this.project.session_prefs?.locale ? { locale: this.project.session_prefs.locale } : {}),
+      ...(this.runtime ? { runtime: this.runtime } : {}),
     };
   }
 

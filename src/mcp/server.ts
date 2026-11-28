@@ -1,3 +1,5 @@
+import type { PlatformId, RuntimeContext } from "@catenext/shared";
+import { SUBAGENT_DIRS } from "../subagents.js";
 import { buildMcpToolCatalog, toolsForRole } from "./catalog.js";
 import { getPrompt, listPrompts } from "./handlers/prompts.js";
 import {
@@ -57,6 +59,43 @@ export interface CatenextMcpServer {
   close(): Promise<void>;
 }
 
+/** Infer Catenext PlatformId from MCP `initialize.params.clientInfo.name` when `--platform` is omitted. */
+export function inferPlatformFromClientName(name: string | undefined): PlatformId | undefined {
+  if (!name) return undefined;
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized.includes("antigravity")) return "antigravity";
+  if (normalized.includes("opencode")) return "opencode";
+  if (normalized.includes("claude")) return "claude-code";
+  if (normalized.includes("cursor")) return "cursor";
+  if (normalized.includes("codex")) return "codex";
+  if (normalized.includes("windsurf")) return "windsurf";
+  if (
+    normalized.includes("vscode") ||
+    normalized.includes("vs code") ||
+    normalized.includes("visual studio code")
+  ) {
+    return "vscode";
+  }
+  return undefined;
+}
+
+/** Resolve host runtime metadata from explicit `--platform` or MCP `clientInfo`. */
+export function resolveRuntimeContext(
+  explicitPlatform: PlatformId | undefined,
+  clientInfo?: { name?: string; version?: string },
+): RuntimeContext | undefined {
+  const platform = explicitPlatform ?? inferPlatformFromClientName(clientInfo?.name);
+  const subagentDir = platform ? SUBAGENT_DIRS[platform] : undefined;
+  const runtime: RuntimeContext = {
+    ...(platform ? { platform } : {}),
+    ...(clientInfo?.name ? { client_name: clientInfo.name } : {}),
+    ...(clientInfo?.version ? { client_version: clientInfo.version } : {}),
+    ...(subagentDir ? { subagent_dir: subagentDir } : {}),
+  };
+  return Object.keys(runtime).length > 0 ? runtime : undefined;
+}
+
 export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer {
   const log = opts.log ?? ((m: string) => process.stderr.write(`[catenext] ${m}\n`));
   const tools = buildMcpToolCatalog(opts.role, opts.allowCrud);
@@ -65,6 +104,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
   let supportsResourceLinks = false;
   let supportsStructuredContent = false;
   let minLogLevel: McpLogLevel | null = null;
+  let clientInfo: { name?: string; version?: string } | undefined;
   const subscribedUris = new Set<string>();
 
   const { sendResult, sendError, sendNotification } = createJsonRpcResponder({
@@ -113,6 +153,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     log,
     supportsResourceLinks: () => supportsResourceLinks,
     supportsStructuredContent: () => supportsStructuredContent,
+    getRuntime: () => resolveRuntimeContext(opts.platform, clientInfo),
   });
 
   const sendHandlerResult = async <T>(
@@ -157,6 +198,22 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           );
           supportsResourceLinks = negotiated.supportsResourceLinks;
           supportsStructuredContent = negotiated.supportsStructuredContent;
+          if (isPlainObject(params) && isPlainObject(params.clientInfo)) {
+            const name =
+              typeof params.clientInfo.name === "string" && params.clientInfo.name.trim()
+                ? params.clientInfo.name.trim().slice(0, 120)
+                : undefined;
+            const version =
+              typeof params.clientInfo.version === "string" && params.clientInfo.version.trim()
+                ? params.clientInfo.version.trim().slice(0, 80)
+                : undefined;
+            clientInfo =
+              name || version
+                ? { ...(name ? { name } : {}), ...(version ? { version } : {}) }
+                : undefined;
+          } else {
+            clientInfo = undefined;
+          }
           await sendResult(transport, id, {
             protocolVersion: negotiated.protocolVersion,
             capabilities: {

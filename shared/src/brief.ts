@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentAliasSchema, IdSchema, RepoNameSchema } from "./common.js";
+import { PlatformIdSchema } from "./config.js";
 import { TaskStatusSchema, TaskVerifyCommandSchema } from "./task.js";
 
 /** Cap free-form strings in compact MCP payloads. */
@@ -179,6 +180,14 @@ export const WorkspaceRootSchema = z.object({
   label: z.string().optional(),
 });
 
+export const RuntimeContextSchema = z.object({
+  platform: PlatformIdSchema.optional(),
+  client_name: z.string().min(1).max(120).optional(),
+  client_version: z.string().min(1).max(80).optional(),
+  subagent_dir: z.string().min(1).max(200).optional(),
+});
+export type RuntimeContext = z.infer<typeof RuntimeContextSchema>;
+
 export const SessionBriefOutput = z.object({
   lines: z.array(SessionBriefLineSchema).max(BRIEF_LIMITS.sessionLines),
   ready_count: z.number().int().min(0),
@@ -192,6 +201,8 @@ export const SessionBriefOutput = z.object({
   read_first: z.literal("CATENEXT.md").default("CATENEXT.md"),
   /** Session locale preference from session_prefs (when configured). */
   locale: z.string().optional(),
+  /** Optional host IDE/CLI runtime context detected from --platform or MCP clientInfo. */
+  runtime: RuntimeContextSchema.optional(),
   /** Optional concise next-step hints for the orchestrator. */
   hints: z.array(z.string().max(BRIEF_LIMITS.line)).max(BRIEF_LIMITS.hints).optional(),
 });

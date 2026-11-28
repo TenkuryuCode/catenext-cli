@@ -1,3 +1,4 @@
+import type { PlatformId } from "@catenext/shared";
 import { ConfigError, findProjectRoot, readConfig } from "../config.js";
 import { checkpointDatabaseFile } from "../db/open.js";
 import { LocalService } from "../local-service.js";
@@ -20,6 +21,7 @@ export function resolveStart(root: string | undefined, cwd: string): string | nu
 export async function runMcpServer(opts: {
   root?: string;
   role?: McpRole;
+  platform?: PlatformId;
   version: string;
   allowCrud?: boolean;
 }) {
@@ -62,6 +64,7 @@ export async function runMcpServer(opts: {
   const server = createCatenextMcpServer({
     version: opts.version,
     role: opts.role,
+    platform: opts.platform,
     allowCrud,
     context: async () => {
       cached ??= load();

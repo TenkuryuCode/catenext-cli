@@ -16,6 +16,7 @@ import {
   changeMcp,
   entryBase,
   entryMatchesRoot,
+  entryPlatform,
   entryRole,
   inspectMcp,
   McpConfigError,
@@ -101,10 +102,12 @@ export async function planSync(opts: {
         const base = current.entry && !stale && !opts.force ? entryBase(current.entry) : null;
         const role =
           current.entry && base ? (entryRole(current.entry) ?? "orchestrator") : "orchestrator";
+        const platform =
+          current.entry && base ? (entryPlatform(current.entry) ?? adapter.ids[0]) : adapter.ids[0];
         const after = changeMcp(
           before,
           adapter,
-          scopedEntry(root, adapter, base ?? opts.defaultCommand(), role),
+          scopedEntry(root, adapter, base ?? opts.defaultCommand(), role, platform),
         );
         add(adapter.path, before, after);
         if (before !== after || !current.entry || needsFix) {

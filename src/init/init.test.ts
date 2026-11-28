@@ -17,7 +17,14 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { CONFIG_PATH, readConfig } from "../config.js";
 import { ensureGitignore } from "./gitignore.js";
 import { applyInit, planInit, renderDiff } from "./index.js";
-import { CURSOR_WORKSPACE_FOLDER, inspectMcp, selectedAdapters } from "./mcp-config.js";
+import {
+  CURSOR_WORKSPACE_FOLDER,
+  entryBase,
+  entryPlatform,
+  entryRole,
+  inspectMcp,
+  selectedAdapters,
+} from "./mcp-config.js";
 
 const CMD = { command: "node", args: ["cli.js"] };
 const PROJECT = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
@@ -79,7 +86,16 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
       count: 1,
       entry: {
         command: "node",
-        args: ["cli.js", "mcp", "--role", "orchestrator", "--root", expectedRoots[i]],
+        args: [
+          "cli.js",
+          "mcp",
+          "--role",
+          "orchestrator",
+          "--platform",
+          adapter.ids[0],
+          "--root",
+          expectedRoots[i],
+        ],
       },
       managed: true,
       compatible: true,
@@ -106,7 +122,17 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
     mcp: {
       catenext: {
         type: "local",
-        command: ["node", "cli.js", "mcp", "--role", "orchestrator", "--root", root],
+        command: [
+          "node",
+          "cli.js",
+          "mcp",
+          "--role",
+          "orchestrator",
+          "--platform",
+          "opencode",
+          "--root",
+          root,
+        ],
         enabled: true,
       },
     },
@@ -117,7 +143,7 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
       catenext: {
         type: "stdio",
         command: "node",
-        args: ["cli.js", "mcp", "--role", "orchestrator", "--root", root],
+        args: ["cli.js", "mcp", "--role", "orchestrator", "--platform", "vscode", "--root", root],
       },
     },
   });
@@ -245,9 +271,44 @@ it.skipIf(process.platform === "win32")(
       mcpServers: {
         catenext: {
           command: currentNode,
-          args: [currentScript, "mcp", "--role", "orchestrator", "--root", root],
+          args: [
+            currentScript,
+            "mcp",
+            "--role",
+            "orchestrator",
+            "--platform",
+            "antigravity",
+            "--root",
+            root,
+          ],
         },
       },
     });
   },
 );
+
+it("inspects --platform alongside --role and --root in entryBase/entryRole/entryPlatform", () => {
+  const entry = {
+    command: "node",
+    args: ["cli.js", "mcp", "--role", "orchestrator", "--platform", "cursor", "--root", "/repo"],
+  };
+  expect(entryBase(entry)).toEqual({ command: "node", args: ["cli.js"] });
+  expect(entryRole(entry)).toBe("orchestrator");
+  expect(entryPlatform(entry)).toBe("cursor");
+
+  const reversed = {
+    command: "catenext",
+    args: ["mcp", "--platform", "codex", "--allow-crud", "--role", "worker", "--root", "/repo"],
+  };
+  expect(entryBase(reversed)).toEqual({ command: "catenext", args: [] });
+  expect(entryRole(reversed)).toBe("worker");
+  expect(entryPlatform(reversed)).toBe("codex");
+
+  const legacy = {
+    command: "catenext",
+    args: ["mcp", "--root", "/repo"],
+  };
+  expect(entryBase(legacy)).toEqual({ command: "catenext", args: [] });
+  expect(entryRole(legacy)).toBeNull();
+  expect(entryPlatform(legacy)).toBeNull();
+});

@@ -50,13 +50,16 @@ Orchestrator mengikuti **bahasa Anda** di chat; stub persona dan nama tool tetap
 Dokumen lokal (`sync-board`, blueprint): `catenext doc save|get` — baca ringkas dengan
 `--outline` / `--section`, arsip dengan `doc archive|restore` ([detail](#dokumen-dan-skill)).
 
-**v0.19.0 (sudah publish di npm):**
-- **MCP vNext & RBAC:** `resources/*`, `logging/setLevel`, `prompts/*`, `annotations`, `resource_link`/`structuredContent`/`outputSchema`, `get_project_board` kompak, `worktree_status`, dan `epic_run` berbatas (`--role reviewer` 11, `--role worker` 14, 31 default, 35 `--allow-crud`).
-- **Optimasi:** `prepareReviewPullRequest` bebas kunci writer dengan cache LRU 64 entri (`< 15 ms` p50), `microReindexModifiedFiles`, dan `git merge-tree` dry-run.
-
-**v0.20.0 (source `main`; npm belum publish):**
+**v0.20.0 (sudah publish di npm):**
 - **Opt-in Hybrid Progressive Embeddings (schema v10):** `ollama` / `gemini` (`GEMINI_API_KEY`) / `openai` (`OPENAI_API_KEY`), `catenext index --embeddings`, RRF hybrid search + fallback otomatis ke FTS5.
 - **Performa, keamanan & DX:** `store.read` bebas lock, `taskTransaction`, scrubber input/output/resource penuh, lock atomik `wx` + `0o600`, stub `reviewer` + `disallowedTools` Antigravity, default `--role orchestrator` + `stableScriptPath`, fallback `prompts/get`, dan modularisasi `apps/cli/src/commands/*`.
+
+**v0.20.1 (source `main`; npm belum publish):**
+- **Frontmatter izin & tool native lintas platform (`apps/cli/src/subagents.ts`):** menyelaraskan frontmatter izin/tool pada stub subagent untuk `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` untuk `read`/`verify`), `vscode` (`tools` untuk `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), dan `antigravity` (dipertahankan).
+
+**v0.21.1 (source `main`; menanti release bump):**
+- **Orchestrator sadar-platform (`runtime.platform`):** deteksi klien lewat `--platform <id>` di konfigurasi MCP + fallback `clientInfo` saat MCP `initialize`, terekspos sebagai `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) di `session_brief` dan `get_project_context`.
+- **Model persona per platform (`schema v11`):** `personas.platform_models_json` menyimpan override model per platform (default `"inherit"`), diatur lewat `catenext persona set <alias> --platform <id> --model <model>`, dilihat lewat `catenext persona matrix`, dan dirender ke stub subagent native (`apps/cli/src/subagents.ts`).
 
 | Klien | `--platform` | Konfigurasi |
 | --- | --- | --- |
@@ -157,8 +160,10 @@ You are the **Catenext Orchestrator** for this repository. Never act as a worker
 
 ```bash
 catenext persona list
+catenext persona matrix
 catenext persona set tester --role testing
 catenext persona set bambang --role backend --repo api
+catenext persona set be --platform cursor --model claude-3.7-sonnet
 catenext persona remove bambang   # gagal bila lease aktif atau punya workspace root
 # set/remove regen stub IDE otomatis; opsional:
 catenext persona set mira --role scribe --platform cursor
@@ -335,7 +340,7 @@ catenext search "login handler" --code
 | Path | Isi |
 | --- | --- |
 | `.catenext/config.yaml` | Proyek, repo, layout, `state_file`, `embeddings` (opsional) |
-| `.catenext/catenext.sqlite` | Task, handoff, persona, dokumen, graf, FTS5, `embedding_chunks`, `epic_runs`, ringkasan/arsip epic (**schema v10**; WAL bersih saat keluar) |
+| `.catenext/catenext.sqlite` | Task, handoff, persona (`platform_models_json`), dokumen, graf, FTS5, `embedding_chunks`, `epic_runs`, ringkasan/arsip epic (**schema v11**; WAL bersih saat keluar) |
 | `.catenext/skills/` | Skill Markdown repo (+ katalog user-global opsional) |
 | `.catenext/cache/` | `cli-session-id` / indeks standalone (cache `*.json` lama dibersihkan otomatis) |
 | `CATENEXT.md` | Master prompt sesi baru |
@@ -362,7 +367,7 @@ catenext restore ./catenext-backup.sqlite --force  # cek integritas & skema + si
 | `block` / `release` | `report_blocker` / `release_task` | Blokir / lepas lease |
 | `task approve` / `review approve` | - (manusia) | Setujui rencana / handoff |
 | `revise` / `assign` | `manage_task` | Revisi / ganti penanggung jawab |
-| `persona list\|set\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Persona proyek (+ regen stub) |
+| `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Persona proyek, matriks model per platform, & regen stub |
 | `skill list\|create\|set\|remove\|load` | - | Skill Markdown (+ `--user-skills` katalog global) |
 | `doc list\|get\|save\|archive\|restore` | `get_document` / `save_document` / `archive_document` / `restore_document` | Dokumen lokal (outline, section, arsip) |
 | `epic` / `epic run` / `epic summary\|archive\|restore` / `task …` | `epic_run`, planning tools (+ CRUD opt-in) | Rencana, epic run berbatas, arsip lokal |

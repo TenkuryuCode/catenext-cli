@@ -15,6 +15,7 @@ import { readRepoFile } from "./repo-files.js";
 export {
   type EntryInspection,
   entryBase,
+  entryPlatform,
   entryRole,
   McpConfigError,
   type McpRole,
@@ -132,6 +133,7 @@ export function scopedEntry(
   adapter: ClientAdapter,
   base: McpServerEntry,
   role: McpRole = "orchestrator",
+  platform: PlatformId | undefined = adapter.ids[0],
 ): McpServerEntry {
   const result = stdioEntry(base.command, base.args);
   if (!result || [result.command, ...result.args].some((value) => value.includes("\0"))) {
@@ -146,7 +148,15 @@ export function scopedEntry(
   }
   return {
     command,
-    args: [...args, "mcp", "--role", role, "--root", adapter.workspaceToken ?? resolve(root)],
+    args: [
+      ...args,
+      "mcp",
+      "--role",
+      role,
+      ...(platform ? ["--platform", platform] : []),
+      "--root",
+      adapter.workspaceToken ?? resolve(root),
+    ],
   };
 }
 

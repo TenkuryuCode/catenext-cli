@@ -1,7 +1,8 @@
-import { MCP_TOOLS, type McpToolName } from "@catenext/shared";
+import { MCP_TOOLS, type McpToolName, type RuntimeContext } from "@catenext/shared";
 import type { z } from "zod";
 import { requireHumanApproval, requireHumanEpicRunApproval } from "../../approval-policy.js";
 import { findProjectRoot, readConfig } from "../../config.js";
+import { LocalService } from "../../local-service.js";
 import {
   DEFAULT_SCRUB_SKIP_KEYS,
   describeRedactions,
@@ -48,6 +49,7 @@ async function runTool(
   { service, root }: ReadyContext,
   name: McpToolName,
   parsed: unknown,
+  getRuntime?: () => RuntimeContext | undefined,
 ): Promise<unknown> {
   if (name === "load_skill") {
     const { name: skillName, revision, source_id } = MCP_TOOLS.load_skill.input.parse(parsed);
@@ -73,7 +75,17 @@ async function runTool(
     const saved = await saveSkill(root, MCP_TOOLS.save_repo_skill.input.parse(parsed));
     return { path: saved.path, created: saved.created };
   }
-  return service.callTool(name, parsed);
+  const result = await service.callTool(name, parsed);
+  if (
+    (name === "session_brief" || name === "get_project_context") &&
+    service instanceof LocalService &&
+    isPlainObject(result) &&
+    (result as Record<string, unknown>).runtime === undefined
+  ) {
+    const runtime = getRuntime?.();
+    if (runtime) return { ...result, runtime };
+  }
+  return result;
 }
 
 export function createToolInvoker(opts: {
@@ -81,6 +93,7 @@ export function createToolInvoker(opts: {
   log: (message: string) => void;
   supportsResourceLinks: () => boolean;
   supportsStructuredContent: () => boolean;
+  getRuntime?: () => RuntimeContext | undefined;
 }) {
   return async (name: McpToolName, rawArgs: unknown): Promise<CallToolResult> => {
     try {
@@ -112,7 +125,7 @@ export function createToolInvoker(opts: {
         notes.push(note);
       }
 
-      const rawResult = await runTool(ctx, name, payload);
+      const rawResult = await runTool(ctx, name, payload, opts.getRuntime);
       const scrubbedOut = scrubDeep(rawResult, DEFAULT_SCRUB_SKIP_KEYS);
       if (scrubbedOut.total > 0) {
         const note = describeRedactions(scrubbedOut);

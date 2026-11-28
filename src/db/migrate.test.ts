@@ -17,7 +17,7 @@ import {
   tryEnableCodeSearchFts,
 } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
-import { loadProject, loadTask, saveTask } from "./project-codec.js";
+import { loadProject, loadTask, saveProject, saveTask } from "./project-codec.js";
 import { SCHEMA_VERSION } from "./schema.js";
 
 const V1_SCHEMA_SQL = `
@@ -241,7 +241,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -484,7 +484,11 @@ describe("SQLite schema migrations", () => {
       db.exec("ALTER TABLE tasks ADD COLUMN verify_command TEXT");
 
       const res = runSchemaMigrations(db);
-      expect(res).toEqual({ fromVersion: 6, toVersion: SCHEMA_VERSION, applied: [7, 8, 9, 10] });
+      expect(res).toEqual({
+        fromVersion: 6,
+        toVersion: SCHEMA_VERSION,
+        applied: [7, 8, 9, 10, 11],
+      });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
       const afterCols = (db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map(
@@ -722,9 +726,9 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(toV9).toEqual({ fromVersion: 8, toVersion: 9, applied: [9] });
     expect(getSchemaVersion(db)).toBe(9);
 
-    const toV10 = runSchemaMigrations(db);
-    expect(toV10).toEqual({ fromVersion: 9, toVersion: 10, applied: [10] });
-    expect(getSchemaVersion(db)).toBe(10);
+    const toV11 = runSchemaMigrations(db);
+    expect(toV11).toEqual({ fromVersion: 9, toVersion: SCHEMA_VERSION, applied: [10, 11] });
+    expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const embeddingCols = (
       db.prepare("PRAGMA table_info(embedding_chunks)").all() as { name: string }[]
@@ -749,7 +753,60 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
       (c) => c.name,
     );
     expect(taskCols).toContain("archived_at");
+    const personaCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(personaCols).toContain("platform_models_json");
   } finally {
     db.close();
+  }
+});
+
+it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "catenext-v11-"));
+  const dbPath = join(dir, "state.sqlite");
+  const { projectId } = createV1Database(dbPath);
+  const db = new DatabaseSync(dbPath);
+  try {
+    runSchemaMigrations(db, { targetVersion: 10 });
+    expect(getSchemaVersion(db)).toBe(10);
+    const beforeCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(beforeCols).not.toContain("platform_models_json");
+
+    const res = runSchemaMigrations(db);
+    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11] });
+    expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
+
+    const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(afterCols).toContain("platform_models_json");
+
+    const project = loadProject(db, projectId);
+    project.personas.push({
+      alias: "be",
+      role: "backend",
+      rules: ["Write tests"],
+      repos: [],
+      platform_models: { cursor: "claude-sonnet-4", codex: "gpt-5" },
+    });
+    saveProject(db, projectId, project);
+
+    const reloaded = loadProject(db, projectId);
+    expect(reloaded.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
+      cursor: "claude-sonnet-4",
+      codex: "gpt-5",
+    });
+
+    expect(runSchemaMigrations(db)).toEqual({
+      fromVersion: SCHEMA_VERSION,
+      toVersion: SCHEMA_VERSION,
+      applied: [],
+    });
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

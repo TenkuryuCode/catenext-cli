@@ -66,6 +66,12 @@ describe("subagent persona", () => {
 
     const codex = renderCodexOrchestrator(ctx);
     expect(codex).toContain("TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN");
+    expect(opencode).toContain("runtime.platform");
+    expect(opencode).toContain("personas[].platform_models");
+    expect(claude).toContain("runtime.platform");
+    expect(claude).toContain("personas[].platform_models");
+    expect(codex).toContain("runtime.platform");
+    expect(codex).toContain("personas[].platform_models");
   });
 
   it("enriches cursor / antigravity / codex with native conventions", () => {
@@ -139,8 +145,82 @@ describe("subagent persona", () => {
     const codex = renderCodexSubagent(adel, { stack: ["node"], personas: [adel] });
     expect(codex).toContain(`# ${SUBAGENT_MARKER}`);
     expect(codex).toContain('name = "adel"');
+    expect(codex).toContain('sandbox_mode = "workspace-write"');
     expect(codex).toContain("developer_instructions = ");
     expect(codex).toContain("Hanya apps/api");
+
+    const codexReviewer = renderCodexSubagent(reviewer, {
+      stack: ["node"],
+      personas: [adel, reviewer],
+    });
+    expect(codexReviewer).toContain('sandbox_mode = "read-only"');
+
+    const codexScribe = renderCodexSubagent(scribe, {
+      stack: ["node"],
+      personas: [adel, reviewer, scribe],
+    });
+    expect(codexScribe).toContain('sandbox_mode = "read-only"');
+  });
+
+  it("emits platform-native permission/tool frontmatter for opencode, claude-code, and vscode", () => {
+    const reviewer = {
+      alias: "reviewer",
+      role: "reviewer",
+      rules: ["Review PRs"],
+      repos: [],
+      scope: "project" as const,
+    };
+    const scribe = {
+      alias: "scribe",
+      role: "docs",
+      rules: ["Keep docs tidy"],
+      repos: [],
+      scope: "project" as const,
+    };
+    const ctx = { stack: ["node"], personas: [adel, reviewer, scribe] };
+
+    // opencode
+    const ocImpl = renderSubagent(adel, ctx, "opencode");
+    expect(ocImpl).toContain("mode: subagent");
+    expect(ocImpl).toContain("permission:\n  edit: allow");
+    expect(ocImpl).toContain(SUBAGENT_MARKER);
+
+    const ocReviewer = renderSubagent(reviewer, ctx, "opencode");
+    expect(ocReviewer).toContain("mode: subagent");
+    expect(ocReviewer).toContain("permission:\n  edit: deny");
+
+    const ocScribe = renderSubagent(scribe, ctx, "opencode");
+    expect(ocScribe).toContain("mode: subagent");
+    expect(ocScribe).toContain("permission:\n  edit: deny");
+
+    const ocOrchStub = renderOrchestratorStub(ctx, "opencode");
+    expect(ocOrchStub).not.toContain("mode: subagent");
+    expect(ocOrchStub).not.toContain("permission:");
+
+    // claude-code
+    const ccImpl = renderSubagent(adel, ctx, "claude-code");
+    expect(ccImpl).not.toContain("disallowedTools:");
+    expect(ccImpl).toContain(SUBAGENT_MARKER);
+
+    const ccReviewer = renderSubagent(reviewer, ctx, "claude-code");
+    expect(ccReviewer).toContain("disallowedTools: Edit, Write, MultiEdit");
+
+    const ccScribe = renderSubagent(scribe, ctx, "claude-code");
+    expect(ccScribe).toContain("disallowedTools: Edit, Write, MultiEdit");
+
+    // vscode
+    const vsImpl = renderSubagent(adel, ctx, "vscode");
+    expect(vsImpl).toContain("tools: ['edit', 'search', 'runCommands', 'fetch', 'usages']");
+    expect(vsImpl).toContain(SUBAGENT_MARKER);
+
+    const vsReviewer = renderSubagent(reviewer, ctx, "vscode");
+    expect(vsReviewer).toContain("tools: ['search', 'fetch', 'usages']");
+
+    const vsScribe = renderSubagent(scribe, ctx, "vscode");
+    expect(vsScribe).toContain("tools: ['search', 'fetch', 'usages']");
+
+    const vsOrchStub = renderOrchestratorStub(ctx, "vscode");
+    expect(vsOrchStub).not.toContain("tools:");
   });
 
   it("membuat, memperbarui, menghapus file Catenext saja, dan tidak menimpa file manusia", async () => {
@@ -233,5 +313,35 @@ describe("subagent persona", () => {
     expect(await readFile(join(root, ".claude", "agents", "adel.md"), "utf8")).toContain(
       SUBAGENT_MARKER,
     );
+  });
+
+  it("renders per-platform persona model overrides and falls back to inherit", () => {
+    const custom = {
+      ...adel,
+      platform_models: {
+        antigravity: "gemini-2.5-pro",
+        cursor: "claude-sonnet-4",
+        opencode: "anthropic/claude-sonnet-4",
+        "claude-code": "sonnet",
+        vscode: "Claude Sonnet 4",
+        codex: "gpt-5",
+      },
+    };
+    const ctx = { stack: ["ts"], personas: [custom] };
+
+    expect(renderSubagent(custom, ctx, "antigravity")).toContain("model: gemini-2.5-pro");
+    expect(renderSubagent(custom, ctx, "cursor")).toContain("model: claude-sonnet-4");
+    expect(renderSubagent(custom, ctx, "opencode")).toContain("model: anthropic/claude-sonnet-4");
+    expect(renderSubagent(custom, ctx, "claude-code")).toContain("model: sonnet");
+    expect(renderSubagent(custom, ctx, "vscode")).toContain("model: Claude Sonnet 4");
+    expect(renderSubagent(custom, ctx, "codex")).toContain('model = "gpt-5"');
+
+    // Unset platform_models falls back to inherit for cursor/antigravity and omits model elsewhere.
+    expect(renderSubagent(adel, ctx, "antigravity")).toContain("model: inherit");
+    expect(renderSubagent(adel, ctx, "cursor")).toContain("model: inherit");
+    expect(renderSubagent(adel, ctx, "opencode")).not.toContain("\nmodel:");
+    expect(renderSubagent(adel, ctx, "claude-code")).not.toContain("\nmodel:");
+    expect(renderSubagent(adel, ctx, "vscode")).not.toContain("\nmodel:");
+    expect(renderSubagent(adel, ctx, "codex")).not.toContain("\nmodel =");
   });
 });

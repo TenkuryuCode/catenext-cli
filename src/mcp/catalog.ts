@@ -80,13 +80,12 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   set_dependencies: "Replace a task's dependencies, with cycle checks.",
   cancel_task: "Remove a task with no active lease or dependents.",
   release_task: "Release a held task lease so another session can claim it.",
-  get_project_board: "Orchestrator project board across repos with epics, tasks, and statuses.",
+  get_project_board: "Project board across repos with epics, tasks, and statuses.",
   search_context: "Search local documents, skill index, tasks, and code by keyword.",
   get_document: "Read a local project document, outline, or specific markdown section.",
-  save_document: "Create or update a local markdown project document with optimistic versioning.",
-  archive_document:
-    "Soft-archive a project document by setting archived_at; hidden from default indexes.",
-  restore_document: "Restore an archived project document so it appears in default indexes again.",
+  save_document: "Create or update a local markdown document with version check.",
+  archive_document: "Archive a project document (hides from default indexes).",
+  restore_document: "Restore an archived project document to default indexes.",
   manage_task: "Assign, revise, unblock, or return tasks to draft. MCP cannot approve.",
   review_pull_request: "Local review queue; submit recommends, human CLI approves.",
   get_project_context:
@@ -100,7 +99,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   create_epic: "Create a new project epic to organize planned tasks.",
   list_personas: "List configured project agent personas, roles, and rules.",
   upsert_persona: "Create or update a project agent persona, role, rules, and repos.",
-  remove_persona: "Remove a project persona when no active lease or owned workspace roots.",
+  remove_persona: "Remove a project persona with no active lease or owned roots.",
   load_skill: "Load full markdown instructions for a repo skill from .catenext/skills.",
   save_repo_skill: "Create or update a concise repo skill in .catenext/skills.",
   interview_setup: "Return compact setup option cards for platform, personas, or locale.",
@@ -111,7 +110,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   graph_summary:
     "Summarize module architecture, dependency groups, hubs, and Mermaid graph by prefix.",
   graph_impact: "Analyze reverse transitive dependents of a file before editing.",
-  worktree_status: "Inspect git worktrees, dirty/ahead counts, active leases, and file overlaps.",
+  worktree_status: "Inspect git worktrees, dirty/ahead counts, leases, and overlaps.",
   epic_run: "Preview, start, resume, pause, or close a local stepped epic run.",
 };
 

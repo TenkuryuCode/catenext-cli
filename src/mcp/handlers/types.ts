@@ -1,3 +1,4 @@
+import type { PlatformId } from "@catenext/shared";
 import type { LocalService } from "../../local-service.js";
 import type { McpRole } from "../catalog.js";
 
@@ -14,6 +15,8 @@ export interface ServerOptions {
   log?: (message: string) => void;
   /** Filter tool MCP berdasarkan peran: orchestrator atau worker (default: semua tool). */
   role?: McpRole;
+  /** Host IDE/CLI platform ID (from `--platform <id>`), if explicitly configured. */
+  platform?: PlatformId;
   /** Trusted local launch flag; never accepted as a tool argument. */
   allowCrud?: boolean;
 }

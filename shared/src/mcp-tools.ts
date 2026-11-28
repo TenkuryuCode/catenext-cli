@@ -12,6 +12,7 @@ import {
   InterviewSetupOutput,
   ManageRootsInput,
   ManageRootsOutput,
+  RuntimeContextSchema,
   SessionBriefInput,
   SessionBriefOutput,
   SymbolSearchInput,
@@ -25,6 +26,7 @@ import {
   RepoNameSchema,
   RoleSchema,
 } from "./common.js";
+import { PlatformIdSchema } from "./config.js";
 import { findCycle } from "./dag.js";
 import {
   ArchiveDocumentInput,
@@ -73,11 +75,21 @@ const PersonaFilter = {
 /** Repo yang dipegang persona. Kosong = boleh semua repo proyek. */
 export const PersonaReposSchema = z.array(RepoNameSchema).max(10);
 
+/** Nama model non-kosong untuk override per-platform (maks 120 karakter). */
+export const PersonaModelNameSchema = z.string().trim().min(1).max(120);
+
+/** Override model per-platform untuk persona (kosong/tidak ada = "inherit"). */
+export const PersonaPlatformModelsSchema = z.partialRecord(
+  PlatformIdSchema,
+  PersonaModelNameSchema,
+);
+
 export const PersonaSchema = z.object({
   alias: AgentAliasSchema,
   role: RoleSchema,
   rules: z.array(z.string().min(1).max(300)).max(30),
   repos: PersonaReposSchema.default([]),
+  platform_models: PersonaPlatformModelsSchema.optional(),
 });
 export type Persona = z.infer<typeof PersonaSchema>;
 
@@ -139,6 +151,8 @@ export const GetProjectContextOutput = z.object({
   workspace_roots: z.array(WorkspaceRootSchema).max(20).default([]),
   /** Session locale preference from session_prefs (when configured). */
   locale: z.string().optional(),
+  /** Optional host IDE/CLI runtime context detected from --platform or MCP clientInfo. */
+  runtime: RuntimeContextSchema.optional(),
 });
 
 // --- get_project_board (orchestrator) ---------------------------------------
@@ -598,6 +612,11 @@ export const UpsertPersonaInput = PersonaSchema.extend({
   rules: z.array(z.string().trim().min(1).max(300)).max(30).optional(),
   /** Tidak dikirim = repo persona yang ada dipertahankan. */
   repos: PersonaReposSchema.optional(),
+  /**
+   * Tidak dikirim = override model per-platform yang ada dipertahankan.
+   * Nilai "inherit" atau "" menghapus override untuk platform tersebut.
+   */
+  platform_models: z.partialRecord(PlatformIdSchema, z.string().trim().max(120)).optional(),
 });
 export const UpsertPersonaOutput = z.object({
   persona: PersonaSchema,

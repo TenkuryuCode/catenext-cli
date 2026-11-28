@@ -77,8 +77,17 @@ describe("local sync", () => {
       mcpServers: {
         catenext: {
           command: "node",
-          // biome-ignore lint/suspicious/noTemplateCurlyInString: literal IDE placeholder, not interpolation
-          args: ["new.js", "mcp", "--role", "orchestrator", "--root", "${CLAUDE_PROJECT_DIR}"],
+          args: [
+            "new.js",
+            "mcp",
+            "--role",
+            "orchestrator",
+            "--platform",
+            "claude-code",
+            "--root",
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: literal IDE placeholder, not interpolation
+            "${CLAUDE_PROJECT_DIR}",
+          ],
         },
       },
     });
@@ -133,8 +142,17 @@ describe("local sync", () => {
       mcpServers: {
         catenext: {
           command: "node",
-          // biome-ignore lint/suspicious/noTemplateCurlyInString: literal IDE placeholder, not interpolation
-          args: ["new.js", "mcp", "--role", "orchestrator", "--root", "${CLAUDE_PROJECT_DIR}"],
+          args: [
+            "new.js",
+            "mcp",
+            "--role",
+            "orchestrator",
+            "--platform",
+            "claude-code",
+            "--root",
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: literal IDE placeholder, not interpolation
+            "${CLAUDE_PROJECT_DIR}",
+          ],
         },
       },
     });
@@ -164,7 +182,7 @@ describe("local sync", () => {
       mcpServers: {
         catenext: {
           command: "catenext",
-          args: ["mcp", "--role", "worker", "--root", root],
+          args: ["mcp", "--role", "worker", "--platform", "antigravity", "--root", root],
         },
       },
     });
@@ -181,7 +199,16 @@ describe("local sync", () => {
       mcpServers: {
         catenext: {
           command: "node",
-          args: ["new.js", "mcp", "--role", "orchestrator", "--root", root],
+          args: [
+            "new.js",
+            "mcp",
+            "--role",
+            "orchestrator",
+            "--platform",
+            "antigravity",
+            "--root",
+            root,
+          ],
         },
       },
     });

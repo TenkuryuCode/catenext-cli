@@ -415,6 +415,8 @@ describe("CLI dan MCP stdio lokal", () => {
       "mcp",
       "--role",
       "orchestrator",
+      "--platform",
+      "claude-code",
       "--root",
       "$" + "{CLAUDE_PROJECT_DIR}",
     ]);

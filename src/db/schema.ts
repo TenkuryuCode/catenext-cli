@@ -1,6 +1,6 @@
-/** SQLite DDL for local Catenext orchestration (schema version 10). */
+/** SQLite DDL for local Catenext orchestration (schema version 11). */
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (
@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS personas (
   alias TEXT NOT NULL,
   role TEXT NOT NULL,
   rules_json TEXT NOT NULL DEFAULT '[]',
+  platform_models_json TEXT,
   PRIMARY KEY (project_id, alias)
 );
 
