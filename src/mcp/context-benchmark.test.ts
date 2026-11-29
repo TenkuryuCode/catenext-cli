@@ -284,9 +284,9 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       const def = getProfile("default_no_crud");
       const all = getProfile("all_with_crud");
       expect(worker.toolCount).toBe(14);
-      expect(orch.toolCount).toBe(26);
-      expect(def.toolCount).toBe(31);
-      expect(all.toolCount).toBe(35);
+      expect(orch.toolCount).toBe(27);
+      expect(def.toolCount).toBe(32);
+      expect(all.toolCount).toBe(36);
       expect(worker.responseBytes).toBeLessThan(def.responseBytes * 0.65);
       expect(orch.responseBytes).toBeLessThan(all.responseBytes * 0.8);
 

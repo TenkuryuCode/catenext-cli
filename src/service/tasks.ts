@@ -1,12 +1,24 @@
 import { randomUUID } from "node:crypto";
-import type { McpToolOutput, Persona, TaskSummary } from "@catenext/shared";
-import { ApprovalSnapshotSchema } from "../core/approval-policy.js";
+import type {
+  ApprovalCardOutcome,
+  McpToolOutput,
+  Persona,
+  RuntimeContext,
+  TaskSummary,
+} from "@catenext/shared";
+import { type ApprovalAction, ApprovalSnapshotSchema } from "../core/approval-policy.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { acceptedReview, assertRunHealthy, readRun } from "../epic-run/index.js";
 import { archiveDoneEpicsInProject, filterVisibleTasks } from "../retention/index.js";
 import { reviseTask } from "../review/workflow.js";
 import { approvalSnapshot } from "./brief.js";
-import { advance, claimable } from "./lease.js";
+import {
+  advance,
+  claimable,
+  recordedWorktreePath,
+  returnClaim,
+  staleLeaseReasons,
+} from "./lease.js";
 import { findPersona, personaFor } from "./personas.js";
 import { fail, type Parsed, type WorkflowContext } from "./types.js";
 
@@ -124,6 +136,12 @@ export function manageTask(
   input: Parsed<"manage_task">,
   snapshot?: string,
 ): McpToolOutput<"manage_task"> {
+  if (input.action === "release_stale") {
+    const mcpRole = process.env.CATENEXT_MCP_ROLE;
+    if (wf.caller === "agent" && (mcpRole === "worker" || mcpRole === "reviewer")) {
+      fail("release_stale_forbidden", "release_stale hanya untuk orchestrator atau manusia.");
+    }
+  }
   const task =
     wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
   if (snapshot !== undefined) {
@@ -165,6 +183,7 @@ export function manageTask(
   const fromStatus = task.status;
   let stale: string[] = [];
   let unlocked: string[] | undefined;
+  if (input.action === "release_stale") return releaseStale(wf, task, input);
   if (input.action === "assign" || input.action === "request_revision") {
     if (input.action === "request_revision")
       stale = reviseTask(
@@ -256,5 +275,209 @@ export function manageTask(
     revision_count: task.revision,
     stale_task_ids: stale,
     ...(unlocked ? { unlocked_task_ids: unlocked } : {}),
+  };
+}
+
+function releaseStale(
+  wf: WorkflowContext,
+  task: LocalTask,
+  input: Parsed<"manage_task">,
+): McpToolOutput<"manage_task"> {
+  const lease = task.lease;
+  if (task.status !== "IN_PROGRESS" || !lease)
+    fail("no_active_lease", "Task tidak sedang IN_PROGRESS dengan lease aktif.");
+  const expected = input.expected_lease_expires_at;
+  if (expected === undefined || Date.parse(expected) !== Date.parse(lease.expiresAt))
+    fail(
+      "lease_changed",
+      "Lease berubah (mungkin diperpanjang) sejak dibaca; baca ulang session_brief.",
+      { lease_expires_at: lease.expiresAt },
+    );
+  const reasons = staleLeaseReasons(task, wf.now);
+  if (reasons.length === 0)
+    fail("lease_not_stale", "Lease masih hidup: belum kedaluwarsa dan worktree masih ada.", {
+      lease_expires_at: lease.expiresAt,
+      worktree_path_recorded: recordedWorktreePath(task) !== undefined,
+    });
+  const alias = lease.alias ?? null;
+  const sessionId = lease.worktree?.session ?? null;
+  const fromStatus = task.status;
+  advance(task, "release_stale");
+  const to = returnClaim(task);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "release_stale",
+    actor: wf.caller,
+    note: `stale lease (${alias ?? "?"}): ${reasons.join(", ")}`,
+    detail: {
+      from: fromStatus,
+      to,
+      repo: lease.repo,
+      stale_reasons: reasons,
+      lease_alias: alias,
+      lease_expires_at: lease.expiresAt,
+      session_id: sessionId,
+      worktree_path_missing: reasons.includes("worktree_missing"),
+    },
+  });
+  wf.dirty();
+  return {
+    task_id: task.id,
+    status: task.status,
+    persona: task.persona,
+    role: task.role,
+    revision_count: task.revision,
+    stale_task_ids: [],
+    released_lease: {
+      stale_reasons: reasons,
+      alias,
+      lease_expires_at: lease.expiresAt,
+      session_id: sessionId,
+    },
+  };
+}
+
+function finalizeApproveTask(
+  wf: WorkflowContext,
+  task: LocalTask,
+  action: ApprovalAction,
+): string[] | undefined {
+  advance(task, action);
+  if (action !== "approve") return undefined;
+  if (task.review) {
+    task.review.approvedLocally = true;
+    task.review.updatedAt = wf.iso;
+    delete task.review.lease;
+  }
+  delete task.branch;
+  const unlocked = wf.project.tasks
+    .filter((child) => child.dependencies.includes(task.id) && readyByDeps(wf, child))
+    .map((child) => child.id);
+  if (wf.config.retention?.auto_archive_done) {
+    archiveDoneEpicsInProject(wf.db, wf.config.project_id, wf.project, {
+      keep: wf.config.retention.keep_recent_done_epics ?? 3,
+      dry_run: false,
+      nowIso: wf.iso,
+    });
+  }
+  return unlocked;
+}
+
+/**
+ * Dedicated elicitation write path inside the SQLite transaction.
+ * Keeps `manage_task` locked against `caller === "agent"` while enforcing
+ * snapshot and status invariants on both `approve` and `revise`.
+ */
+export function applyElicitationDecisionInWorkflow(
+  wf: WorkflowContext,
+  input: {
+    taskId: string;
+    action: ApprovalAction;
+    ifSnapshot: string;
+    decision: "approve" | "revise";
+    feedback?: string;
+    runtime?: RuntimeContext;
+  },
+): ApprovalCardOutcome {
+  if (!ApprovalSnapshotSchema.safeParse(input.ifSnapshot).success) {
+    fail("invalid_input", "Snapshot persetujuan tidak valid.");
+  }
+  const task =
+    wf.tasks.get(input.taskId) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
+  if (task.archived_at) fail("already_archived", "Restore epic before editing archived task.");
+
+  const expectedStatus = input.action === "approve_plan" ? "DRAFT" : "NEEDS_REVIEW";
+  if (
+    task.status !== expectedStatus ||
+    task.stale ||
+    approvalSnapshot(wf.db, wf.config.project_id, task, input.action) !== input.ifSnapshot
+  ) {
+    fail(
+      "snapshot_changed",
+      "Task berubah atau ditandai stale. Tinjau ulang dan minta persetujuan baru.",
+    );
+  }
+
+  const rawRun = readRun(wf.db, wf.config.project_id, task.epicId);
+  const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
+  if (run) {
+    assertRunHealthy(run, wf.project, wf.db, wf.config.project_id);
+    if (input.decision === "approve" && input.action === "approve") {
+      if (run.plan.repo !== wf.repo) fail("wrong_repo", "Run belongs to another repo.");
+      if (!acceptedReview(run, task)) {
+        fail(
+          "run_review",
+          "Record delegated acceptance before requesting separate human handoff approval.",
+        );
+      }
+    } else {
+      fail(
+        "run_state",
+        "Record revisions through epic run review; close the run for manual governance changes.",
+      );
+    }
+  }
+
+  const fromStatus = task.status;
+  const runtime = input.runtime ?? wf.runtime;
+  const elicitationMeta = {
+    via: "elicitation" as const,
+    client_name: runtime?.client_name ?? null,
+    client_version: runtime?.client_version ?? null,
+  };
+
+  if (input.decision === "revise") {
+    if (input.action !== "approve") {
+      fail("invalid_transition", "Revisi lewat elicitation hanya untuk task NEEDS_REVIEW.");
+    }
+    const feedback = input.feedback?.trim() ?? "";
+    if (feedback.length < 5) {
+      fail("invalid_input", "Feedback revisi minimal 5 karakter.");
+    }
+    const stale = reviseTask(task, wf.tasks.values(), feedback, wf.iso);
+    wf.recordEvent({
+      task_id: task.id,
+      event: "revision",
+      actor: "human",
+      note: feedback,
+      detail: {
+        from: fromStatus,
+        to: task.status,
+        revision_count: task.revision,
+        stale_count: stale.length,
+        ...elicitationMeta,
+      },
+    });
+    wf.dirty();
+    return {
+      task_id: task.id,
+      action: input.action,
+      status: "revised",
+      new_status: task.status,
+      revision_count: task.revision,
+      stale_task_ids: stale,
+    };
+  }
+
+  const unlocked = finalizeApproveTask(wf, task, input.action);
+  wf.recordEvent({
+    task_id: task.id,
+    event: input.action,
+    actor: "human",
+    note: unlocked?.length ? `unlocked ${unlocked.length} task(s)` : null,
+    detail: {
+      from: fromStatus,
+      to: task.status,
+      ...elicitationMeta,
+      ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
+    },
+  });
+  wf.dirty();
+  return {
+    task_id: task.id,
+    action: input.action,
+    status: "approved",
+    new_status: task.status,
+    ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
   };
 }

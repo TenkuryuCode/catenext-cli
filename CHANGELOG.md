@@ -11,6 +11,29 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.24.0] - 2026-11-30
+
+### Ditambahkan
+- **`manage_task release_stale` + `catenext release <id> --stale [--yes] [--json]`:** orkestrator/manusia melepas lease sesi mati (kedaluwarsa atau worktree hilang) tanpa token; wajib `expected_lease_expires_at`. `session_brief` menandai lease stale (`lease_state`, `lease_expires_at`, `stale_lease_task_ids`).
+- **Peringatan base worktree pada claim:** `claim_task` / `catenext claim` memberi peringatan non-fatal (`warnings` + `warning_details`, kode `worktree_base_behind_default`) bila base worktree tertinggal dari branch default lokal; mode teks mencetaknya ke stderr sekali; claim tidak pernah diblokir.
+- **`catenext worktree status --planned [--json]`** dan MCP `worktree_status {planned}`: deteksi overlap `scope_files` terencana (TODO/REVISION_REQUESTED/IN_PROGRESS, termasuk glob-vs-glob); satu hint baru di `session_brief`.
+- **`catenext board --task <id> --json`** dan `get_project_board` dengan `task_id` menyertakan handoff lengkap (notes, files_modified, branch, commit, verification).
+- **Persetujuan chat opt-in via MCP elicitation (`approval.mode: "chat"`, default `"terminal"`):**
+  - Perintah `catenext approval mode [terminal|chat]` (mengubah mode wajib dari terminal manusia; menolak host agen, non-TTY, dan `tmux`/`screen`/`zellij`) untuk mengatur `approval.mode` di `.catenext/config.yaml`.
+  - Tool MCP `request_approval` khusus `orchestrator` (masuk `permissions.ask`, diblokir di subagen) yang mengirim `elicitation/create` (`mode: "form"`) dengan pilihan `approve` / `revise` / `skip` dan `feedback` opsional, memeriksa ulang `ifSnapshot` di dalam transaksi SQLite, serta mencatat audit `task_events` (`actor: "human"`, `detail.via: "elicitation"`, `client_name`, `client_version`).
+  - Peringatan `approval.chat_mode` pada `catenext doctor` dan `catenext verify` saat `approval.mode: "chat"` aktif, serta pembaruan instruksi orkestrator (`SERVER_INSTRUCTIONS`, `packages/shared/src/orchestrator.ts`, stub platform, dan skill `human-approval-flow`).
+  - Suite uji unit dan E2E stdio MCP (`apps/cli/src/commands/approval-mode.test.ts`, `apps/cli/src/mcp/elicitation.test.ts`, `apps/cli/src/cli/cli-chat-approval-stdio.test.ts`).
+- **`session_brief` mengelompokkan kartu persetujuan per epic:** setiap kartu membawa `epic_id`; field baru `approvals_by_epic` (`epic_id`, `epic_title`, jumlah `draft`/`needs_review`, maks. 10 epic, menghitung semua kartu pending); kartu NEEDS_REVIEW kini memuat `files_modified_count` dan `notes_excerpt` (disensor, maks. 80 karakter). Urutan: per epic, DRAFT sebelum NEEDS_REVIEW; batas tampilan 5+5 tetap.
+- **`catenext task update`:** flag `--scope-files <paths...>`, `--verify <cmd>`, `--doc-refs <refs...>` untuk mengganti, serta `--clear-scope-files`, `--clear-verify`, `--clear-doc-refs` untuk mengosongkan (flag clear + set yang sama ditolak). MCP `update_task` menerima `verify_command: null`.
+### Diubah
+- Claim mode worktree tidak lagi ditolak `repo_busy` oleh lease non-worktree (mis. claim read-only); dua claim non-worktree tetap saling mengunci.
+- Branch yang sudah di-merge ke branch default lokal tidak lagi dihitung sebagai overlap worktree.
+- Stub persona dan blok orkestrator melarang `git stash` (dipakai bersama semua worktree). Jalankan `catenext sync --platform claude-code --fix --yes` setelah upgrade (hash isi stub berubah).
+- Persona read/verify (reviewer, scribe, docs, architect) boleh claim tanpa worktree meski ada reservasi branch, layout monorepo, atau lease worktree aktif milik task lain; dua claim tanpa worktree di repo yang sama tetap ditolak `repo_busy`. Persona penulis tidak berubah.
+### Diperbaiki
+- `review_pull_request` aksi `refresh` membaca handoff walau catatan review belum ada (tidak lagi gagal "Review tidak ditemukan di repo ini."); review sintetis memakai branch default repo via git absolut.
+- Peringatan base worktree pada claim, baris worktree di `session_brief`, dan ask lease stale kini menyensor secret pada nama branch, path, dan alias.
+
 ## [0.23.0] - 2026-11-30
 
 ### BREAKING

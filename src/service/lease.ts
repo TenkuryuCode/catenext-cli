@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { LOCK_LEASE_MS, nextStatus, type TaskEvent } from "@catenext/shared";
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { LOCK_LEASE_MS, nextStatus, type StaleLeaseReason, type TaskEvent } from "@catenext/shared";
 import { LocalServiceError } from "../core/errors.js";
 import type { LocalTask } from "../core/state.js";
 
@@ -60,4 +62,28 @@ export function returnClaim(task: LocalTask): "TODO" | "REVISION_REQUESTED" {
   endLease(task);
   task.status = task.handoff ? "REVISION_REQUESTED" : "TODO";
   return task.status;
+}
+
+/** Absolute worktree path recorded for the task's lease/branch, if any. */
+export function recordedWorktreePath(task: LocalTask): string | undefined {
+  const path = task.lease?.worktree?.worktree_path ?? task.branch?.worktree_path;
+  return path && isAbsolute(path) ? path : undefined;
+}
+
+/**
+ * Why an IN_PROGRESS lease counts as dead: expired, or the recorded absolute worktree path is
+ * gone. Empty array = live lease. Never reads or exposes the lease token/hash.
+ */
+export function staleLeaseReasons(
+  task: LocalTask,
+  nowMs: number,
+  pathExists: (path: string) => boolean = existsSync,
+): StaleLeaseReason[] {
+  const lease = task.lease;
+  if (!lease) return [];
+  const reasons: StaleLeaseReason[] = [];
+  if (Date.parse(lease.expiresAt) <= nowMs) reasons.push("lease_expired");
+  const path = recordedWorktreePath(task);
+  if (path && !pathExists(path)) reasons.push("worktree_missing");
+  return reasons;
 }

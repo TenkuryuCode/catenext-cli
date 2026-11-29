@@ -111,7 +111,11 @@ catenext approve --watch    # antrean live (polling)
 # tombol: a setujui · r revisi (masukan min. 5 karakter) · s lewati · v lihat · q keluar
 ```
 
-> **Penting:** Tool MCP tidak pernah bisa menyetujui task, dan agen tidak boleh menjalankan approve (Bash, `!`, atau Terminal panel Claude Code ditolak; stdin non-TTY ditolak). Catatan versi: `catenext approve` / `--watch` tersedia mulai 0.23.0; di CLI 0.22.0 atau lebih lama, pakai `catenext task|review approve <id> --if-snapshot <hash>` di terminal Anda lalu ketik `y` pada prompt `[y/N]`.
+> **Penting:** Tool MCP tidak pernah bisa menyetujui task tanpa konfirmasi, dan agen tidak boleh menjalankan approve CLI (Bash, `!`, atau Terminal panel Claude Code ditolak; stdin non-TTY ditolak). Catatan versi: `catenext approve` / `--watch` tersedia mulai 0.23.0; di CLI 0.22.0 atau lebih lama, pakai `catenext task|review approve <id> --if-snapshot <hash>` di terminal Anda lalu ketik `y` pada prompt `[y/N]`.
+
+**Opsional — Approval lewat chat (`approval.mode: chat`, mulai 0.24.0):** Secara default mode persetujuan adalah `terminal`. Untuk mengaktifkan dialog persetujuan di chat pada klien yang mendukung MCP elicitation (mis. Claude Code), jalankan `catenext approval mode chat` dari terminal manusia (kembalikan ke default dengan `catenext approval mode terminal`). Saat aktif, orkestrator dapat memanggil `request_approval` untuk menampilkan formulir `approve` / `revise` / `skip` beserta `feedback` opsional; jika ditolak, dibatalkan, timeout, atau klien tidak mendukung, tetap gunakan `catenext approve` di terminal.
+
+> **Risiko residual mode `chat`:** Mode ini bergantung pada klien MCP host untuk menjaga konfirmasi interaktif: agen yang menjalankan klien MCP sendiri atau berjalan di mode non-interaktif / `auto` / `bypassPermissions` (atau memakai hook `Elicitation`) dapat melewati konfirmasi manusia. Karena itu mode `chat` bersifat opt-in (default `terminal`), setiap keputusan dicatat di `task_events` (`actor: "human"`, `detail.via: "elicitation"`, `client_name`, `client_version`), dan `catenext doctor` / `catenext verify` menampilkan peringatan `approval.chat_mode` selama mode `chat` aktif.
 
 Setelah semua worktree selesai, Orchestrator menampilkan **`INTEGRATE READY`** agar Anda memilih: **`A` (PR)** · **`B` (merge ke `main`)** · **`C` (revise)** · **`D` (next)**.
 
@@ -356,6 +360,7 @@ overrides:                # opsional
 | `template export\|import` | - | Bundle persona + skill lintas repo (scrub secret) |
 | `block` / `release` | `report_blocker` / `release_task` | Tandai terblokir / lepas lease |
 | `approve [--watch]` | - (manusia) | Antrean interaktif semua kartu pending (mulai 0.23.0) |
+| `approval mode [terminal\|chat]` | `request_approval` (opt-in) | Lihat/ubah mode persetujuan (ubah butuh terminal manusia); dialog elicitation di chat |
 | `task approve` / `review approve` | - (manusia) | Setujui rencana (`DRAFT → TODO`) / handoff (`NEEDS_REVIEW → DONE`) |
 | `revise` / `assign` | `manage_task` | Minta revisi / ganti penanggung jawab |
 | `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Kelola persona, matriks model per platform, & stub |

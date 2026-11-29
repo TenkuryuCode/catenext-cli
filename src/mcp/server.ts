@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
 import type { PlatformId, RuntimeContext } from "@catenext/shared";
 import { SUBAGENT_DIRS } from "../agents/subagents.js";
 import { buildMcpToolCatalog, toolsForRole } from "./catalog.js";
 import { getPrompt, listPrompts } from "./handlers/prompts.js";
 import {
+  type ClientCapabilities,
   createJsonRpcResponder,
+  extractClientCapabilities,
+  hasElicitationCapability,
   isMcpLogLevel,
   isPlainObject,
   isRequestId,
@@ -50,7 +54,7 @@ export const SERVER_INSTRUCTIONS = [
   "Orchestrator: ask the user first in their language; agent stubs stay English; prefer session_brief and interview_setup (compact JSON, no essays).",
   "Delegate only — do not implement persona tasks. Use get_project_board and worktree_status when needed; keep payloads short.",
   "Workers: get_ready_tasks then claim_task (worktree required for monorepo; prefer compact:true). complete_handoff → NEEDS_REVIEW. Prefer MCP --role worker for worker sessions and --role reviewer for read-only review sessions.",
-  "Approvals: cards from session_brief are informational only. The orchestrator never runs or builds approve commands (no Bash); tell the human to run `catenext approve --watch` in their own terminal. On explicit human feedback the orchestrator may request a revision via manage_task revise. MCP never approves. review_pull_request submit approve is a recommendation only. Ask separately for merge, tag, or publish. Revisions reuse the same task.",
+  "Approvals: cards from session_brief are informational only. The orchestrator never runs or builds approve commands (no Bash); by default (approval.mode=terminal) tell the human to run `catenext approve --watch` in their own terminal. When approval.mode=chat is enabled, the orchestrator may offer/invoke `request_approval` to present the interactive chat elicitation dialog for pending cards, falling back to `catenext approve --watch` in the human's terminal on decline, unsupported, or timeout. On explicit human feedback the orchestrator may request a revision via manage_task revise. MCP never approves. review_pull_request submit approve is a recommendation only. Ask separately for merge, tag, or publish. Revisions reuse the same task.",
   "External folders: manage_roots. Code graph: catenext index then graph_neighbors / symbol_search.",
   "Never publish credentials or critical secrets (handoffs/docs/git — paths only). No code dumps. Do not hand-edit .catenext/config.yaml or IDE MCP configs.",
 ].join(" ");
@@ -81,8 +85,29 @@ export function inferPlatformFromClientName(name: string | undefined): PlatformI
   return undefined;
 }
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control chars from untrusted MCP clientInfo
-const CLIENT_INFO_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+const CLIENT_INFO_CONTROL_CHARS_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII/C1 control and bidi chars from untrusted MCP clientInfo
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+export const MAX_PENDING_SERVER_REQUESTS = 32;
+export const DEFAULT_SERVER_REQUEST_TIMEOUT_MS = 300_000;
+
+export class ServerRequestError extends Error {
+  readonly code:
+    | "elicitation_timeout"
+    | "transport_closed"
+    | "too_many_pending_requests"
+    | "client_error";
+
+  constructor(
+    code: "elicitation_timeout" | "transport_closed" | "too_many_pending_requests" | "client_error",
+    message: string,
+  ) {
+    super(message);
+    this.name = "ServerRequestError";
+    this.code = code;
+  }
+}
 
 function sanitizeClientInfoField(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -108,21 +133,87 @@ export function resolveRuntimeContext(
   return Object.keys(runtime).length > 0 ? runtime : undefined;
 }
 
+interface PendingServerRequest {
+  transport: McpTransport;
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer {
   const log = opts.log ?? ((m: string) => process.stderr.write(`[catenext] ${m}\n`));
   const tools = buildMcpToolCatalog(opts.role, opts.allowCrud);
   const allowedTools = new Set<string>(tools.map((tool) => tool.name));
+  const requestTimeoutMs = opts.elicitationTimeoutMs ?? DEFAULT_SERVER_REQUEST_TIMEOUT_MS;
   let activeTransport: McpTransport | undefined;
   let supportsResourceLinks = false;
   let supportsStructuredContent = false;
   let minLogLevel: McpLogLevel | null = null;
   let clientInfo: { name?: string; version?: string } | undefined;
+  let clientCapabilities: ClientCapabilities | undefined;
+  let nextServerRequestSeq = 0;
   const subscribedUris = new Set<string>();
+  const pendingServerRequests = new Map<JsonRpcId, PendingServerRequest>();
 
-  const { sendResult, sendError, sendNotification } = createJsonRpcResponder({
+  const { sendResult, sendError, sendNotification, sendRequest } = createJsonRpcResponder({
     isActive: (transport) => activeTransport === transport,
     log,
   });
+
+  const rejectAllPending = (reason: string, targetTransport?: McpTransport): void => {
+    for (const [reqId, pending] of pendingServerRequests.entries()) {
+      if (targetTransport && pending.transport !== targetTransport) continue;
+      pendingServerRequests.delete(reqId);
+      clearTimeout(pending.timer);
+      pending.reject(new ServerRequestError("transport_closed", reason));
+    }
+  };
+
+  const requestFromClient = (
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<unknown> => {
+    const transport = activeTransport;
+    if (!transport) {
+      return Promise.reject(new ServerRequestError("transport_closed", "No active MCP transport."));
+    }
+    if (pendingServerRequests.size >= MAX_PENDING_SERVER_REQUESTS) {
+      return Promise.reject(
+        new ServerRequestError(
+          "too_many_pending_requests",
+          "Too many pending server-to-client requests.",
+        ),
+      );
+    }
+    const reqId: JsonRpcId = `srv-${++nextServerRequestSeq}-${randomUUID()}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pendingServerRequests.delete(reqId)) return;
+        reject(
+          new ServerRequestError(
+            "elicitation_timeout",
+            `Client did not respond to ${method} within ${requestTimeoutMs}ms.`,
+          ),
+        );
+      }, requestTimeoutMs);
+      timer.unref?.();
+      pendingServerRequests.set(reqId, { transport, resolve, reject, timer });
+      void sendRequest(transport, reqId, method, params).catch((err) => {
+        const entry = pendingServerRequests.get(reqId);
+        if (!entry) return;
+        pendingServerRequests.delete(reqId);
+        clearTimeout(entry.timer);
+        reject(
+          err instanceof ServerRequestError
+            ? err
+            : new ServerRequestError(
+                "transport_closed",
+                err instanceof Error ? err.message : String(err),
+              ),
+        );
+      });
+    });
+  };
 
   const emitLog = async (
     transport: McpTransport,
@@ -166,6 +257,8 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     supportsResourceLinks: () => supportsResourceLinks,
     supportsStructuredContent: () => supportsStructuredContent,
     getRuntime: () => resolveRuntimeContext(opts.platform, clientInfo),
+    hasElicitationCapability: () => hasElicitationCapability(clientCapabilities),
+    elicit: (params) => requestFromClient("elicitation/create", params),
     onToolMetric: opts.onToolMetric,
   });
 
@@ -186,6 +279,35 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     const hasId = envelope !== undefined && Object.hasOwn(envelope, "id");
     const rawId = hasId ? envelope.id : undefined;
     const id = isRequestId(rawId) ? rawId : null;
+
+    // Handle JSON-RPC responses to server-initiated requests (e.g. elicitation/create).
+    // Unsolicited or duplicate responses for unknown IDs are silently dropped (single-use).
+    if (
+      envelope !== undefined &&
+      envelope.jsonrpc === JSONRPC_VERSION &&
+      !Object.hasOwn(envelope, "method") &&
+      (Object.hasOwn(envelope, "result") || Object.hasOwn(envelope, "error"))
+    ) {
+      if (hasId && id !== null) {
+        const pending = pendingServerRequests.get(id);
+        if (pending && pending.transport === transport) {
+          pendingServerRequests.delete(id);
+          clearTimeout(pending.timer);
+          if (Object.hasOwn(envelope, "error")) {
+            const errObj = isPlainObject(envelope.error) ? envelope.error : undefined;
+            const msg =
+              errObj && typeof errObj.message === "string"
+                ? errObj.message
+                : "Client returned JSON-RPC error.";
+            pending.reject(new ServerRequestError("client_error", msg));
+          } else {
+            pending.resolve(envelope.result);
+          }
+        }
+      }
+      return;
+    }
+
     const method = envelope?.method;
     const params = envelope?.params;
     if (
@@ -211,6 +333,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           );
           supportsResourceLinks = negotiated.supportsResourceLinks;
           supportsStructuredContent = negotiated.supportsStructuredContent;
+          clientCapabilities = extractClientCapabilities(params);
           if (isPlainObject(params) && isPlainObject(params.clientInfo)) {
             const name = sanitizeClientInfoField(params.clientInfo.name, 120);
             const version = sanitizeClientInfoField(params.clientInfo.version, 80);
@@ -326,12 +449,15 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
   return {
     async connect(transport: McpTransport): Promise<void> {
       if (activeTransport) {
+        rejectAllPending("MCP transport replaced.", activeTransport);
         await activeTransport.close();
       }
       activeTransport = transport;
       supportsResourceLinks = false;
       supportsStructuredContent = false;
       minLogLevel = null;
+      clientInfo = undefined;
+      clientCapabilities = undefined;
       subscribedUris.clear();
       transport.onparseerror = () => {
         void sendError(transport, null, JSONRPC_PARSE_ERROR, "Parse error.");
@@ -348,6 +474,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
         void handleMessage(transport, msg);
       };
       transport.onclose = () => {
+        rejectAllPending("MCP transport closed.", transport);
         if (activeTransport === transport) activeTransport = undefined;
       };
       await transport.start();
@@ -355,6 +482,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     async close(): Promise<void> {
       const current = activeTransport;
       activeTransport = undefined;
+      rejectAllPending("MCP server closed.");
       if (current) await current.close();
     },
   };

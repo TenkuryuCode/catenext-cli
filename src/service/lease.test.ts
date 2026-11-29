@@ -214,17 +214,25 @@ describe("LocalService lease expiry", () => {
     expect(activeBrief.lines.filter((line) => line.kind === "worktree")).toMatchObject([
       {
         task_id: id("wt"),
-        text: expect.stringContaining(`feat/wt (base=main) · path=${worktreePath}`),
+        text: expect.stringContaining(
+          "feat/wt (base=main) · path=/tmp/worktrees/wt-[REDACTED:github_token]",
+        ),
       },
     ]);
     expect(await mono.callTool("get_project_board", {})).toMatchObject({
       tasks: [{ id: id("wt"), locked_by_repo: "be" }],
     });
 
-    // Setelah lease kedaluwarsa, tidak muncul di activeWorktrees atau locked_by_repo.
+    // Setelah lease kedaluwarsa: bukan locked_by_repo, tapi brief menandainya STALE(expired).
     clock.mockReturnValue(start + LOCK_LEASE_MS + 1);
     const expiredBrief = await mono.callTool("session_brief", {});
-    expect(expiredBrief.lines.filter((line) => line.kind === "worktree")).toEqual([]);
+    expect(expiredBrief.lines.filter((line) => line.kind === "worktree")).toMatchObject([
+      {
+        task_id: id("wt"),
+        lease_state: "expired",
+        text: expect.stringContaining("STALE(expired)"),
+      },
+    ]);
     expect(await mono.callTool("get_project_board", {})).toMatchObject({
       tasks: [{ id: id("wt"), status: "IN_PROGRESS" }],
     });

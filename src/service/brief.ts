@@ -1,19 +1,23 @@
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  BRIEF_LIMITS,
   briefText,
   findScopeFileOverlaps,
+  type LeaseState,
   type McpToolOutput,
   type RuntimeContext,
 } from "@catenext/shared";
 import { type ApprovalAction, approvalCommand } from "../core/approval-policy.js";
+import { scrubText } from "../core/scrubber.js";
 import type { LocalTask } from "../core/state.js";
 import type { GraphRootDir } from "../db/graph-summary.js";
 import type { SessionBriefSlice } from "../db/project-codec.js";
 import { latestTaskEventIds } from "../db/task-events.js";
 import { filterVisibleEpics, filterVisibleTasks } from "../retention/index.js";
-import { snapshotWorktreeLeases } from "../worktrees/index.js";
-import { claimable } from "./lease.js";
+import { plannedOverlapsForTasks, snapshotWorktreeLeases } from "../worktrees/index.js";
+import { claimable, recordedWorktreePath } from "./lease.js";
 import {
   computeApprovalSnapshot,
   fail,
@@ -219,6 +223,7 @@ export function buildSessionBriefFromSlice(args: {
         status: task.status,
         summary: briefText(task.instruction, verbose ? 160 : 120),
         ...withApprovalCard(task.id, "plan", snap),
+        epic_id: task.epicId,
         ...(task.verify_command ? { verify_command: task.verify_command } : {}),
       };
     }),
@@ -240,6 +245,7 @@ export function buildSessionBriefFromSlice(args: {
           verbose ? 160 : 120,
         ),
         ...withApprovalCard(task.id, "review", snap),
+        epic_id: task.epicId,
         ...(task.handoff
           ? {
               branch: task.handoff.git_branch,
@@ -247,38 +253,109 @@ export function buildSessionBriefFromSlice(args: {
               ...(task.handoff.verification_command
                 ? { verify_command: task.handoff.verification_command }
                 : {}),
+              files_modified_count: task.handoff.files_modified.length,
+              ...(task.handoff.notes_for_next_agent
+                ? { notes_excerpt: briefText(scrubText(task.handoff.notes_for_next_agent), 80) }
+                : {}),
             }
           : {}),
       };
     }),
   ].slice(0, 10);
 
+  // Group by epic: epics ordered by first appearance (task position); DRAFT before NEEDS_REVIEW inside.
+  const epicOrder = new Map<string, number>();
+  const epicCounts = new Map<string, { draft: number; needs_review: number }>();
+  for (const task of [...draft, ...needsReview]) {
+    const counts = epicCounts.get(task.epicId) ?? { draft: 0, needs_review: 0 };
+    if (task.status === "DRAFT") counts.draft += 1;
+    else counts.needs_review += 1;
+    epicCounts.set(task.epicId, counts);
+  }
+  for (const task of activeTasks) {
+    if (epicCounts.has(task.epicId) && !epicOrder.has(task.epicId)) {
+      epicOrder.set(task.epicId, epicOrder.size);
+    }
+  }
+  const epicRank = (id: string | undefined): number =>
+    (id ? epicOrder.get(id) : undefined) ?? Number.MAX_SAFE_INTEGER;
+  pending_approvals.sort((a, b) => epicRank(a.epic_id) - epicRank(b.epic_id));
+  const epicTitles = new Map<string, string>();
+  if (epicCounts.size > 0) {
+    const ids = [...epicCounts.keys()];
+    const rows = db
+      .prepare(
+        `SELECT id, title FROM epics WHERE project_id = ? AND id IN (${ids.map(() => "?").join(",")})`,
+      )
+      .all(projectId, ...ids) as Array<{ id: string; title: string }>;
+    for (const row of rows) epicTitles.set(row.id, row.title);
+  }
+  const approvalsByEpic = [...epicOrder.keys()].slice(0, 10).map((epicId) => ({
+    epic_id: epicId,
+    epic_title: briefText(scrubText(epicTitles.get(epicId) ?? epicId), 60),
+    draft: epicCounts.get(epicId)?.draft ?? 0,
+    needs_review: epicCounts.get(epicId)?.needs_review ?? 0,
+  }));
+
   const pendingTotal = draft.length + needsReview.length;
   lines.push({
     kind: "info",
     text: "Read CATENEXT.md first (master prompt), then AGENTS.md.",
   });
+  const isExpired = (task: LocalTask): boolean =>
+    Boolean(task.lease) && Date.parse(task.lease?.expiresAt ?? "") <= nowMs;
+  const inProgressLeased = activeTasks.filter(
+    (task) => task.status === "IN_PROGRESS" && Boolean(task.lease),
+  );
+  const expiredLeases = inProgressLeased.filter(isExpired);
   const activeWorktrees = activeTasks.filter((task) => {
     const lease = activeLeaseOf(task);
     return (
       task.status === "IN_PROGRESS" && Boolean(lease) && Boolean(task.branch || lease?.worktree)
     );
   });
-  for (const task of activeWorktrees.slice(0, 5)) {
-    const lease = activeLeaseOf(task);
+  // Expired leases first so the 5-line cap never hides a stale one.
+  const worktreeRows = [...expiredLeases, ...activeWorktrees].slice(0, 5);
+  const staleIds: string[] = expiredLeases.map((task) => task.id);
+  const staleAsks: Array<{ task: LocalTask; text: string }> = [];
+  for (const task of worktreeRows) {
+    const lease = task.lease;
     const worktreePath = lease?.worktree?.worktree_path ?? task.branch?.worktree_path;
     const baseBranch = lease?.worktree?.base_branch ?? task.branch?.base_branch;
     const branchLabel = baseBranch
       ? `${task.branch?.name ?? "branch?"} (base=${baseBranch})`
       : (task.branch?.name ?? "branch?");
-    const pathPart = worktreePath ? ` · path=${worktreePath}` : "";
+    let leaseState: LeaseState = "active";
+    if (isExpired(task)) leaseState = "expired";
+    else {
+      const recorded = recordedWorktreePath(task);
+      if (recorded && !existsSync(recorded)) {
+        leaseState = "worktree_missing";
+        if (!staleIds.includes(task.id)) staleIds.push(task.id);
+      }
+    }
+    const expiresAt = lease?.expiresAt;
     lines.push({
       kind: "worktree",
-      text: briefText(
-        `${task.persona ?? "?"} · ${branchLabel}${pathPart} · session=${lease?.worktree?.session ?? "-"}`,
-      ),
+      text: formatWorktreeLine({
+        head: `${task.persona ?? "?"} · ${branchLabel}`,
+        path: worktreePath,
+        session: lease?.worktree?.session ?? "-",
+        expiresAt,
+        stale: leaseState === "active" ? undefined : leaseState,
+      }),
       task_id: task.id,
+      ...(expiresAt ? { lease_expires_at: expiresAt } : {}),
+      lease_state: leaseState,
     });
+    if (leaseState !== "active" && expiresAt) {
+      staleAsks.push({
+        task,
+        text: briefText(
+          `Stale lease (${scrubText(lease?.alias ?? "?")}) on ${task.id}: manage_task release_stale expected_lease_expires_at=${expiresAt}`,
+        ),
+      });
+    }
   }
   for (const task of ready.slice(0, 5)) {
     lines.push({
@@ -342,6 +419,9 @@ export function buildSessionBriefFromSlice(args: {
   } else {
     lines.push({ kind: "info", text: "No ready tasks. Plan or unblock next." });
   }
+  for (const { task, text } of staleAsks) {
+    lines.push({ kind: "ask", text, task_id: task.id });
+  }
   const activeInProgress = activeTasks.filter(
     (task) => task.status === "IN_PROGRESS" && Boolean(activeLeaseOf(task)),
   );
@@ -352,6 +432,10 @@ export function buildSessionBriefFromSlice(args: {
       dependencies: task.dependencies,
       scope_files: task.scope_files,
     })),
+  );
+  const existingOverlapPaths = new Set(scopeOverlaps.map((o) => o.path));
+  const plannedScopeOverlaps = plannedOverlapsForTasks(activeTasks, repo).filter(
+    (o) => !existingOverlapPaths.has(o.path),
   );
   const graphRoots: GraphRootDir[] = [
     { rootId: null, dir: repoRoot },
@@ -365,9 +449,11 @@ export function buildSessionBriefFromSlice(args: {
       draft_count: draft.length,
       pending_approvals,
       pending_approvals_total: pendingTotal,
+      ...(approvalsByEpic.length > 0 ? { approvals_by_epic: approvalsByEpic } : {}),
       ...(pendingTotal > 0 ? { approval_hint: APPROVAL_HINT } : {}),
       workspace_roots: workspaceRoots,
       read_first: "CATENEXT.md",
+      ...(staleIds.length > 0 ? { stale_lease_task_ids: staleIds.slice(0, 10) } : {}),
       ...(slice.done_epics_unarchived_count > 0
         ? { done_epics_unarchived_count: slice.done_epics_unarchived_count }
         : {}),
@@ -380,6 +466,40 @@ export function buildSessionBriefFromSlice(args: {
         ? { worktreeLeases: snapshotWorktreeLeases(activeTasks, repo) }
         : {}),
       ...(scopeOverlaps.length > 0 ? { scopeOverlaps } : {}),
+      ...(plannedScopeOverlaps.length > 0 ? { plannedScopeOverlaps } : {}),
     },
   };
+}
+
+/**
+ * Worktree line under the BRIEF_LIMITS.line cap. Only the path (then head) is
+ * shortened; `session=<id8>` and `STALE(...)` are always kept, and so is
+ * `expires=` on stale leases. On an active lease `expires=` is dropped (the
+ * line's `lease_expires_at` field carries it) rather than cutting the path.
+ */
+export function formatWorktreeLine(parts: {
+  head: string;
+  path?: string;
+  session: string;
+  expiresAt?: string;
+  stale?: string;
+}): string {
+  const headText = scrubText(parts.head);
+  const pathText = parts.path ? scrubText(parts.path) : undefined;
+  const session = ` · session=${parts.session.slice(0, 8)}`;
+  const staleTag = parts.stale ? ` · STALE(${parts.stale})` : "";
+  const expires = parts.expiresAt ? ` · expires=${parts.expiresAt}` : "";
+  const fullPath = pathText ? ` · path=${pathText}` : "";
+  const full = `${headText}${fullPath}${session}${expires}${staleTag}`;
+  if (full.length <= BRIEF_LIMITS.line) return full;
+  if (!parts.stale) {
+    const noExpires = `${headText}${fullPath}${session}`;
+    if (noExpires.length <= BRIEF_LIMITS.line) return noExpires;
+  }
+  const tail = `${session}${expires}${staleTag}`;
+  const budget = Math.max(20, BRIEF_LIMITS.line - tail.length);
+  const head = briefText(headText, budget);
+  const pathBudget = budget - head.length - " · path=".length;
+  const pathPart = pathText && pathBudget >= 2 ? ` · path=${briefText(pathText, pathBudget)}` : "";
+  return `${head}${pathPart}${tail}`;
 }

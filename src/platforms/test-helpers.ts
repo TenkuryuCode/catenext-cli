@@ -20,6 +20,7 @@ export const MCP_DENY_EXACT = [
   "save_repo_skill",
   "manage_roots",
   "epic_run",
+  "request_approval",
 ].map((tool) => `mcp__catenext__${tool}`);
 
 export const IMPLEMENTER_DENY = MCP_DENY_EXACT.join(", ");

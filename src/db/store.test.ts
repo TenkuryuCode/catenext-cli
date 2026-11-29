@@ -875,6 +875,16 @@ describe("LocalStore read-only queries & partial diff persistence", () => {
       { id: tBlocked, isReady: false },
     ]);
 
+    const scoped = await store.readBoardSlice(projectId, { taskId: tDone, compact: true });
+    expect(scoped.tasks[0]?.handoff).toMatchObject({
+      git_branch: "main",
+      last_commit_hash: "abcdef1",
+      verification_command: "vitest",
+      notes_for_next_agent: "done",
+    });
+    const unscoped = await store.readBoardSlice(projectId, { compact: true });
+    expect(unscoped.tasks.some((t) => t.handoff !== undefined)).toBe(false);
+
     const briefSlice = await store.readSessionBriefSlice(projectId);
     expect(briefSlice.exists).toBe(true);
     expect(briefSlice.tasks.map((t) => t.id)).not.toContain(tArchived);

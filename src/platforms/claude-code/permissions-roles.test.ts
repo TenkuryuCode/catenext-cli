@@ -191,7 +191,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
   it("enforces the ADR v3 permission matrix invariant with exact counts and zero wildcards", () => {
     expect(CLAUDE_ENABLED_SERVERS).toEqual(["catenext", "catenext-worker"]);
     expect(CLAUDE_SERVER_RULES.catenext.allow).toHaveLength(15);
-    expect(CLAUDE_SERVER_RULES.catenext.ask).toHaveLength(11);
+    expect(CLAUDE_SERVER_RULES.catenext.ask).toHaveLength(12);
     expect(CLAUDE_SERVER_RULES["catenext-worker"].allow).toHaveLength(14);
     expect(CLAUDE_SERVER_RULES["catenext-worker"].ask).toEqual([]);
     expect(CLAUDE_ALLOW_RULES).toHaveLength(15 + 14);
@@ -199,7 +199,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
     ]);
-    expect(CLAUDE_ASK_RULES).toHaveLength(11);
+    expect(CLAUDE_ASK_RULES).toHaveLength(12);
     expect(CLAUDE_DENY_RULES).toHaveLength(8);
     expect(CLAUDE_DENY_RULES_RETIRED).toEqual([...CLAUDE_ASK_BASH_RULES]);
 

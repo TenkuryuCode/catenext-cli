@@ -20,19 +20,19 @@ export interface JsonRpcRequest {
   jsonrpc: "2.0";
   id: JsonRpcId;
   method: string;
-  params?: Record<string, never>;
+  params?: Record<string, unknown>;
 }
 
 export interface JsonRpcNotification {
   jsonrpc: "2.0";
   method: string;
-  params?: Record<string, never>;
+  params?: Record<string, unknown>;
 }
 
 export interface JsonRpcSuccessResponse {
   jsonrpc: "2.0";
   id: JsonRpcId;
-  result: { _meta?: never };
+  result: Record<string, unknown>;
 }
 
 export interface JsonRpcErrorResponse {

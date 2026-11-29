@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BRIEF_LIMITS, briefText, findScopeFileOverlaps } from "../index.js";
+import { BRIEF_LIMITS, briefText, findScopeFileOverlaps, SessionBriefOutput } from "../index.js";
 
 describe("findScopeFileOverlaps", () => {
   const caseTasks = [
@@ -71,7 +71,7 @@ describe("findScopeFileOverlaps", () => {
     ]);
   });
 
-  it("treats identical normalized globs as overlapping and distinct globs as non-overlapping", () => {
+  it("treats identical normalized globs as overlapping; glob-vs-glob compares literal prefixes (ADR C)", () => {
     expect(
       findScopeFileOverlaps([
         { id: "t1", scope_files: ["./src/**/*.ts"] },
@@ -83,6 +83,13 @@ describe("findScopeFileOverlaps", () => {
       findScopeFileOverlaps([
         { id: "t1", scope_files: ["src/**/*.ts"] },
         { id: "t2", scope_files: ["src/api/*.ts"] },
+      ]),
+    ).toEqual([{ path: "src/api/*.ts", task_ids: ["t1", "t2"] }]);
+
+    expect(
+      findScopeFileOverlaps([
+        { id: "t1", scope_files: ["src/**/*.ts"] },
+        { id: "t2", scope_files: ["lib/*.ts"] },
       ]),
     ).toEqual([]);
   });
@@ -142,5 +149,34 @@ describe("briefText", () => {
     expect(briefText("a".repeat(BRIEF_LIMITS.line + 10))).toBe(
       `${"a".repeat(BRIEF_LIMITS.line - 1)}…`,
     );
+  });
+});
+
+describe("SessionBriefOutput approval grouping", () => {
+  it("accepts additive epic/handoff card fields and approvals_by_epic, and stays backward compatible", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const base = { lines: [], ready_count: 0, blocked_count: 0, draft_count: 0 };
+    const card = {
+      task_id: id,
+      title: "t",
+      status: "NEEDS_REVIEW" as const,
+      summary: "s",
+      epic_id: id,
+      files_modified_count: 3,
+      notes_excerpt: "short",
+    };
+    const parsed = SessionBriefOutput.parse({
+      ...base,
+      pending_approvals: [card],
+      approvals_by_epic: [{ epic_id: id, epic_title: "E", draft: 1, needs_review: 1 }],
+    });
+    expect(parsed.approvals_by_epic?.[0]?.needs_review).toBe(1);
+    expect(
+      SessionBriefOutput.safeParse({
+        ...base,
+        pending_approvals: [{ ...card, notes_excerpt: "x".repeat(81) }],
+      }).success,
+    ).toBe(false);
+    expect(SessionBriefOutput.parse(base).approvals_by_epic).toBeUndefined();
   });
 });

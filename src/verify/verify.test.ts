@@ -642,6 +642,23 @@ describe("onboarding artifacts in verify", () => {
       hint: expect.stringContaining("disallowedTools tidak ada"),
     });
   });
+
+  it("emits approval.chat_mode warning only when approval.mode === 'chat'", async () => {
+    const terminalLines = await verifySetup(root, makeConfig([]), [], testAcl);
+    expect(terminalLines.find((l) => l.id === "approval.chat_mode")).toBeUndefined();
+
+    const chatLines = await verifySetup(
+      root,
+      { ...makeConfig([]), approval: { mode: "chat" } },
+      [],
+      testAcl,
+    );
+    expect(chatLines.find((l) => l.id === "approval.chat_mode")).toMatchObject({
+      ok: true,
+      warn: true,
+      hint: expect.stringContaining("catenext approval mode terminal"),
+    });
+  });
 });
 
 describe("formatChecks", () => {

@@ -13,6 +13,7 @@ import {
   enrichReviewResult,
   offlineReview,
   prepareReviewPullRequest,
+  resolveRepoDefaultBranch,
   reviewPullRequest,
   reviseTask,
 } from "./workflow.js";
@@ -206,15 +207,109 @@ describe("local-review-workflow", () => {
       expect(() =>
         reviewPullRequest({ action: "refresh", task_id: randomUUID() }, ctx),
       ).toThrowError(expect.objectContaining({ code: "not_found" }));
-      expect(() =>
-        reviewPullRequest({ action: "refresh", task_id: noReview.id }, ctx),
-      ).toThrowError(expect.objectContaining({ code: "not_found" }));
+      expect(() => reviewPullRequest({ action: "claim", task_id: noReview.id }, ctx)).toThrowError(
+        expect.objectContaining({ code: "not_found" }),
+      );
       expect(() =>
         reviewPullRequest({ action: "refresh", task_id: wrongRepo.id }, ctx),
       ).toThrowError(expect.objectContaining({ code: "not_found" }));
       expect(() =>
         reviewPullRequest({ action: "refresh", task_id: todoTask.id }, ctx),
       ).toThrowError(expect.objectContaining({ code: "review_not_pending" }));
+    });
+
+    it("refresh reads handoff-only task without a review record (regression: Review tidak ditemukan)", () => {
+      const noReview = makeTask({ review: undefined });
+      const noPr = makeTask({
+        review: undefined,
+        handoff: { ...makeTask().handoff!, pull_request: undefined },
+      });
+      const shortHash = makeTask({
+        review: undefined,
+        handoff: { ...makeTask().handoff!, pull_request: undefined, last_commit_hash: "abc1234" },
+      });
+      const noHandoff = makeTask({ review: undefined, handoff: undefined });
+      const { ctx, dirty } = makeWorkflow([noReview, noPr, shortHash, noHandoff]);
+
+      const viaPr = reviewPullRequest({ action: "refresh", task_id: noReview.id }, ctx);
+      expect(viaPr).toMatchObject({ task_id: noReview.id, status: "NEEDS_REVIEW" });
+      expect((viaPr as { review: { head_sha: string } }).review.head_sha).toBe(HEAD_A);
+      const viaCommit = reviewPullRequest({ action: "refresh", task_id: noPr.id }, ctx);
+      expect((viaCommit as { review: { head_sha: string; stage: string } }).review).toMatchObject({
+        head_sha: HEAD_A,
+        stage: "awaiting_review",
+      });
+      for (const t of [shortHash, noHandoff])
+        expect(() => reviewPullRequest({ action: "refresh", task_id: t.id }, ctx)).toThrowError(
+          expect.objectContaining({ code: "not_found" }),
+        );
+      expect(noReview.review).toBeUndefined();
+      expect(dirty).not.toHaveBeenCalled();
+    });
+
+    it("refresh synthetic review uses repo default branch, falling back to main", async () => {
+      const repoDir = await mkdtemp(join(tmpdir(), "catenext-rev-default-"));
+      tempDirs.push(repoDir);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, stdio: ["ignore", "pipe", "pipe"] });
+      git("init", "-b", "trunk");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      await writeFile(join(repoDir, "a.txt"), "x\n");
+      git("add", ".");
+      git("commit", "-m", "init");
+      git("branch", "master");
+      git("checkout", "-b", "feat/x");
+      const mk = () =>
+        makeTask({
+          review: undefined,
+          handoff: { ...makeTask().handoff!, pull_request: undefined },
+        });
+      const t1 = mk();
+      const withRepo = makeWorkflow([t1], { repoRoot: repoDir });
+      const r1 = reviewPullRequest({ action: "refresh", task_id: t1.id }, withRepo.ctx) as {
+        review: { base_branch: string };
+      };
+      expect(r1.review.base_branch).toBe("master");
+      const t2 = mk();
+      const noRepo = makeWorkflow([t2]);
+      const r2 = reviewPullRequest({ action: "refresh", task_id: t2.id }, noRepo.ctx) as {
+        review: { base_branch: string };
+      };
+      expect(r2.review.base_branch).toBe("main");
+    });
+
+    it("resolveRepoDefaultBranch spawns the resolved absolute git and falls back to main", () => {
+      const calls: Array<{ bin: unknown; shell: unknown }> = [];
+      const exec = ((bin: string, args: string[], opts: { shell?: boolean }) => {
+        calls.push({ bin, shell: opts.shell });
+        if (args[0] === "symbolic-ref") throw new Error("no origin");
+        if (args.includes("refs/heads/main^{commit}")) throw new Error("no main");
+        return "abc\n";
+      }) as unknown as typeof execFileSync;
+      const branch = resolveRepoDefaultBranch("/repo", {
+        resolveGit: () => "/usr/bin/git",
+        exec,
+      });
+      expect(branch).toBe("master");
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((c) => c.bin === "/usr/bin/git" && c.shell === false)).toBe(true);
+
+      const never = vi.fn();
+      expect(
+        resolveRepoDefaultBranch("/repo", {
+          resolveGit: () => null,
+          exec: never as unknown as typeof execFileSync,
+        }),
+      ).toBe("main");
+      expect(never).not.toHaveBeenCalled();
+      expect(
+        resolveRepoDefaultBranch("/repo", {
+          resolveGit: () => {
+            throw new Error("boom");
+          },
+        }),
+      ).toBe("main");
     });
 
     it("detects stale_commit on refresh and builds review_context_pack from real git repo", async () => {

@@ -209,6 +209,94 @@ describe("planning epic handlers", () => {
   });
 });
 
+describe("taskUpdate scope_files / verify / doc_refs", () => {
+  async function makeTask(): Promise<string> {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { epic } = await service.callTool("create_epic", { title: "E" });
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => logs.push(String(m)));
+    await taskCreate(service, { epic: epic.id, title: "T", prompt: "P", json: true });
+    const res = parseLastLog<{ created: Array<{ task_id: string }> }>(logs);
+    vi.restoreAllMocks();
+    return res.created[0]?.task_id ?? "";
+  }
+
+  it("sets, replaces and clears scope_files and doc_refs, and sets/replaces verify (--json)", async () => {
+    const id = await makeTask();
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => logs.push(String(m)));
+    type Out = {
+      task: { scope_files?: string[]; verify_command?: string; doc_refs?: string[] };
+    };
+
+    await taskUpdate(service, id, {
+      scopeFiles: ["a.ts", "b.ts"],
+      verify: "pnpm test",
+      docRefs: ["doc-1"],
+      json: true,
+    });
+    let out = parseLastLog<Out>(logs);
+    expect(out.task.scope_files).toEqual(["a.ts", "b.ts"]);
+    expect(out.task.verify_command).toBe("pnpm test");
+    expect(out.task.doc_refs).toEqual(["doc-1"]);
+
+    await taskUpdate(service, id, {
+      scopeFiles: ["c.ts"],
+      verify: "pnpm lint",
+      docRefs: ["doc-2", "doc-3"],
+      json: true,
+    });
+    out = parseLastLog<Out>(logs);
+    expect(out.task.scope_files).toEqual(["c.ts"]);
+    expect(out.task.verify_command).toBe("pnpm lint");
+    expect(out.task.doc_refs).toEqual(["doc-2", "doc-3"]);
+
+    await taskUpdate(service, id, { clearScopeFiles: true, json: true });
+    out = parseLastLog<Out>(logs);
+    expect(out.task.scope_files ?? []).toEqual([]);
+    expect(out.task.verify_command).toBe("pnpm lint");
+    expect(out.task.doc_refs).toEqual(["doc-2", "doc-3"]);
+
+    await taskUpdate(service, id, { clearDocRefs: true, json: true });
+    out = parseLastLog<Out>(logs);
+    expect(out.task.doc_refs ?? []).toEqual([]);
+
+    await taskUpdate(service, id, { clearVerify: true, json: true });
+    out = parseLastLog<Out>(logs);
+    expect(out.task.verify_command).toBeUndefined();
+    expect(out.task).not.toHaveProperty("verify_command");
+  });
+
+  it("rejects invalid input per field and conflicting clear flags", async () => {
+    const id = await makeTask();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      taskUpdate(service, id, { scopeFiles: Array.from({ length: 21 }, (_, i) => `f${i}`) }),
+    ).rejects.toThrow(/scope_files/);
+    await expect(taskUpdate(service, id, { scopeFiles: [""] })).rejects.toThrow(/scope_files/);
+    await expect(taskUpdate(service, id, { verify: "   " })).rejects.toThrow(/verify_command/);
+    await expect(taskUpdate(service, id, { verify: "x".repeat(301) })).rejects.toThrow(
+      /verify_command/,
+    );
+    await expect(
+      taskUpdate(service, id, { docRefs: Array.from({ length: 11 }, (_, i) => `d${i}`) }),
+    ).rejects.toThrow(/doc_refs/);
+    await expect(taskUpdate(service, id, { docRefs: ["x".repeat(161)] })).rejects.toThrow(
+      /doc_refs/,
+    );
+    await expect(
+      taskUpdate(service, id, { scopeFiles: ["a"], clearScopeFiles: true }),
+    ).rejects.toThrow(/--clear-scope-files/);
+    await expect(taskUpdate(service, id, { docRefs: ["a"], clearDocRefs: true })).rejects.toThrow(
+      /--clear-doc-refs/,
+    );
+    await expect(taskUpdate(service, id, { verify: "a", clearVerify: true })).rejects.toThrow(
+      /--clear-verify/,
+    );
+    await expect(taskUpdate(service, id, {})).rejects.toThrow(/--clear-verify/);
+  });
+});
+
 describe("planning task handlers", () => {
   it("taskCreate supports inline flags, { tasks: [...] } file, array file, taskUpdate, taskDeps, and taskCancel", async () => {
     const logs: string[] = [];

@@ -39,6 +39,11 @@ export async function taskNext(
   console.log("  (Monorepo: --worktree wajib. Polyrepo: opsional.)");
 }
 
+/** Cetak peringatan claim base ke stderr (sekali), terpisah dari keluaran teks claim. */
+export function printClaimWarnings(res: McpToolOutput<"claim_task">): void {
+  for (const d of res.warning_details ?? []) console.error(`! ${d.message}`);
+}
+
 export function renderClaim(res: McpToolOutput<"claim_task">): string {
   const out: string[] = [];
   out.push(`# Task: ${res.task.title}`, "");
@@ -108,7 +113,9 @@ export function renderClaim(res: McpToolOutput<"claim_task">): string {
       }
     }
   }
-  for (const w of res.warnings) out.push(`! ${w}`);
+  // Peringatan claim base (warning_details) dicetak ke stderr oleh printClaimWarnings.
+  const detailed = new Set((res.warning_details ?? []).map((d) => d.message));
+  for (const w of res.warnings) if (!detailed.has(w)) out.push(`! ${w}`);
   out.push(
     "## Setelah selesai",
     "",
@@ -177,6 +184,7 @@ async function claimNewWorktree(
   await mark();
   if (opts.json) return console.log(JSON.stringify({ ...res, worktree }, null, 2));
   console.log(renderClaim(res));
+  printClaimWarnings(res);
   console.log(
     `\nCheckout tersedia: ${JSON.stringify(worktree_path)} (${branch}, base=${base_branch}). Pindah ke folder ini sebelum bekerja.`,
   );
@@ -238,4 +246,5 @@ export async function taskClaim(service: LocalService, taskId: string, opts: Cla
   const res = await service.callTool("claim_task", payload, { beforeClaim: validate });
   if (opts.json) return console.log(JSON.stringify(res, null, 2));
   console.log(renderClaim(res));
+  printClaimWarnings(res);
 }

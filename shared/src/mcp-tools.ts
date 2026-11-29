@@ -1,3 +1,4 @@
+export * from "./mcp-tools/approval.js";
 export * from "./mcp-tools/epic-run.js";
 export * from "./mcp-tools/execution.js";
 export * from "./mcp-tools/persona.js";

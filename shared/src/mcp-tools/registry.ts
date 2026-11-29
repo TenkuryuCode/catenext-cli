@@ -29,6 +29,7 @@ import {
 } from "../documents.js";
 import { ReviewInput, ReviewOutput } from "../review.js";
 import { SearchContextInput, SearchContextOutput } from "../search.js";
+import { RequestApprovalInput, RequestApprovalOutput } from "./approval.js";
 import { EpicRunInput, EpicRunOutput } from "./epic-run.js";
 import {
   ClaimTaskInput,
@@ -275,6 +276,11 @@ export const MCP_TOOLS = {
     "Orchestrate a local stepped epic run (preview, start, resume, pause, close).",
     EpicRunInput,
     EpicRunOutput,
+  ),
+  request_approval: tool(
+    "Orchestrator-only: request human approval or revision for pending DRAFT/NEEDS_REVIEW cards via MCP elicitation (when approval.mode=chat).",
+    RequestApprovalInput,
+    RequestApprovalOutput,
   ),
 } as const;
 

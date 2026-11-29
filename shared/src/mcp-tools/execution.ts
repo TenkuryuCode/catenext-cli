@@ -73,6 +73,19 @@ export const ClaimTaskInput = z.object({
   /** Sertakan context_pack 1-shot (epic_summary, sync_board_excerpt, skills_hint, graph_slice). */
   include_context: z.boolean().optional(),
 });
+/** Peringatan non-fatal setelah claim: base worktree tertinggal dari default branch lokal. */
+export const ClaimWarningSchema = z.object({
+  code: z.literal("worktree_base_behind_default"),
+  message: z.string().max(240),
+  default_branch: z.string(),
+  default_commit: z.string(),
+  merge_base: z.string(),
+  head: z.string(),
+  behind: z.number().int().min(0),
+  ahead: z.number().int().min(0),
+});
+export type ClaimWarning = z.infer<typeof ClaimWarningSchema>;
+
 export const ClaimTaskOutput = z.object({
   task: z.object({
     id: IdSchema,
@@ -101,6 +114,8 @@ export const ClaimTaskOutput = z.object({
     .optional(),
   /** Peringatan bila branch lokal berbeda dari git_branch handoff dependensi. */
   warnings: z.array(z.string()).default([]),
+  /** Detail terstruktur untuk peringatan claim (pesan yang sama juga ada di `warnings`). */
+  warning_details: z.array(ClaimWarningSchema).max(5).optional(),
   /** Konteks ringkas 1-shot bila include_context=true. */
   context_pack: ClaimContextPackSchema.optional(),
   /** Checkout kerja untuk claim mode worktree; `created` true bila dibuat oleh claim ini. */
@@ -151,6 +166,7 @@ export const MANAGE_TASK_AGENT_ACTIONS = [
   "assign",
   "return_to_draft",
   "unblock",
+  "release_stale",
 ] as const;
 
 export const MANAGE_TASK_ACTIONS = [
@@ -165,6 +181,7 @@ function validateManageTaskInput(
     feedback?: string;
     agent_alias?: string | null;
     role?: string | null;
+    expected_lease_expires_at?: string;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -182,6 +199,14 @@ function validateManageTaskInput(
       message: "assign butuh agent_alias atau role.",
     });
   }
+  if (v.action === "release_stale" && v.expected_lease_expires_at === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["expected_lease_expires_at"],
+      message:
+        "release_stale butuh expected_lease_expires_at (lease_expires_at dari session_brief).",
+    });
+  }
 }
 
 export const ManageTaskInput = z
@@ -194,6 +219,8 @@ export const ManageTaskInput = z
     agent_alias: AgentAliasSchema.nullable().optional(),
     /** Role task tanpa persona tertentu. Diabaikan bila agent_alias diisi (role ikut persona). */
     role: RoleSchema.nullable().optional(),
+    /** Wajib untuk release_stale: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
+    expected_lease_expires_at: IsoDateTimeSchema.optional(),
   })
   .superRefine(validateManageTaskInput);
 
@@ -205,8 +232,22 @@ export const ManageTaskAgentInput = z
     feedback: z.string().trim().min(5).max(2000).optional(),
     agent_alias: AgentAliasSchema.nullable().optional(),
     role: RoleSchema.nullable().optional(),
+    /** Wajib untuk release_stale: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
+    expected_lease_expires_at: IsoDateTimeSchema.optional(),
   })
   .superRefine(validateManageTaskInput);
+
+export const STALE_LEASE_REASONS = ["lease_expired", "worktree_missing"] as const;
+export const StaleLeaseReasonSchema = z.enum(STALE_LEASE_REASONS);
+export type StaleLeaseReason = z.infer<typeof StaleLeaseReasonSchema>;
+
+/** Info lease yang dilepas orchestrator; tidak pernah memuat token/hash. */
+export const ReleasedLeaseSchema = z.object({
+  stale_reasons: z.array(StaleLeaseReasonSchema).min(1).max(2),
+  alias: AgentAliasSchema.nullable(),
+  lease_expires_at: IsoDateTimeSchema,
+  session_id: IdSchema.nullable(),
+});
 
 export const ManageTaskOutput = z.object({
   task_id: IdSchema,
@@ -216,4 +257,5 @@ export const ManageTaskOutput = z.object({
   revision_count: z.number().int().min(0),
   stale_task_ids: z.array(IdSchema),
   unlocked_task_ids: z.array(IdSchema).optional(),
+  released_lease: ReleasedLeaseSchema.optional(),
 });

@@ -85,6 +85,7 @@ export const TOOL_HYGIENE_LINES: readonly string[] = [
   "",
   "- Search code with the host's search tool if it is listed; otherwise use grep/rg through the shell. Never assume a tool exists that is not in your tool list.",
   "- In an isolated worktree, run git as plain single commands from the worktree root (your cwd): no cd, no -C, no chaining git with other commands; use absolute paths only for non-git file reads.",
+  "- `git stash` is shared across all worktrees of the repo and may hold the user's WIP: never run `git stash`, `git stash pop`, or `git stash drop`; commit WIP on your own branch instead.",
   "",
 ];
 
@@ -170,6 +171,7 @@ export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
     "When DRAFT or NEEDS_REVIEW needs a human, summarize the pending cards read-only (task id, title, status, worktree/branch, one-line summary). Do not ask for a chat reply and never run approve yourself.",
     "",
     "- Tell the human to run `catenext approve` (or `catenext approve --watch` for a live queue) in their own terminal app.",
+    "- When `approval.mode` is `chat`, you may offer/invoke `request_approval` to open the chat elicitation dialog for pending cards; on decline, unsupported, or timeout, fall back to `catenext approve` in the human's terminal.",
     "- Older CLI (npm 0.22.0): `catenext task|review approve <uuid> --if-snapshot <hex>`, built from the card snapshot; the human runs it.",
     "- Approvals are human-only; agent hosts and non-TTY stdin are refused. Afterwards verify the task is `TODO` or `DONE` on the board.",
     "- Revisions reuse the same task: send the human's revise feedback via the existing revision flow, not a chat vote.",
@@ -219,7 +221,7 @@ export function renderOrchestratorStub(
     "",
     "Parallel subagents → separate worktrees. You track all worktrees; integrate then ask human: PR | merge | revise | next.",
     "Model selection: read `runtime.platform` from `session_brief`/`get_project_context` and `personas[].platform_models` (default `inherit`).",
-    "Pending approvals: summarize read-only and tell the human to run `catenext approve` (or `--watch`) in their own terminal; older CLI: `catenext task|review approve <uuid> --if-snapshot <hex>`. Approvals are human-only; never run approve yourself.",
+    "Pending approvals: summarize read-only; when `approval.mode=chat`, offer `request_approval` for the chat dialog, otherwise (or on fallback) tell the human to run `catenext approve` (or `--watch`) in their own terminal; older CLI: `catenext task|review approve <uuid> --if-snapshot <hex>`. Approvals are human-only; never run approve yourself.",
     "Delegate with TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN. Do not implement persona tasks unless asked.",
     "",
   ].join("\n");

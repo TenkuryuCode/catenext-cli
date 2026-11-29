@@ -1,5 +1,6 @@
 import { MCP_TOOLS, type McpToolOutput } from "@catenext/shared";
 import { createClaimWorktree, WorktreeError } from "../worktrees/index.js";
+import { withClaimBaseWarning } from "./claim-base-check.js";
 import { fail, type ServiceContext } from "./types.js";
 
 type ClaimOut = McpToolOutput<"claim_task">;
@@ -25,16 +26,19 @@ export async function claimWithWorktree(
   if (!parsed.data.create_worktree) {
     if (!wt.worktree_path) return run(parsed.data, beforeClaim);
     const out = await run(parsed.data, beforeClaim);
-    return {
-      ...out,
-      worktree: {
-        path: wt.worktree_path,
-        branch: wt.branch,
-        ...(wt.base_branch ? { base_branch: wt.base_branch } : {}),
-        session_id: wt.session_id,
-        created: false,
+    return withClaimBaseWarning(
+      {
+        ...out,
+        worktree: {
+          path: wt.worktree_path,
+          branch: wt.branch,
+          ...(wt.base_branch ? { base_branch: wt.base_branch } : {}),
+          session_id: wt.session_id,
+          created: false,
+        },
       },
-    };
+      wt.worktree_path,
+    );
   }
   let checkout: Awaited<ReturnType<typeof createClaimWorktree>>;
   try {
@@ -73,8 +77,11 @@ export async function claimWithWorktree(
     throw error;
   }
   await mark();
-  return {
-    ...out,
-    worktree: { path: worktree_path, branch, base_branch, session_id, created: true },
-  };
+  return withClaimBaseWarning(
+    {
+      ...out,
+      worktree: { path: worktree_path, branch, base_branch, session_id, created: true },
+    },
+    worktree_path,
+  );
 }

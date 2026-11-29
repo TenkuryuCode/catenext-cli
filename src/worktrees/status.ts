@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import type { ScopeFileOverlap } from "@catenext/shared";
 import { scrubText } from "../core/scrubber.js";
 import { checkBadge, createStyler, renderTable, type Styler } from "../ui/index.js";
 import {
@@ -35,12 +36,19 @@ const MAX_MODIFIED_FILES = 50;
 /** Full CLI status. Keep normal per-command Git timeouts and SQLite lease enrichment. */
 export async function readWorktreeStatus(
   cwd: string = process.cwd(),
-  options?: { leases?: readonly ActiveWorktreeLease[]; mergeDryRun?: boolean },
+  options?: {
+    leases?: readonly ActiveWorktreeLease[];
+    mergeDryRun?: boolean;
+    plannedOverlaps?: readonly ScopeFileOverlap[];
+  },
 ): Promise<WorktreeStatusResult> {
-  return scanWorktreeStatus(cwd, {
+  const result = await scanWorktreeStatus(cwd, {
     ...(options?.leases ? { leases: options.leases } : {}),
     ...(options?.mergeDryRun ? { mergeDryRun: true } : {}),
   });
+  return options?.plannedOverlaps
+    ? { ...result, planned_overlaps: [...options.plannedOverlaps] }
+    : result;
 }
 
 /** Best-effort scan from a lease snapshot. Never reopens SQLite or reads project config. */
@@ -117,6 +125,7 @@ async function scanWorktreeStatus(
     let allAheadFiles: string[] = [];
     let baseRef: string | null = null;
     let baseCommit: string | null = null;
+    let merged = false;
 
     if (!prunable && !rawTree.bare) {
       try {
@@ -163,7 +172,25 @@ async function scanWorktreeStatus(
         baseCommit = defaultBase.commit;
       }
 
+      // Branch already merged into the local default: its commits are not in-flight work.
+      // Primary and the default branch itself are skipped; dirty files stay counted.
       if (
+        index > 0 &&
+        defaultBase &&
+        defaultBase.ref.startsWith("refs/heads/") &&
+        defaultBase.ref !== `refs/heads/${rawTree.branch}` &&
+        defaultBase.commit !== rawTree.head
+      ) {
+        try {
+          await gitRunner(path, ["merge-base", "--is-ancestor", rawTree.head, defaultBase.ref]);
+          merged = true;
+        } catch {
+          signal?.throwIfAborted(); // Exit 1 (not an ancestor) or unknown: keep reporting.
+        }
+      }
+
+      if (
+        !merged &&
         baseRef &&
         baseCommit &&
         baseCommit !== rawTree.head &&
@@ -198,6 +225,7 @@ async function scanWorktreeStatus(
       ahead_count: allAheadFiles.length,
       ahead_files: allAheadFiles.slice(0, MAX_MODIFIED_FILES),
       ...(lease ? { lease } : {}),
+      ...(merged ? { merged: true } : {}),
       allDirtyFiles,
       allAheadFiles,
       bare: rawTree.bare,
@@ -247,6 +275,7 @@ export function formatWorktreeStatus(
       const stateParts: string[] = [];
       if (wt.prunable) stateParts.push("missing/prunable");
       stateParts.push(wt.dirty_count === 0 ? "clean" : `${wt.dirty_count} dirty`);
+      if (wt.merged) stateParts.push("merged");
       if (wt.ahead_count > 0) stateParts.push(`${wt.ahead_count} ahead`);
       if (wt.lease) {
         const who = wt.lease.persona ?? "unassigned";
@@ -286,6 +315,18 @@ export function formatWorktreeStatus(
     }
   } else {
     lines.push(`${checkBadge(true, styler)} No cross-worktree file overlaps.`);
+  }
+  if (result.planned_overlaps !== undefined) {
+    if (result.planned_overlaps.length > 0) {
+      for (const overlap of result.planned_overlaps) {
+        const kind = overlap.match ? ` [${overlap.match}]` : "";
+        lines.push(
+          `${checkBadge("warn", styler)} ${styler.yellow(`PLANNED OVERLAP: ${overlap.path}${kind}`)}  (tasks: ${overlap.task_ids.join(", ")})`,
+        );
+      }
+    } else {
+      lines.push(`${checkBadge(true, styler)} No planned scope_files overlaps.`);
+    }
   }
   if (result.merge_conflicts !== undefined) {
     if (result.merge_conflicts.length > 0) {

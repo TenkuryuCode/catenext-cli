@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { McpToolOutput } from "@catenext/shared";
+import { isReadVerifyPersona, type McpToolOutput } from "@catenext/shared";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { assertDescends, assertRunCheckout, localCommit } from "../epic-run/git.js";
 import { assertRunHealthy, readRun, runBranch, runPrefix } from "../epic-run/index.js";
@@ -115,15 +115,21 @@ export function claimTask(
       `Ambil kembali task di repo "${task.branch.repo}" pada branch "${task.branch.name}" dengan mode worktree.`,
     );
   }
+  // Persona read/verify tidak menulis ke checkout, jadi boleh claim tanpa worktree
+  // (juga di monorepo) dan tidak diblokir lease worktree aktif; lock `repo_busy` antar
+  // claim tanpa worktree tetap berlaku.
+  const actor = persona ?? owner;
+  const readOnly = actor !== undefined && isReadVerifyPersona(actor);
   for (const other of wf.tasks.values()) {
     if (other.id === task.id) continue;
-    if (other.lease?.repo === wf.repo && (!worktree || !other.lease.worktree)) {
+    if (other.lease?.repo === wf.repo && !worktree) {
       // Lease kedaluwarsa dibiarkan (handoff terlambat tetap sah) sampai claim baru
       // benar-benar membutuhkannya; saat itu dikembalikan dengan event lease_expired.
       if (Date.parse(other.lease.expiresAt) <= wf.now) {
         returnExpiredLease(wf, other);
         continue;
       }
+      if (readOnly && other.lease.worktree) continue;
       fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, { task_id: other.id });
     }
     if (worktree && other.lease?.worktree?.session === worktree.session_id)
@@ -133,6 +139,7 @@ export function claimTask(
   }
   if (
     !worktree &&
+    !readOnly &&
     (wf.config.layout === "monorepo" ||
       wf.project.tasks.some((row) => row.branch?.repo === wf.repo))
   ) {

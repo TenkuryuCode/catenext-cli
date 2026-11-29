@@ -132,6 +132,8 @@ export const BoardTaskSchema = z.object({
   locked_by_repo: RepoNameSchema.nullable().optional(),
   blocker_reason: z.string().nullable().optional(),
   archived_at: IsoDateTimeSchema.nullable().optional(),
+  /** Handoff lengkap; hanya diisi saat `task_id` diberikan. */
+  handoff: HandoffSummarySchema.optional(),
 });
 export const GetProjectBoardOutput = z.object({
   epics: z.array(
@@ -195,6 +197,8 @@ export const SaveRepoSkillOutput = z.object({
 export const WorktreeStatusInput = z.object({
   /** Run bounded read-only `git merge-tree --write-tree` conflict dry-runs between active branches/base. */
   merge_dry_run: z.boolean().optional(),
+  /** Also report planned scope_files overlaps across TODO/REVISION_REQUESTED/IN_PROGRESS tasks. */
+  planned: z.boolean().optional(),
 });
 export const WorktreeStatusLeaseSchema = z.object({
   task_id: IdSchema,
@@ -210,6 +214,8 @@ export const WorktreeStatusEntrySchema = z.object({
   ahead_count: z.number().int().min(0),
   ahead_files: z.array(z.string()),
   lease: WorktreeStatusLeaseSchema.optional(),
+  /** Branch tip already merged into the local default branch; its ahead files are ignored. */
+  merged: z.boolean().optional(),
 });
 export const WorktreeFileOverlapSchema = z.object({
   file: z.string(),
@@ -221,8 +227,14 @@ export const WorktreeMergeConflictSchema = z.object({
   conflicts: z.array(z.string()),
   conflict_count: z.number().int().min(1),
 });
+export const PlannedScopeOverlapSchema = z.object({
+  path: z.string(),
+  task_ids: z.array(IdSchema),
+  match: z.enum(["exact", "prefix", "glob"]).optional(),
+});
 export const WorktreeStatusOutput = z.object({
   worktrees: z.array(WorktreeStatusEntrySchema),
   overlaps: z.array(WorktreeFileOverlapSchema),
   merge_conflicts: z.array(WorktreeMergeConflictSchema).optional(),
+  planned_overlaps: z.array(PlannedScopeOverlapSchema).max(20).optional(),
 });

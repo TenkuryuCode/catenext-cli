@@ -4,6 +4,7 @@ import {
   type JsonRpcId,
   type JsonRpcMessage,
   type JsonRpcNotification,
+  type JsonRpcRequest,
   type JsonRpcSuccessResponse,
   type McpTransport,
 } from "../stdio.js";
@@ -64,6 +65,23 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 export function isRequestId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
+}
+
+export interface ClientCapabilities {
+  elicitation?: {
+    form?: { applyDefaults?: boolean };
+    url?: Record<string, unknown>;
+  };
+  [key: string]: unknown;
+}
+
+export function extractClientCapabilities(params: unknown): ClientCapabilities | undefined {
+  if (!isPlainObject(params) || !isPlainObject(params.capabilities)) return undefined;
+  return params.capabilities as ClientCapabilities;
+}
+
+export function hasElicitationCapability(capabilities: ClientCapabilities | undefined): boolean {
+  return Boolean(capabilities && isPlainObject(capabilities.elicitation));
 }
 
 export function negotiateProtocolVersion(requested: unknown): {
@@ -130,10 +148,28 @@ export function createJsonRpcResponder(opts: {
     const msg: JsonRpcNotification = {
       jsonrpc: JSONRPC_VERSION,
       method,
-      ...(params !== undefined ? { params: params as JsonRpcNotification["params"] } : {}),
+      ...(params !== undefined ? { params } : {}),
     };
     await safeSend(transport, msg);
   };
 
-  return { sendResult, sendError, sendNotification };
+  const sendRequest = async (
+    transport: McpTransport,
+    id: JsonRpcId,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<void> => {
+    if (!opts.isActive(transport)) {
+      throw new Error("Transport is not active.");
+    }
+    const msg: JsonRpcRequest = {
+      jsonrpc: JSONRPC_VERSION,
+      id,
+      method,
+      ...(params !== undefined ? { params } : {}),
+    };
+    await transport.send(msg);
+  };
+
+  return { sendResult, sendError, sendNotification, sendRequest };
 }

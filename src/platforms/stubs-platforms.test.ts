@@ -245,14 +245,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Hashes captured from the renderer (terminal approval-queue orchestrator wording; deliberately re-frozen; tool-hygiene rules appended); any byte change fails here.
+  // Hashes captured from the renderer (terminal approval-queue + opt-in chat approval orchestrator wording; deliberately re-frozen); any byte change fails here.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "870524546a4502011f65a8b930be9f4e73b0bdb349441c626f009b3cd031329b",
-    antigravity: "ba36ab60f887cee5899f68f2e5ac0d0ae682e098f8ecb6b630206b8d01a99513",
-    opencode: "9c10ccb6b12daf144f130e160f9fe57ec2f8a80437c5e135a5a243c0b34d0579",
-    codex: "e785c58e8b708b5932f6a7efbb9616a92d0e7b2c5b0cfe59e489315b6d0c3684",
-    vscode: "10bb69eeb2965bc73a1304905bbd5c249034430f1af1b93ca9858b07f983be09",
-    windsurf: "6703a5956b227200da93ba51bcf149974016654f12b55104b43887d547613d19",
+    cursor: "ab28b725b56342f0a9f161415c4d846a33e682d494e33a9cb887baf4a4c3f00a",
+    antigravity: "79df944beb602fa5b726b1badb9a57bfb0ad3da50b99f3844a752de3563171b7",
+    opencode: "404a5d30a6c4f27b53e8212cf8c683a382c06ffe8f16025ed1e5e9a924e51d94",
+    codex: "62f1d9b74484bade5a77127761302cf2f62b1d72dd8305c5a46726ac78cdc31a",
+    vscode: "3088d7e0b69bc451f30df490540865c7ba07cb4f312545ecacf38e6c20f3b50f",
+    windsurf: "b2769cad59b2b037775411b757d59fce22967e9d7504680d3ec2d3c60ac74471",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -277,6 +277,7 @@ describe("non-claude stub output is frozen", () => {
         expect(stub).toContain("Never assume a tool exists that is not in your tool list");
         expect(stub).toContain("run git as plain single commands from the worktree root");
         expect(stub).toContain("no cd, no -C, no chaining git with other commands");
+        expect(stub).toContain("never run `git stash`, `git stash pop`, or `git stash drop`");
       }
     },
   );

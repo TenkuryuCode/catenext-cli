@@ -168,6 +168,8 @@ export interface BoardSliceTask {
   lease?: LocalTask["lease"];
   blocker?: LocalTask["blocker"];
   archived_at?: string;
+  /** Hanya diisi saat filter `taskId` diberikan. */
+  handoff?: LocalTask["handoff"];
 }
 
 export interface BoardSlice {
@@ -207,6 +209,7 @@ export function loadBoardSlice(
     "t.revision",
     "t.lease_json",
     "t.blocker_json",
+    ...(filters.taskId && taskCols.has("handoff_json") ? ["t.handoff_json"] : []),
     ...(hasTaskArchivedAt ? ["t.archived_at"] : []),
   ].join(", ");
 
@@ -251,6 +254,7 @@ export function loadBoardSlice(
     revision: number;
     lease_json: string | null;
     blocker_json: string | null;
+    handoff_json?: string | null;
     archived_at?: string | null;
   }>;
 
@@ -281,6 +285,9 @@ export function loadBoardSlice(
       typeof row.archived_at === "string" && row.archived_at.length > 0
         ? row.archived_at
         : undefined;
+    const handoff = row.handoff_json
+      ? parseJson<LocalTask["handoff"] | undefined>(row.handoff_json, undefined)
+      : undefined;
     const claimableStatus = row.status === "TODO" || row.status === "REVISION_REQUESTED";
     const isReady =
       claimableStatus && !activeLease && deps.every((depId) => statusById.get(depId) === "DONE");
@@ -300,6 +307,7 @@ export function loadBoardSlice(
       ...(activeLease ? { lease: activeLease } : {}),
       ...(blocker ? { blocker } : {}),
       ...(archivedAt ? { archived_at: archivedAt } : {}),
+      ...(handoff ? { handoff } : {}),
     };
   });
 

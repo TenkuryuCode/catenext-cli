@@ -10,6 +10,7 @@ import {
 } from "../../core/scrubber.js";
 import { LocalService } from "../../service/index.js";
 import { loadCatalogSkill, saveSkill } from "../../skills/index.js";
+import { type ElicitFn, handleRequestApproval } from "./approval.js";
 import { isPlainObject, JSONRPC_INVALID_PARAMS } from "./protocol.js";
 import { buildResourceLinksForToolResult } from "./resources.js";
 import type {
@@ -53,7 +54,17 @@ async function runTool(
   name: McpToolName,
   parsed: unknown,
   getRuntime?: () => RuntimeContext | undefined,
+  elicitation?: { hasCapability: () => boolean; elicit?: ElicitFn },
 ): Promise<unknown> {
+  if (name === "request_approval") {
+    return handleRequestApproval({
+      service,
+      input: MCP_TOOLS.request_approval.input.parse(parsed),
+      hasElicitationCapability: elicitation?.hasCapability() ?? false,
+      elicit: elicitation?.elicit,
+      runtime: getRuntime?.(),
+    });
+  }
   if (name === "load_skill") {
     const { name: skillName, revision, source_id } = MCP_TOOLS.load_skill.input.parse(parsed);
     const primaryRoot = (await findProjectRoot(root, { managedWorktree: true })) ?? root;
@@ -97,6 +108,8 @@ export function createToolInvoker(opts: {
   supportsResourceLinks: () => boolean;
   supportsStructuredContent: () => boolean;
   getRuntime?: () => RuntimeContext | undefined;
+  hasElicitationCapability?: () => boolean;
+  elicit?: ElicitFn;
   onToolMetric?: (metric: McpToolMetric) => void;
 }) {
   const execute = async (name: McpToolName, rawArgs: unknown): Promise<CallToolResult> => {
@@ -129,7 +142,10 @@ export function createToolInvoker(opts: {
         notes.push(note);
       }
 
-      const rawResult = await runTool(ctx, name, payload, opts.getRuntime);
+      const rawResult = await runTool(ctx, name, payload, opts.getRuntime, {
+        hasCapability: opts.hasElicitationCapability ?? (() => false),
+        elicit: opts.elicit,
+      });
       const scrubbedOut = scrubDeep(rawResult, DEFAULT_SCRUB_SKIP_KEYS);
       if (scrubbedOut.total > 0) {
         const note = describeRedactions(scrubbedOut);

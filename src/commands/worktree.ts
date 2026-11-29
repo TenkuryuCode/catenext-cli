@@ -5,6 +5,7 @@ import {
   countPrunableWorktrees,
   formatWorktreeStatus,
   pruneWorktrees,
+  readPlannedScopeOverlaps,
   readWorktreeInventory,
   readWorktreeStatus,
   type WorktreeEntry,
@@ -61,10 +62,18 @@ export function registerWorktreeCommands(program: Command) {
   worktree
     .command("status")
     .description("Lihat status dirty dan potensi konflik file antar worktree Git (read-only)")
+    .option(
+      "--planned",
+      "Tambahkan overlap scope_files terencana (TODO/REVISION_REQUESTED/IN_PROGRESS)",
+    )
     .option("--json", "Keluaran JSON")
-    .action((opts: { json?: boolean }) =>
+    .action((opts: { json?: boolean; planned?: boolean }) =>
       friendly(async () => {
-        const result = await readWorktreeStatus(process.cwd());
+        const cwd = process.cwd();
+        const plannedOverlaps = opts.planned ? await readPlannedScopeOverlaps(cwd) : undefined;
+        const result = await readWorktreeStatus(cwd, {
+          ...(plannedOverlaps ? { plannedOverlaps } : {}),
+        });
         if (opts.json) console.log(JSON.stringify(result, null, 2));
         else console.log(formatWorktreeStatus(result));
       }),

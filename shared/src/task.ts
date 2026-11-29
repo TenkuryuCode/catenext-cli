@@ -53,6 +53,7 @@ export const TASK_EVENTS = [
   "approve", // human: NEEDS_REVIEW -> DONE
   "request_revision", // human: NEEDS_REVIEW | DONE -> REVISION_REQUESTED
   "unblock", // human: BLOCKED -> TODO
+  "release_stale", // human/orchestrator: IN_PROGRESS -> TODO (lease kedaluwarsa / worktree hilang)
 ] as const;
 
 export const TaskEventSchema = z.enum(TASK_EVENTS);
@@ -71,6 +72,7 @@ export const TASK_EVENT_ACTOR: Record<TaskEvent, TaskActor> = {
   approve: "human",
   request_revision: "human",
   unblock: "human",
+  release_stale: "human",
 };
 
 type TransitionTable = Record<TaskEvent, Partial<Record<TaskStatus, TaskStatus>>>;
@@ -87,6 +89,8 @@ const TRANSITIONS: TransitionTable = {
   approve: { NEEDS_REVIEW: "DONE" },
   request_revision: { NEEDS_REVIEW: "REVISION_REQUESTED", DONE: "REVISION_REQUESTED" },
   unblock: { BLOCKED: "TODO" },
+  // Efektif ke TODO, atau REVISION_REQUESTED bila handoff ada (diputuskan returnClaim).
+  release_stale: { IN_PROGRESS: "TODO" },
 };
 
 export interface TransitionContext {

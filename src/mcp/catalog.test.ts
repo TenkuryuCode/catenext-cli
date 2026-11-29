@@ -159,7 +159,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
   it("filters tool lists by role and preserves full default tool set", () => {
     expect(MCP_ROLES).toEqual(["orchestrator", "worker", "reviewer"]);
     expect(toolsForRole()).toEqual(MCP_TOOL_NAMES.filter((name) => !isMcpCrudTool(name)));
-    expect(toolsForRole()).toHaveLength(31);
+    expect(toolsForRole()).toHaveLength(32);
 
     const orch = toolsForRole("orchestrator");
     expect(orch).toEqual([...ROLE_TOOLS.orchestrator]);

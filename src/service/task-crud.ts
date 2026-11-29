@@ -139,7 +139,12 @@ export async function updateTask(
         task.scope_files = data.scope_files;
         changedFields.push("scope_files");
       }
-      if (data.verify_command !== undefined && data.verify_command !== task.verify_command) {
+      if (data.verify_command === null) {
+        if (task.verify_command !== undefined) {
+          delete task.verify_command;
+          changedFields.push("verify_command");
+        }
+      } else if (data.verify_command !== undefined && data.verify_command !== task.verify_command) {
         task.verify_command = data.verify_command;
         changedFields.push("verify_command");
       }

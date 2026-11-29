@@ -288,6 +288,15 @@ describe("LocalService state persistence", () => {
     expect(updatedB.requiresApproval).toBe(true);
     expect(updatedB.stale).toBe(false);
 
+    // verify_command: set, then clear via MCP update_task null; persisted without the key
+    const crud = new LocalService(ctx.root, ctx.config, "agent", { allowCrud: true });
+    const withVerify = await ctx.service.updateTask(id("b"), { verify_command: "pnpm test" });
+    expect(withVerify.verify_command).toBe("pnpm test");
+    await crud.callTool("update_task", { task_id: id("b"), verify_command: null });
+    const reopenedB = new LocalService(ctx.root, ctx.config);
+    expect(await reopenedB.updateTask(id("b"), {})).not.toHaveProperty("verify_command");
+    await expect(reopenedB.updateTask(id("b"), { verify_command: "" })).rejects.toBeDefined();
+
     // Reject persona/ctx.repo mismatch
     await expect(
       ctx.service.updateTask(id("c"), { target_repo: "be", persona: "fe" }),

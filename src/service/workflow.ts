@@ -10,7 +10,11 @@ import type { EpicRun, epicRunAction } from "../epic-run/index.js";
 import { buildInterviewSetup } from "../init/interview.js";
 import type { EmbeddingClient } from "../search/embeddings-client.js";
 import { loadCatalogSkill, saveSkill } from "../skills/index.js";
-import { readWorktreeStatus, snapshotWorktreeLeases } from "../worktrees/index.js";
+import {
+  plannedOverlapsForTasks,
+  readWorktreeStatus,
+  snapshotWorktreeLeases,
+} from "../worktrees/index.js";
 import { getProjectBoard } from "./board.js";
 import { approvalPreview, pendingApprovalCards, sessionBriefFromWorkflow } from "./brief.js";
 import { claimTask, reviewPullRequest } from "./claim.js";
@@ -21,8 +25,15 @@ import { advanceEpicRun, handleEpicRun, runView, startEpicRun } from "./epic-run
 import { leaseEnd, leaseMatches } from "./lease.js";
 import { listPersonas, removePersona, upsertPersona } from "./personas.js";
 import { searchContext } from "./search.js";
-import { createTasks, manageTask, readyByDeps, readyTasks, taskSummary } from "./tasks.js";
-import type { Handlers, Parsed, WorkflowContext } from "./types.js";
+import {
+  applyElicitationDecisionInWorkflow,
+  createTasks,
+  manageTask,
+  readyByDeps,
+  readyTasks,
+  taskSummary,
+} from "./tasks.js";
+import { fail, type Handlers, type Parsed, type WorkflowContext } from "./types.js";
 
 export class LocalWorkflow {
   readonly tasks: Map<string, LocalTask>;
@@ -146,6 +157,17 @@ export class LocalWorkflow {
     return manageTask(this.ctx, input, snapshot);
   }
 
+  applyElicitationDecision(input: {
+    taskId: string;
+    action: ApprovalAction;
+    ifSnapshot: string;
+    decision: "approve" | "revise";
+    feedback?: string;
+    runtime?: RuntimeContext;
+  }) {
+    return applyElicitationDecisionInWorkflow(this.ctx, input);
+  }
+
   readonly handlers: Handlers = {
     create_epic: (input) => createEpic(this.ctx, input),
     list_epics: (input) => ({ epics: epicSummaries(this.project, input.include_archived) }),
@@ -208,10 +230,15 @@ export class LocalWorkflow {
       readWorktreeStatus(this.root, {
         leases: snapshotWorktreeLeases(this.project.tasks, this.config.repo_name),
         ...(input.merge_dry_run !== undefined ? { mergeDryRun: input.merge_dry_run } : {}),
+        ...(input.planned
+          ? { plannedOverlaps: plannedOverlapsForTasks(this.project.tasks, this.config.repo_name) }
+          : {}),
       }),
     epic_run: (input) =>
       handleEpicRun(this.ctx, input, (taskId) => {
         this.manageTask({ action: "approve_plan", task_id: taskId });
       }),
+    request_approval: () =>
+      fail("elicitation_unsupported", "request_approval must be invoked via MCP server."),
   };
 }

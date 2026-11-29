@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { registerApprovalModeCommand } from "./commands/approval-mode.js";
 import { registerApproveCommand } from "./commands/approve.js";
 import { registerEpicCommands } from "./commands/epic.js";
 import { registerInitCommand } from "./commands/init.js";
@@ -40,6 +41,7 @@ registerWorktreeCommands(program);
 registerHandoffCommands(program);
 registerReviewCommands(program);
 registerApproveCommand(program);
+registerApprovalModeCommand(program);
 registerUnlockCommand(program);
 registerSkillCommands(program);
 registerOpsCommands(program, VERSION);

@@ -61,6 +61,7 @@ describe("registry tool MCP", () => {
         "manage_task",
         "report_blocker",
         "release_task",
+        "request_approval",
         "restore_document",
         "review_pull_request",
         "save_document",

@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type {
+  ApprovalCardOutcome,
   CatenextConfig,
   McpToolName,
   McpToolOutput,
@@ -11,6 +13,7 @@ import type {
 import { IdSchema } from "@catenext/shared";
 import type { z } from "zod";
 import type { ApprovalAction } from "../core/approval-policy.js";
+import { ConfigError, readConfig } from "../core/config.js";
 import { LocalServiceError } from "../core/errors.js";
 import { scrubText } from "../core/scrubber.js";
 import type { LocalPermission, LocalTask } from "../core/state.js";
@@ -22,6 +25,7 @@ import {
 } from "../db/task-events.js";
 import { type EpicRun, epicRunAction, previewRun, readRun, saveRun } from "../epic-run/index.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
+import { approvalSnapshot, type PendingApprovalCard } from "./brief.js";
 import { callServiceTool } from "./call-tool.js";
 import { claimWithWorktree } from "./claim-worktree.js";
 import { ensureSeed } from "./context.js";
@@ -41,7 +45,12 @@ import {
   setPermissions,
 } from "./permissions.js";
 import { cancelTask, setTaskDependencies, updateTask } from "./task-crud.js";
-import { fail, type ServiceCapabilities, type ServiceContext } from "./types.js";
+import {
+  ensurePrivateStateFile,
+  fail,
+  type ServiceCapabilities,
+  type ServiceContext,
+} from "./types.js";
 import { LocalWorkflow } from "./workflow.js";
 
 export type { ReadTaskEventsOptions, TaskEventRecord };
@@ -121,6 +130,177 @@ export class LocalService {
         this.resolveRuntime(),
       ).pendingApprovalCards(),
     );
+  }
+
+  /**
+   * Re-read `.catenext/config.yaml` on every call (fail closed on ConfigError/unreadable config)
+   * and enforce `approval.mode === "chat"`.
+   */
+  async assertChatApprovalEnabled(): Promise<CatenextConfig> {
+    let freshConfig: CatenextConfig;
+    try {
+      freshConfig = await readConfig(this.repoRoot);
+    } catch (err) {
+      if (err instanceof ConfigError) fail("chat_approval_disabled", err.message);
+      fail(
+        "chat_approval_disabled",
+        `Gagal membaca .catenext/config.yaml: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if ((freshConfig.approval?.mode ?? "terminal") !== "chat") {
+      fail(
+        "chat_approval_disabled",
+        "Chat approval is disabled. Run `catenext approval mode chat` in your terminal or use `catenext approve`.",
+      );
+    }
+    return freshConfig;
+  }
+
+  /**
+   * Load pending approval card(s) for MCP elicitation after enforcing `approval.mode === "chat"`.
+   * Single `taskId` validates DRAFT/NEEDS_REVIEW; `all: true` returns up to 10 pending cards.
+   */
+  async prepareElicitationCards(opts: {
+    taskId?: string;
+    all?: boolean;
+  }): Promise<PendingApprovalCard[]> {
+    const freshConfig = await this.assertChatApprovalEnabled();
+    if (opts.taskId !== undefined) {
+      const taskId = opts.taskId;
+      return await this.store.read(freshConfig.project_id, (project, db) => {
+        const wf = new LocalWorkflow(
+          project,
+          freshConfig,
+          this.repoRoot,
+          db,
+          Date.now(),
+          () => {
+            throw new Error("Unexpected state mutation in elicitation card preparation");
+          },
+          this.caller,
+          undefined,
+          this.resolveRuntime(),
+        );
+        const task =
+          wf.tasks.get(taskId) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
+        if (task.archived_at) fail("already_archived", "Restore epic before approving task.");
+        if (task.stale) {
+          fail("snapshot_changed", "Task ditandai stale. Tinjau ulang dan minta persetujuan baru.");
+        }
+        const action: ApprovalAction =
+          task.status === "DRAFT"
+            ? "approve_plan"
+            : task.status === "NEEDS_REVIEW"
+              ? "approve"
+              : fail(
+                  "invalid_transition",
+                  `Task berstatus ${task.status}; hanya DRAFT atau NEEDS_REVIEW yang dapat disetujui.`,
+                );
+        const h = task.handoff;
+        const card: PendingApprovalCard = {
+          task_id: task.id,
+          title: task.title,
+          status: task.status,
+          action,
+          snapshot: approvalSnapshot(db, freshConfig.project_id, task, action),
+          summary: task.instruction,
+          ...(task.verify_command ? { verify_command: task.verify_command } : {}),
+          ...(h
+            ? {
+                handoff: {
+                  branch: h.git_branch,
+                  commit: h.last_commit_hash,
+                  ...(h.verification_command
+                    ? { verification_command: h.verification_command }
+                    : {}),
+                  notes: h.notes_for_next_agent,
+                  files_modified: h.files_modified,
+                },
+              }
+            : {}),
+        };
+        return [card];
+      });
+    }
+    if (!opts.all) {
+      fail("invalid_input", "Berikan `task_id` atau `all: true`.");
+    }
+    return await this.store.read(freshConfig.project_id, (project, db) =>
+      new LocalWorkflow(
+        project,
+        freshConfig,
+        this.repoRoot,
+        db,
+        Date.now(),
+        () => {
+          throw new Error("Unexpected state mutation in elicitation card queue");
+        },
+        this.caller,
+        undefined,
+        this.resolveRuntime(),
+      )
+        .pendingApprovalCards()
+        .slice(0, 10),
+    );
+  }
+
+  /**
+   * Dedicated elicitation write method (separate from `manage_task` which stays agent-locked).
+   * Re-reads config, enforces `approval.mode === "chat"`, and re-checks snapshot & status in SQLite.
+   */
+  async applyElicitationDecision(input: {
+    taskId: string;
+    action: ApprovalAction;
+    ifSnapshot: string;
+    decision: "approve" | "revise" | "skip";
+    feedback?: string;
+    runtime?: RuntimeContext;
+  }): Promise<ApprovalCardOutcome> {
+    if (input.decision === "skip") {
+      return {
+        task_id: input.taskId,
+        action: input.action,
+        status: "skipped",
+      };
+    }
+    const freshConfig = await this.assertChatApprovalEnabled();
+    const feedback =
+      input.decision === "revise" ? scrubText(input.feedback?.trim() ?? "") : undefined;
+    if (input.decision === "revise" && (!feedback || feedback.length < 5)) {
+      fail("invalid_input", "Feedback revisi minimal 5 karakter.");
+    }
+    const decision = input.decision;
+    const existed = existsSync(this.stateFile);
+    const result = await this.store.transaction(
+      freshConfig.project_id,
+      freshConfig.repo_name,
+      (project, dirty, db) => {
+        const wf = new LocalWorkflow(
+          project,
+          freshConfig,
+          this.repoRoot,
+          db,
+          Date.now(),
+          dirty,
+          "human",
+          undefined,
+          input.runtime ?? this.resolveRuntime(),
+        );
+        const outcome = wf.applyElicitationDecision({
+          taskId: input.taskId,
+          action: input.action,
+          ifSnapshot: input.ifSnapshot,
+          decision,
+          feedback,
+          runtime: input.runtime ?? this.resolveRuntime(),
+        });
+        const events = wf.drainEvents();
+        if (events.length > 0) insertTaskEvents(db, freshConfig.project_id, events);
+        return outcome;
+      },
+    );
+    await ensurePrivateStateFile(existed, this.stateFile);
+    return result;
   }
 
   /** Local trusted-host boundary. Deliberately not registered as an MCP tool. */

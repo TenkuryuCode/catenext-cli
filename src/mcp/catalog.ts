@@ -41,6 +41,7 @@ export const ROLE_TOOLS: Record<McpRole, readonly McpToolName[]> = {
     "review_pull_request",
     "worktree_status",
     "epic_run",
+    "request_approval",
   ],
   worker: [
     "get_project_context",
@@ -86,7 +87,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   save_document: "Create or update a local markdown document with version check.",
   archive_document: "Archive a project document (hides from default indexes).",
   restore_document: "Restore an archived project document to default indexes.",
-  manage_task: "Assign, revise, unblock, or return tasks to draft. MCP cannot approve.",
+  manage_task: "Assign, revise, unblock, draft, or release stale leases; MCP cannot approve.",
   review_pull_request: "Local review queue; submit recommends, human CLI approves.",
   get_project_context:
     "Read repo identity, persona rules, skill index, docs, and dependency handoffs.",
@@ -112,6 +113,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   graph_impact: "Analyze reverse transitive dependents of a file before editing.",
   worktree_status: "Inspect git worktrees, dirty/ahead counts, leases, and overlaps.",
   epic_run: "Preview, start, resume, pause, or close a local stepped epic run.",
+  request_approval: "Orchestrator-only: request human approval or revision via chat elicitation.",
 };
 
 export interface McpToolAnnotations {
@@ -193,6 +195,7 @@ export const TOOL_ANNOTATIONS: Record<McpToolName, McpToolAnnotations> = {
   graph_impact: READ_ONLY,
   worktree_status: READ_ONLY,
   epic_run: MUTATE,
+  request_approval: MUTATE,
 };
 
 export interface CompactToolInputSchema {

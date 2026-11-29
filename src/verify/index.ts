@@ -95,6 +95,15 @@ export async function verifySetup(
     label: "Batas aktor persetujuan: CLI manusia",
     hint: humanActors ? undefined : "approve_plan dan approve harus memakai aktor human.",
   });
+  if (config.approval?.mode === "chat") {
+    lines.push({
+      id: "approval.chat_mode",
+      ok: true,
+      warn: true,
+      label: "Mode persetujuan: chat (MCP elicitation)",
+      hint: "Risiko residual: klien MCP/mode auto dapat melewati konfirmasi interaktif. Jalankan `catenext approval mode terminal` untuk kembali ke terminal.",
+    });
+  }
   lines.push(...(await inspectLocalSkills(root)));
   if (platforms.includes("windsurf"))
     lines.push({ ok: false, label: "Windsurf", hint: WINDSURF_UNSUPPORTED });

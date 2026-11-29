@@ -78,6 +78,18 @@ export const RetentionConfigSchema = z
 
 export type RetentionConfig = z.infer<typeof RetentionConfigSchema>;
 
+export const APPROVAL_MODES = ["terminal", "chat"] as const;
+export const ApprovalModeSchema = z.enum(APPROVAL_MODES);
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+export const ApprovalConfigSchema = z
+  .object({
+    mode: ApprovalModeSchema.default("terminal"),
+  })
+  .strict();
+
+export type ApprovalConfig = z.infer<typeof ApprovalConfigSchema>;
+
 /**
  * Isi .catenext/config.yaml. File ini milik manusia: tidak ada tool MCP yang boleh
  * menulisnya. State orkestrator disimpan secara lokal di .catenext/catenext.sqlite.
@@ -94,6 +106,7 @@ export const CatenextConfigSchema = z.object({
   state_file: z.string().min(1).max(300).optional(),
   embeddings: EmbeddingsConfigSchema.optional(),
   retention: RetentionConfigSchema.optional(),
+  approval: ApprovalConfigSchema.optional(),
   overrides: z
     .object({
       default_agent_alias: AgentAliasSchema.optional(),

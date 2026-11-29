@@ -88,6 +88,17 @@ export async function sessionBriefHints(
       ),
     );
   }
+  if (snapshot.plannedScopeOverlaps && snapshot.plannedScopeOverlaps.length > 0) {
+    const planned = snapshot.plannedScopeOverlaps;
+    const files = planned.slice(0, 3).map((o) => scrubText(o.path));
+    const more = planned.length > 3 ? `, +${planned.length - 3} more` : "";
+    hints.push(
+      briefText(
+        `Planned scope_files overlap (${planned.length}): ${files.join(", ")}${more} — run \`catenext worktree status --planned\` before delegating in parallel.`,
+        BRIEF_LIMITS.line,
+      ),
+    );
+  }
   if (ctx.caller === "agent" && process.env.CATENEXT_MCP_ROLE === "") {
     hints.push(
       briefText(

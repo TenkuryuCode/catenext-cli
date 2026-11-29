@@ -13,7 +13,12 @@ export {
   pruneWorktrees,
   readWorktreeInventory,
 } from "./lifecycle.js";
-export { snapshotWorktreeLeases, WORKTREE_HINT_TIMEOUT_MS } from "./overlap.js";
+export {
+  plannedOverlapsForTasks,
+  readPlannedScopeOverlaps,
+  snapshotWorktreeLeases,
+  WORKTREE_HINT_TIMEOUT_MS,
+} from "./overlap.js";
 export {
   formatWorktreeStatus,
   readWorktreeOverlapHint,

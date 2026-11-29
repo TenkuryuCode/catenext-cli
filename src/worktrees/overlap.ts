@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { findPlannedScopeOverlaps, type ScopeFileOverlap } from "@catenext/shared";
 import { findProjectRoot, readConfig, stateFilePath } from "../core/config.js";
 import { LocalServiceError } from "../core/errors.js";
 import { scrubText } from "../core/scrubber.js";
@@ -33,6 +34,44 @@ export async function readActiveWorktreeLeases(
       return snapshotWorktreeLeases(project.tasks, config.repo_name);
     })) ?? []
   );
+}
+
+/** Read-only planned scope_files overlaps from SQLite state; empty when no project state. */
+export async function readPlannedScopeOverlaps(
+  cwd: string,
+  primaryPath?: string,
+): Promise<ScopeFileOverlap[]> {
+  let root = await findProjectRoot(cwd, { managedWorktree: true });
+  if (!root && primaryPath) {
+    root = await findProjectRoot(primaryPath, { managedWorktree: true });
+  }
+  if (!root) return [];
+  const config = await readConfig(root);
+  const dbPath = stateFilePath(root, config);
+  return (
+    (await new LocalStore(dbPath).inspect((db) => {
+      const { exists, project } = loadProjectState(db, config.project_id);
+      if (!exists) return [];
+      if (!isConsistent(project)) {
+        throw new LocalServiceError("corrupt_state", "SQLite state tidak konsisten.");
+      }
+      return plannedOverlapsForTasks(project.tasks, config.repo_name);
+    })) ?? []
+  );
+}
+
+export function plannedOverlapsForTasks(tasks: LocalTask[], repo: string): ScopeFileOverlap[] {
+  return findPlannedScopeOverlaps(
+    tasks.map((t) => ({
+      id: t.id,
+      status: t.status,
+      target_repo: t.target,
+      dependencies: t.dependencies,
+      scope_files: t.scope_files ?? [],
+      archived_at: t.archived_at ?? null,
+    })),
+    { repo },
+  ).map((o) => ({ ...o, path: scrubText(o.path) }));
 }
 
 /** Copy only lease metadata used by worktree status; no filesystem access or lease tokens. */

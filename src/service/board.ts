@@ -1,4 +1,5 @@
 import { briefText, type McpToolOutput } from "@catenext/shared";
+import { scrubDeep } from "../core/scrubber.js";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import type { BoardSlice } from "../db/project-codec.js";
 import { filterVisibleTasks } from "../retention/index.js";
@@ -9,6 +10,11 @@ import type { BoardTaskInput, Parsed, WorkflowContext } from "./types.js";
 function isDoneEpicCounts(counts: Record<string, number>): boolean {
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
   return total > 0 && (counts.DONE ?? 0) === total;
+}
+
+/** Handoff penuh hanya untuk query `task_id`; teks tetap melewati scrubber. */
+function handoffField(task: BoardTaskInput, input: Parsed<"get_project_board">) {
+  return input.task_id && task.handoff ? { handoff: scrubDeep(task.handoff).value } : {};
 }
 
 export function buildBoardOutput({
@@ -74,6 +80,7 @@ export function buildBoardOutput({
           locked_by_repo: task.lockedByRepo,
           blocker_reason: blockerReason,
           ...(task.archived_at ? { archived_at: task.archived_at } : {}),
+          ...handoffField(task, input),
         };
       }
       return {
@@ -91,6 +98,7 @@ export function buildBoardOutput({
         ...(task.lockedByRepo != null ? { locked_by_repo: task.lockedByRepo } : {}),
         ...(blockerReason != null ? { blocker_reason: blockerReason } : {}),
         ...(task.archived_at ? { archived_at: task.archived_at } : {}),
+        ...handoffField(task, input),
       };
     }),
     truncated: visibleRows.length > input.limit,
@@ -126,6 +134,7 @@ export function formatBoardSlice(
       lockedByRepo: task.lease?.repo ?? null,
       blockerReason: task.blocker?.reason ?? null,
       archived_at: task.archived_at,
+      handoff: task.handoff,
     })),
     input,
   });
@@ -181,6 +190,7 @@ export function getProjectBoard(
       lockedByRepo: activeLeaseOf(task)?.repo ?? null,
       blockerReason: task.blocker?.reason ?? null,
       archived_at: task.archived_at,
+      handoff: task.handoff,
     })),
     input,
   });

@@ -120,7 +120,9 @@ export const UpdateTaskInput = z.object({
     .describe("Display order within the project, ascending; ties keep insertion order."),
   is_stale: z.literal(false).optional(),
   scope_files: TaskScopeFilesSchema.optional(),
-  verify_command: TaskVerifyCommandSchema.optional(),
+  verify_command: TaskVerifyCommandSchema.nullable()
+    .optional()
+    .describe("Perintah verifikasi baru; null menghapus verify_command."),
   doc_refs: TaskDocRefsSchema.optional(),
 });
 

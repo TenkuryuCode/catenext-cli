@@ -1,4 +1,4 @@
-import type { CatenextConfig } from "@catenext/shared";
+import type { CatenextConfig, ScopeFileOverlap } from "@catenext/shared";
 
 export class WorktreeError extends Error {}
 
@@ -71,6 +71,8 @@ export interface WorktreeStatusEntry {
   ahead_count: number;
   ahead_files: string[];
   lease?: WorktreeStatusLease;
+  /** Branch tip is already merged into the local default branch (ahead files ignored). */
+  merged?: boolean;
 }
 
 export interface WorktreeFileOverlap {
@@ -89,6 +91,8 @@ export interface WorktreeStatusResult {
   worktrees: WorktreeStatusEntry[];
   overlaps: WorktreeFileOverlap[];
   merge_conflicts?: WorktreeMergeConflict[];
+  /** Planned scope_files overlaps across TODO/REVISION_REQUESTED/IN_PROGRESS tasks (`--planned`). */
+  planned_overlaps?: ScopeFileOverlap[];
 }
 
 export interface ActiveWorktreeLease extends WorktreeStatusLease {

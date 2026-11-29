@@ -97,6 +97,8 @@ export interface SessionBriefHintSnapshot {
   graphRoots: GraphRootDir[];
   worktreeLeases?: ActiveWorktreeLease[];
   scopeOverlaps?: ScopeFileOverlap[];
+  /** Planned (TODO/REVISION_REQUESTED/IN_PROGRESS) overlaps not already in `scopeOverlaps`. */
+  plannedScopeOverlaps?: ScopeFileOverlap[];
 }
 
 export interface BoardTaskInput {
@@ -114,6 +116,7 @@ export interface BoardTaskInput {
   lockedByRepo: string | null;
   blockerReason: string | null;
   archived_at?: string | null;
+  handoff?: LocalTask["handoff"];
 }
 
 export interface ServiceCapabilities {

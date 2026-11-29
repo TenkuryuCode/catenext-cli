@@ -84,19 +84,40 @@ export async function taskUpdate(
     role?: string;
     repo?: string;
     clearStale?: boolean;
+    scopeFiles?: string[];
+    clearScopeFiles?: boolean;
+    verify?: string;
+    clearVerify?: boolean;
+    docRefs?: string[];
+    clearDocRefs?: boolean;
     json?: boolean;
   },
 ) {
+  if (opts.clearScopeFiles && opts.scopeFiles !== undefined) {
+    throw new PlanningInputError("Gunakan salah satu: --scope-files atau --clear-scope-files.");
+  }
+  if (opts.clearVerify && opts.verify !== undefined) {
+    throw new PlanningInputError("Gunakan salah satu: --verify atau --clear-verify.");
+  }
+  if (opts.clearDocRefs && opts.docRefs !== undefined) {
+    throw new PlanningInputError("Gunakan salah satu: --doc-refs atau --clear-doc-refs.");
+  }
   if (
     opts.title === undefined &&
     opts.prompt === undefined &&
     opts.persona === undefined &&
     opts.role === undefined &&
     opts.repo === undefined &&
-    !opts.clearStale
+    !opts.clearStale &&
+    opts.scopeFiles === undefined &&
+    !opts.clearScopeFiles &&
+    opts.verify === undefined &&
+    !opts.clearVerify &&
+    opts.docRefs === undefined &&
+    !opts.clearDocRefs
   ) {
     throw new PlanningInputError(
-      "Berikan minimal satu field untuk diperbarui (--title, --prompt, --persona, --role, --repo, atau --clear-stale).",
+      "Berikan minimal satu field untuk diperbarui (--title, --prompt, --persona, --role, --repo, --clear-stale, --scope-files, --clear-scope-files, --verify, --clear-verify, --doc-refs, atau --clear-doc-refs).",
     );
   }
   const body = prepare(
@@ -108,6 +129,21 @@ export async function taskUpdate(
       ...(opts.role !== undefined ? { role: opts.role } : {}),
       ...(opts.repo !== undefined ? { target_repo: opts.repo } : {}),
       ...(opts.clearStale ? { is_stale: false as const } : {}),
+      ...(opts.clearScopeFiles
+        ? { scope_files: [] }
+        : opts.scopeFiles !== undefined
+          ? { scope_files: opts.scopeFiles }
+          : {}),
+      ...(opts.clearVerify
+        ? { verify_command: null }
+        : opts.verify !== undefined
+          ? { verify_command: opts.verify }
+          : {}),
+      ...(opts.clearDocRefs
+        ? { doc_refs: [] }
+        : opts.docRefs !== undefined
+          ? { doc_refs: opts.docRefs }
+          : {}),
     },
     ["persona", "role", "target_repo"],
   );

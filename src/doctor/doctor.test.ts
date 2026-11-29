@@ -705,3 +705,34 @@ describe("doctor win32 diagnostics", () => {
     }
   });
 });
+
+describe("approval.chat_mode doctor warning", () => {
+  it("emits approval.chat_mode warning when approval.mode === 'chat' and omits when terminal", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-doctor-chat-")));
+    try {
+      await mkdir(join(dir, ".catenext"), { recursive: true });
+      const baseCfg = {
+        project_id: randomUUID(),
+        repo_name: "fixture",
+        schema_version: 1,
+        platforms: [],
+      };
+      await writeFile(join(dir, ".catenext/config.yaml"), JSON.stringify(baseCfg));
+      const terminalReport = await runDoctor({ cwd: dir, version: "0.10.0" });
+      expect(terminalReport.checks.find((c) => c.id === "approval.chat_mode")).toBeUndefined();
+
+      await writeFile(
+        join(dir, ".catenext/config.yaml"),
+        JSON.stringify({ ...baseCfg, approval: { mode: "chat" } }),
+      );
+      const chatReport = await runDoctor({ cwd: dir, version: "0.10.0" });
+      expect(chatReport.ok).toBe(false);
+      expect(chatReport.checks.find((c) => c.id === "approval.chat_mode")).toMatchObject({
+        status: "warning",
+        message: expect.stringContaining("catenext approval mode terminal"),
+      });
+    } finally {
+      await rmTemp(dir);
+    }
+  });
+});

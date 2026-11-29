@@ -23,11 +23,11 @@ import {
 const tools = (rules: readonly string[]) => rules.map((rule) => parseMcpRule(rule)?.tool);
 
 describe("claude-rules matrix", () => {
-  it("derives 15 allow / 11 ask for catenext and 14 allow for catenext-worker", () => {
+  it("derives 15 allow / 12 ask for catenext and 14 allow for catenext-worker", () => {
     const main = CLAUDE_SERVER_RULES.catenext;
     const worker = CLAUDE_SERVER_RULES["catenext-worker"];
     expect(main.allow).toHaveLength(15);
-    expect(main.ask).toHaveLength(11);
+    expect(main.ask).toHaveLength(12);
     expect(worker.allow).toHaveLength(14);
     expect(worker.ask).toEqual([]);
     expect(new Set(tools(main.allow))).toEqual(
@@ -61,6 +61,7 @@ describe("claude-rules matrix", () => {
       "save_repo_skill",
       "manage_roots",
       "epic_run",
+      "request_approval",
     ]);
     expect(tools(worker.allow)).toEqual([
       "get_project_context",
@@ -100,7 +101,7 @@ describe("claude-rules matrix", () => {
     // Deny entries are exact names too, but may name tools the server's role never exposes.
     for (const rule of MCP_DENY) expect(parseMcpRule(rule)?.server).toBe("catenext");
     for (const rule of ORCHESTRATOR_DISALLOWED_TOOLS) expect(ruleMatchesRole(rule)).toBe(true);
-    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(15 + 11 + 14);
+    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(15 + 12 + 14);
     expect(ruleMatchesRole("mcp__catenext-worker__create_tasks")).toBe(false);
     expect(ruleMatchesRole("mcp__catenext__claim_task")).toBe(false);
     expect(ruleMatchesRole("mcp__other__get_document")).toBe(false);
@@ -110,8 +111,8 @@ describe("claude-rules matrix", () => {
     expect(roleOfServer("toString")).toBeNull();
   });
 
-  it("denies the 20 non-readOnly catenext tools in MCP_TOOL_NAMES order", () => {
-    expect(MCP_DENY).toHaveLength(20);
+  it("denies the 21 non-readOnly catenext tools in MCP_TOOL_NAMES order", () => {
+    expect(MCP_DENY).toHaveLength(21);
     expect(tools(MCP_DENY)).toEqual(
       MCP_TOOL_NAMES.filter((tool) => !TOOL_ANNOTATIONS[tool].readOnlyHint),
     );

@@ -10,7 +10,17 @@ export interface McpToolMetric {
 }
 
 export type ServerContext =
-  | { ok: true; service: Pick<LocalService, "callTool">; root: string }
+  | {
+      ok: true;
+      service: Pick<LocalService, "callTool"> &
+        Partial<
+          Pick<
+            LocalService,
+            "assertChatApprovalEnabled" | "prepareElicitationCards" | "applyElicitationDecision"
+          >
+        >;
+      root: string;
+    }
   | { ok: false; error: string };
 
 export type ReadyContext = Extract<ServerContext, { ok: true }>;
@@ -28,6 +38,8 @@ export interface ServerOptions {
   allowCrud?: boolean;
   /** Opt-in zero-bloat telemetry hook; never alters CallToolResult or logs arguments. */
   onToolMetric?: (metric: McpToolMetric) => void;
+  /** Override 300s server-to-client elicitation request timeout (ms, primarily for tests). */
+  elicitationTimeoutMs?: number;
 }
 
 export interface ResourceLinkContent {

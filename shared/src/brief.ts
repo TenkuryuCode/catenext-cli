@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentAliasSchema, IdSchema, RepoNameSchema } from "./common.js";
+import { AgentAliasSchema, IdSchema, IsoDateTimeSchema, RepoNameSchema } from "./common.js";
 import { PlatformIdSchema } from "./config.js";
 import { TaskStatusSchema, TaskVerifyCommandSchema } from "./task.js";
 
@@ -19,9 +19,13 @@ export interface ScopeOverlapCandidate {
   scope_files?: readonly string[];
 }
 
+export type ScopeMatchKind = "exact" | "prefix" | "glob";
+
 export interface ScopeFileOverlap {
   path: string;
   task_ids: string[];
+  /** How the pair matched; only set by planned-scope overlap detection. */
+  match?: ScopeMatchKind;
 }
 
 function normalizeScopePath(p: string): string {
@@ -69,30 +73,78 @@ function hostIsWin32(): boolean {
 export interface ScopeOverlapOptions {
   /** Compare paths case-insensitively. Defaults to `process.platform === "win32"`. */
   caseInsensitive?: boolean;
+  /** Also skip pairs linked through transitive dependencies in this task-id -> deps map. */
+  dependencyGraph?: ReadonlyMap<string, readonly string[]>;
+  /** Emit `match` on each overlap. */
+  withMatch?: boolean;
+  /** Cap the number of returned overlaps. */
+  limit?: number;
 }
 
-function overlappingScopeKey(aRaw: string, bRaw: string, caseInsensitive: boolean): string | null {
+/** Literal prefix of a glob: text up to the last `/` before the first glob character. */
+function globLiteralPrefix(p: string): string {
+  const first = p.search(/[*?]/);
+  const head = first < 0 ? p : p.slice(0, first);
+  const slash = head.lastIndexOf("/");
+  return slash < 0 ? "" : head.slice(0, slash);
+}
+
+function prefixesOverlap(a: string, b: string): boolean {
+  if (a === "" || b === "") return true;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function overlappingScope(
+  aRaw: string,
+  bRaw: string,
+  caseInsensitive: boolean,
+): { path: string; match: ScopeMatchKind } | null {
   const a = normalizeScopePath(aRaw);
   const b = normalizeScopePath(bRaw);
   if (!a || !b) return null;
   // Comparison keys only: emitted paths keep their original case.
   const aKey = caseInsensitive ? a.toLowerCase() : a;
   const bKey = caseInsensitive ? b.toLowerCase() : b;
-  if (aKey === bKey) return a;
+  if (aKey === bKey) return { path: a, match: "exact" };
   const aGlob = isGlobPattern(aKey);
   const bGlob = isGlobPattern(bKey);
   if (!aGlob && !bGlob) {
-    if (aKey.startsWith(`${bKey}/`)) return a;
-    if (bKey.startsWith(`${aKey}/`)) return b;
+    if (aKey.startsWith(`${bKey}/`)) return { path: a, match: "prefix" };
+    if (bKey.startsWith(`${aKey}/`)) return { path: b, match: "prefix" };
     return null;
   }
   if (aGlob && !bGlob) {
-    return scopeGlobToRegExp(aKey).test(bKey) ? b : null;
+    return scopeGlobToRegExp(aKey).test(bKey) ? { path: b, match: "glob" } : null;
   }
   if (bGlob && !aGlob) {
-    return scopeGlobToRegExp(bKey).test(aKey) ? a : null;
+    return scopeGlobToRegExp(bKey).test(aKey) ? { path: a, match: "glob" } : null;
   }
-  return null;
+  const aPrefix = globLiteralPrefix(aKey);
+  const bPrefix = globLiteralPrefix(bKey);
+  if (!prefixesOverlap(aPrefix, bPrefix)) return null;
+  // Report the more specific pattern: longer literal prefix, then longer pattern.
+  const aSpecific =
+    aPrefix.length !== bPrefix.length ? aPrefix.length > bPrefix.length : a.length >= b.length;
+  return { path: aSpecific ? a : b, match: "glob" };
+}
+
+function reachableDeps(
+  id: string,
+  graph: ReadonlyMap<string, readonly string[]>,
+  cache: Map<string, Set<string>>,
+): Set<string> {
+  const cached = cache.get(id);
+  if (cached) return cached;
+  const seen = new Set<string>();
+  const stack = [...(graph.get(id) ?? [])];
+  while (stack.length > 0) {
+    const next = stack.pop() as string;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    stack.push(...(graph.get(next) ?? []));
+  }
+  cache.set(id, seen);
+  return seen;
 }
 
 /** Find overlapping `scope_files` across independent parallel tasks in the same repo. */
@@ -104,33 +156,90 @@ export function findScopeFileOverlaps(
   const scoped = tasks.filter((t) => t.scope_files && t.scope_files.length > 0);
   if (scoped.length < 2) return [];
 
-  const overlaps = new Map<string, Set<string>>();
+  const graph = options.dependencyGraph;
+  const depCache = new Map<string, Set<string>>();
+  const overlaps = new Map<string, { ids: Set<string>; match: ScopeMatchKind }>();
   for (const [i, a] of scoped.entries()) {
     for (const b of scoped.slice(i + 1)) {
       if (a.id === b.id) continue;
       if (a.target_repo && b.target_repo && a.target_repo !== b.target_repo) continue;
       if (a.dependencies?.includes(b.id) || b.dependencies?.includes(a.id)) continue;
+      if (
+        graph &&
+        (reachableDeps(a.id, graph, depCache).has(b.id) ||
+          reachableDeps(b.id, graph, depCache).has(a.id))
+      ) {
+        continue;
+      }
 
       for (const entryA of a.scope_files ?? []) {
         for (const entryB of b.scope_files ?? []) {
-          const key = overlappingScopeKey(entryA, entryB, caseInsensitive);
-          if (!key) continue;
-          let set = overlaps.get(key);
-          if (!set) {
-            set = new Set();
-            overlaps.set(key, set);
+          const hit = overlappingScope(entryA, entryB, caseInsensitive);
+          if (!hit) continue;
+          let entry = overlaps.get(hit.path);
+          if (!entry) {
+            entry = { ids: new Set(), match: hit.match };
+            overlaps.set(hit.path, entry);
           }
-          set.add(a.id);
-          set.add(b.id);
+          entry.ids.add(a.id);
+          entry.ids.add(b.id);
         }
       }
     }
   }
 
-  return [...overlaps.entries()]
-    .filter(([, ids]) => ids.size >= 2)
+  const result = [...overlaps.entries()]
+    .filter(([, { ids }]) => ids.size >= 2)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([path, ids]) => ({ path, task_ids: [...ids] }));
+    .map(([path, { ids, match }]) => ({
+      path,
+      task_ids: [...ids],
+      ...(options.withMatch ? { match } : {}),
+    }));
+  return options.limit !== undefined ? result.slice(0, options.limit) : result;
+}
+
+export const PLANNED_OVERLAP_STATUSES = ["TODO", "REVISION_REQUESTED", "IN_PROGRESS"] as const;
+export const PLANNED_OVERLAP_MAX_CANDIDATES = 50;
+export const PLANNED_OVERLAP_MAX_RESULTS = 20;
+
+export interface PlannedScopeTask extends ScopeOverlapCandidate {
+  status: string;
+  archived_at?: string | null;
+}
+
+/**
+ * Planned-scope overlap over TODO / REVISION_REQUESTED / IN_PROGRESS tasks of `repo`
+ * (DRAFT and archived excluded; IN_PROGRESS first, then input order; cap 50 candidates).
+ * `allTasks` feeds the transitive dependency graph; defaults to `tasks`.
+ */
+export function findPlannedScopeOverlaps(
+  tasks: readonly PlannedScopeTask[],
+  options: {
+    repo?: string;
+    caseInsensitive?: boolean;
+    allTasks?: readonly ScopeOverlapCandidate[];
+  } = {},
+): ScopeFileOverlap[] {
+  const eligible = tasks.filter(
+    (t) =>
+      (PLANNED_OVERLAP_STATUSES as readonly string[]).includes(t.status) &&
+      !t.archived_at &&
+      (t.scope_files?.length ?? 0) > 0 &&
+      (!options.repo || !t.target_repo || t.target_repo === options.repo),
+  );
+  const ordered = [
+    ...eligible.filter((t) => t.status === "IN_PROGRESS"),
+    ...eligible.filter((t) => t.status !== "IN_PROGRESS"),
+  ].slice(0, PLANNED_OVERLAP_MAX_CANDIDATES);
+  const graph = new Map<string, readonly string[]>();
+  for (const t of options.allTasks ?? tasks) graph.set(t.id, t.dependencies ?? []);
+  return findScopeFileOverlaps(ordered, {
+    ...(options.caseInsensitive !== undefined ? { caseInsensitive: options.caseInsensitive } : {}),
+    dependencyGraph: graph,
+    withMatch: true,
+    limit: PLANNED_OVERLAP_MAX_RESULTS,
+  });
 }
 
 export function briefText(text: string, max: number = BRIEF_LIMITS.line): string {
@@ -160,10 +269,17 @@ export const InterviewSetupOutput = z.object({
 export const SessionBriefInput = z.object({
   verbose: z.boolean().optional(),
 });
+export const LEASE_STATES = ["active", "expired", "worktree_missing"] as const;
+export const LeaseStateSchema = z.enum(LEASE_STATES);
+export type LeaseState = z.infer<typeof LeaseStateSchema>;
+
 export const SessionBriefLineSchema = z.object({
   kind: z.enum(["ready", "blocked", "decision", "ask", "info", "worktree"]),
   text: z.string().max(BRIEF_LIMITS.line),
   task_id: IdSchema.optional(),
+  /** Hanya baris worktree: kedaluwarsa lease (ISO). Dipakai untuk `manage_task release_stale`. */
+  lease_expires_at: IsoDateTimeSchema.optional(),
+  lease_state: LeaseStateSchema.optional(),
 });
 
 /** Compact human-gate card for orchestrator to present in chat. */
@@ -190,6 +306,20 @@ export const PendingApprovalSchema = z.object({
     .regex(/^[a-f0-9]{7,64}$/)
     .optional(),
   verify_command: TaskVerifyCommandSchema.optional(),
+  /** Epic the task belongs to; cards are ordered by epic (see `approvals_by_epic` for labels/counts). */
+  epic_id: IdSchema.optional(),
+  /** NEEDS_REVIEW only: number of files in the handoff (list via get_project_board/review). */
+  files_modified_count: z.number().int().min(0).optional(),
+  /** NEEDS_REVIEW only: short scrubbed excerpt of the handoff notes. */
+  notes_excerpt: z.string().max(80).optional(),
+});
+
+/** Per-epic pending approval counts over ALL pending tasks (not just the capped cards). */
+export const ApprovalEpicGroupSchema = z.object({
+  epic_id: IdSchema,
+  epic_title: z.string().max(60),
+  draft: z.number().int().min(0),
+  needs_review: z.number().int().min(0),
 });
 
 export const WorkspaceRootSchema = z.object({
@@ -216,6 +346,8 @@ export const SessionBriefOutput = z.object({
   pending_approvals: z.array(PendingApprovalSchema).max(10).default([]),
   /** Total pending approvals (DRAFT + NEEDS_REVIEW); `pending_approvals` is capped for display. */
   pending_approvals_total: z.number().int().min(0).default(0),
+  /** Pending approvals grouped by epic (same order as `pending_approvals`); counts cover all pending. */
+  approvals_by_epic: z.array(ApprovalEpicGroupSchema).max(10).optional(),
   /** Info-only pointer for the human; the orchestrator never runs approve. */
   approval_hint: z.string().max(120).optional(),
   /** Registered external/extra workspace roots for this project. */
@@ -230,6 +362,8 @@ export const SessionBriefOutput = z.object({
   hints: z.array(z.string().max(BRIEF_LIMITS.line)).max(BRIEF_LIMITS.hints).optional(),
   /** Count of unarchived 100%-DONE epics eligible for soft-archiving. */
   done_epics_unarchived_count: z.number().int().min(0).optional(),
+  /** IN_PROGRESS tasks whose lease is expired or whose worktree path is gone (max 10). */
+  stale_lease_task_ids: z.array(IdSchema).max(10).optional(),
 });
 
 export const ManageRootsInput = z.object({

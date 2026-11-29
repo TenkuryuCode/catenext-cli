@@ -31,8 +31,8 @@ describe("claude-code permissions frontmatter (claude-permissions-adr v2 §3)", 
   const desc = (alias: string, role: string) =>
     `description: "Catenext persona \\"${alias}\\" (role ${role}). Use when asked \\"${alias}, work on\\" or for tasks owned by ${alias}. One task, then report."`;
 
-  it("implementer personas disallow exactly the 20 non-readOnly catenext tools", () => {
-    expect(MCP_DENY_EXACT).toHaveLength(20);
+  it("implementer personas disallow exactly the 21 non-readOnly catenext tools", () => {
+    expect(MCP_DENY_EXACT).toHaveLength(21);
     for (const [alias, role] of [
       ["adel", "backend"],
       ["fe", "ui"],

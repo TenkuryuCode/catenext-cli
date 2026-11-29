@@ -39,7 +39,7 @@ export function isConsistent(project: LocalProject): boolean {
   const taskIds = new Set(project.tasks.map((task) => task.id));
   const reservedBranches = new Set<string>();
   const activeSessions = new Set<string>();
-  const activeRepos = new Map<string, boolean>();
+  const plainRepos = new Set<string>();
   const leaseIds = project.tasks.flatMap((task) => (task.lease ? [task.lease.id] : []));
   if (
     epicIds.size !== project.epics.length ||
@@ -72,9 +72,11 @@ export function isConsistent(project: LocalProject): boolean {
         if (!branch || activeSessions.has(lease.worktree.session)) return false;
         activeSessions.add(lease.worktree.session);
       }
-      const existing = activeRepos.get(lease.repo);
-      if (existing === false || (existing !== undefined && !lease.worktree)) return false;
-      activeRepos.set(lease.repo, Boolean(lease.worktree));
+      // Satu lease non-worktree per repo; lease worktree boleh berdampingan dengan apa pun.
+      if (!lease.worktree) {
+        if (plainRepos.has(lease.repo)) return false;
+        plainRepos.add(lease.repo);
+      }
     }
   }
   return !findCycle(

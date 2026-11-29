@@ -118,7 +118,7 @@ it("keeps the single non-worktree lease exclusive", async () => {
       create_worktree: true,
       worktree: { session_id: randomUUID(), branch: "feat/b", worktree_path: join(dir, "b") },
     }),
-  ).rejects.toMatchObject({ code: "repo_busy" });
+  ).resolves.toMatchObject({ task: { id: b, status: "IN_PROGRESS" } });
   await expect(service.callTool("claim_task", { task_id: c })).rejects.toMatchObject({
     code: "repo_busy",
   });

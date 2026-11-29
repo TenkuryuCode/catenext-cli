@@ -369,6 +369,24 @@ describe("LocalService task workflows", () => {
     ).rejects.toMatchObject({ code: "not_lock_holder" });
   });
 
+  it("lets worktree claims proceed beside a non-worktree lease; plain claims still conflict", async () => {
+    const { id } = await ctx.draft([plan("a"), plan("b"), plan("c"), plan("d")]);
+    for (const ref of ["a", "b", "c", "d"]) await ctx.manage("approve_plan", id(ref));
+    const wt = (branch: string) => ({ session_id: randomUUID(), branch });
+    const plain = await ctx.service.callTool("claim_task", { task_id: id("a") });
+    await expect(ctx.service.callTool("claim_task", { task_id: id("b") })).rejects.toMatchObject({
+      code: "repo_busy",
+    });
+    await expect(
+      ctx.service.callTool("claim_task", { task_id: id("b"), worktree: wt("feat/b") }),
+    ).resolves.toMatchObject({ task: { id: id("b"), status: "IN_PROGRESS" } });
+    await ctx.service.callTool("release_task", { task_id: id("a"), lease_id: plain.lease_id });
+    await ctx.service.callTool("claim_task", { task_id: id("c"), worktree: wt("feat/c") });
+    await expect(ctx.service.callTool("claim_task", { task_id: id("d") })).rejects.toMatchObject({
+      code: "repo_busy",
+    });
+  });
+
   it("auto-returns an expired foreign lease on repo_busy; late handoff survives until then", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const { id } = await ctx.draft([plan("a"), plan("b"), plan("c")]);

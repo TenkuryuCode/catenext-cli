@@ -9,6 +9,7 @@ import {
   leaseExpiresAt,
   lockScopeKey,
   nextStatus,
+  TASK_EVENT_ACTOR,
   TASK_STATUSES,
   TaskSchema,
   transition,
@@ -63,6 +64,13 @@ describe("state machine", () => {
     expect(transition("IN_PROGRESS", "lease_expired")).toBe("TODO");
   });
 
+  it("release_stale: hanya IN_PROGRESS -> TODO, aktor human (A13)", () => {
+    expect(TASK_EVENT_ACTOR.release_stale).toBe("human");
+    for (const status of TASK_STATUSES) {
+      expect(nextStatus(status, "release_stale")).toBe(status === "IN_PROGRESS" ? "TODO" : null);
+    }
+  });
+
   it("menolak transisi yang tidak sah", () => {
     expect(nextStatus("DRAFT", "claim")).toBeNull();
     expect(nextStatus("DONE", "complete")).toBeNull();
@@ -72,7 +80,7 @@ describe("state machine", () => {
 
   it("allowedEvents mencerminkan tabel transisi", () => {
     expect(allowedEvents("IN_PROGRESS").sort()).toEqual(
-      ["complete", "lease_expired", "release", "report_blocker"].sort(),
+      ["complete", "lease_expired", "release", "release_stale", "report_blocker"].sort(),
     );
     expect(allowedEvents("DONE")).toEqual(["request_revision"]);
   });

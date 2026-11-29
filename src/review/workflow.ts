@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   briefText,
@@ -7,6 +8,7 @@ import {
   type ReviewRequest,
   type ReviewResult,
 } from "@catenext/shared";
+import { resolveBin } from "../core/bin-resolve.js";
 import { LocalServiceError } from "../core/errors.js";
 import { scrubText } from "../core/scrubber.js";
 import { allowsRepo, type LocalProject, type LocalReview, type LocalTask } from "../core/state.js";
@@ -79,6 +81,86 @@ function reviewEntry(
   };
 }
 
+/** Cabang default repo (origin/HEAD, lalu main/master lokal); fallback "main" bila git tidak tersedia. */
+export interface DefaultBranchDeps {
+  resolveGit?: (cwd: string) => string | null;
+  exec?: typeof execFileSync;
+}
+
+export function resolveRepoDefaultBranch(
+  repoRoot: string | undefined,
+  deps: DefaultBranchDeps = {},
+): string {
+  if (!repoRoot) return "main";
+  // ADR-B: spawn only the absolute git resolved from PATH (never a bare name, never a repo-local binary).
+  let gitBin: string | null;
+  try {
+    gitBin = (deps.resolveGit ?? ((cwd) => resolveBin("git", { cwd, exclude: [cwd] })))(repoRoot);
+  } catch {
+    return "main";
+  }
+  if (!gitBin) return "main";
+  const exec = deps.exec ?? execFileSync;
+  const git = (args: string[]): string =>
+    exec(gitBin, args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      shell: false,
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3000,
+    })
+      .toString()
+      .trim();
+  const candidates: string[] = [];
+  try {
+    const prefix = "refs/remotes/origin/";
+    const head = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+    if (head.startsWith(prefix) && head.length > prefix.length) {
+      candidates.push(head.slice(prefix.length));
+    }
+  } catch {
+    // origin/HEAD tidak diset.
+  }
+  candidates.push("main", "master");
+  for (const name of candidates) {
+    try {
+      git(["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${name}^{commit}`]);
+      return name;
+    } catch {
+      // coba kandidat berikutnya
+    }
+  }
+  return "main";
+}
+
+/**
+ * Rekam review sintetis (tidak disimpan) dari handoff untuk refresh baca-saja, saat task punya
+ * handoff tetapi belum ada catatan review (mis. handoff tanpa pull_request).
+ */
+function reviewFromHandoff(
+  task: LocalTask,
+  repo: string,
+  iso: string,
+  repoRoot?: string,
+): LocalReview | undefined {
+  const handoff = task.handoff;
+  if (!handoff || (task.target ?? repo) !== repo) return undefined;
+  const headSha =
+    handoff.pull_request?.head_sha ??
+    (/^[0-9a-f]{40}$/.test(handoff.last_commit_hash) ? handoff.last_commit_hash : undefined);
+  if (!headSha) return undefined;
+  return {
+    ref: handoff.pull_request ?? {
+      base_branch: resolveRepoDefaultBranch(repoRoot),
+      head_sha: headSha,
+    },
+    repo,
+    author: task.persona ?? null,
+    updatedAt: iso,
+    approvedLocally: false,
+  };
+}
+
 export function prepareReviewPullRequest(
   input: ReviewRequest,
   {
@@ -91,6 +173,7 @@ export function prepareReviewPullRequest(
     personaForAlias,
     dirty,
     recordEvent,
+    repoRoot,
   }: Omit<ReviewWorkflow, "repoRoot"> & { repoRoot?: string },
 ): PreparedReviewResult {
   if (input.action === "list") {
@@ -112,7 +195,9 @@ export function prepareReviewPullRequest(
   }
   const task = tasks.get(input.task_id);
   if (!task) throw new LocalServiceError("not_found", "Task tidak ditemukan di proyek ini.");
-  const review = task.review;
+  const review =
+    task.review ??
+    (input.action === "refresh" ? reviewFromHandoff(task, repo, iso, repoRoot) : undefined);
   if (!review || review.repo !== repo)
     throw new LocalServiceError("not_found", "Review tidak ditemukan di repo ini.");
   const status = task.status;

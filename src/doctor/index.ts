@@ -151,6 +151,15 @@ export async function runDoctor(options: {
   });
   const checks = [
     finding(id, "ok", "Project config is readable and valid."),
+    ...(config.approval?.mode === "chat"
+      ? [
+          finding(
+            "approval.chat_mode",
+            "warning",
+            "Chat approval mode (MCP elicitation) is enabled; an agent running its own MCP client or bypass/auto mode can bypass interactive confirmation. Run `catenext approval mode terminal` to revert.",
+          ),
+        ]
+      : []),
     ...(await checkSqlite(stateFilePath(root, config), options.fix === true, {
       platform: options.platform,
       aclProbe: options.aclProbe,

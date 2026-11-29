@@ -1,4 +1,4 @@
-import { BLOCKER_CATEGORIES, ReleaseTaskInput } from "@catenext/shared";
+import { BLOCKER_CATEGORIES, ManageTaskInput, ReleaseTaskInput } from "@catenext/shared";
 import type { Command } from "commander";
 import {
   type ClaimOptions,
@@ -8,10 +8,15 @@ import {
   taskManage,
   taskNext,
 } from "../cli/handlers/fallback-index.js";
-import { cliService, prepare, requireRoot } from "../cli/handlers/planning-context.js";
+import {
+  cliService,
+  PlanningInputError,
+  prepare,
+  requireRoot,
+} from "../cli/handlers/planning-context.js";
 import { taskCancel, taskCreate, taskDeps, taskUpdate } from "../cli/handlers/planning-task.js";
 import { readConfig } from "../core/config.js";
-import { approveWithHumanGate, collect, friendly } from "./shared.js";
+import { approveWithHumanGate, collect, confirm, friendly } from "./shared.js";
 
 /** Register `task` subcommands and `unblock`. */
 export function registerTaskCommands(program: Command) {
@@ -58,6 +63,18 @@ export function registerTaskCommands(program: Command) {
     .option("--role <role>", "Role baru")
     .option("--repo <name>", "Target repo baru")
     .option("--clear-stale", "Bersihkan flag stale (is_stale=false)")
+    .option(
+      "--scope-files <paths...>",
+      "Ganti seluruh daftar scope_files (maks 20 path; menimpa daftar lama)",
+    )
+    .option("--clear-scope-files", "Kosongkan scope_files (tidak boleh bersama --scope-files)")
+    .option("--verify <cmd>", "Ganti verify_command (1-300 karakter)")
+    .option("--clear-verify", "Hapus verify_command (tidak boleh bersama --verify)")
+    .option(
+      "--doc-refs <refs...>",
+      "Ganti seluruh daftar doc_refs (maks 10 referensi; menimpa daftar lama)",
+    )
+    .option("--clear-doc-refs", "Kosongkan doc_refs (tidak boleh bersama --doc-refs)")
     .option("--json", "Keluaran JSON")
     .action(
       (
@@ -69,6 +86,12 @@ export function registerTaskCommands(program: Command) {
           role?: string;
           repo?: string;
           clearStale?: boolean;
+          scopeFiles?: string[];
+          clearScopeFiles?: boolean;
+          verify?: string;
+          clearVerify?: boolean;
+          docRefs?: string[];
+          clearDocRefs?: boolean;
           json?: boolean;
         },
       ) => friendly(async () => taskUpdate(await cliService(), taskId, opts)),
@@ -196,6 +219,7 @@ export function registerHandoffCommands(program: Command) {
           decision: string[];
           file: string[];
           verify?: string;
+          clearVerify?: boolean;
           handoff?: string;
           pr?: string;
           base?: string;
@@ -222,18 +246,32 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("release")
-    .description("Lepas task untuk sesi lain")
+    .description("Lepas task untuk sesi lain (--stale: orchestrator melepas lease yang mati)")
     .argument("<task_id>")
     .option("--lease <id>", "Lease worktree dari claim")
-    .action((taskId: string, opts: { lease?: string }) =>
-      friendly(async () => {
-        const input = prepare(ReleaseTaskInput, { task_id: taskId, lease_id: opts.lease }, [
-          "task_id",
-          "lease_id",
-        ]);
-        const service = await cliService();
-        console.log(JSON.stringify(await service.callTool("release_task", input), null, 2));
-      }),
+    .option(
+      "--stale",
+      "Lepas lease kedaluwarsa / worktree hilang tanpa token (manusia/orchestrator)",
+    )
+    .option("--yes", "Lewati konfirmasi y/N (hanya dengan --stale)")
+    .option("--json", "Keluaran JSON (hanya dengan --stale)")
+    .action(
+      (taskId: string, opts: { lease?: string; stale?: boolean; yes?: boolean; json?: boolean }) =>
+        friendly(async () => {
+          if (opts.stale) {
+            if (opts.lease !== undefined)
+              throw new PlanningInputError("--stale tidak bisa dipakai bersama --lease.");
+            return releaseStale(await cliService(), taskId, opts);
+          }
+          if (opts.yes || opts.json)
+            throw new PlanningInputError("--yes dan --json hanya berlaku bersama --stale.");
+          const input = prepare(ReleaseTaskInput, { task_id: taskId, lease_id: opts.lease }, [
+            "task_id",
+            "lease_id",
+          ]);
+          const service = await cliService();
+          console.log(JSON.stringify(await service.callTool("release_task", input), null, 2));
+        }),
     );
 
   program
@@ -285,4 +323,43 @@ export function registerHandoffCommands(program: Command) {
           ),
         ),
     );
+}
+
+/** Orchestrator/human: release a dead-session lease (manage_task release_stale), y/N unless --yes. */
+export async function releaseStale(
+  service: Awaited<ReturnType<typeof cliService>>,
+  taskId: string,
+  opts: { yes?: boolean; json?: boolean },
+  ask: (question: string) => Promise<boolean> = confirm,
+): Promise<void> {
+  const brief = await service.callTool("session_brief", {});
+  const line = brief.lines.find(
+    (l) => l.kind === "worktree" && l.task_id === taskId && l.lease_expires_at !== undefined,
+  );
+  const expected = line?.lease_expires_at;
+  if (!line || expected === undefined || line.lease_state === "active") {
+    throw new PlanningInputError(
+      `Task ${taskId} tidak punya lease stale di brief (kedaluwarsa atau worktree hilang). Tidak ada yang dilepas.`,
+    );
+  }
+  if (!opts.yes) {
+    console.error(`Lease stale (${line.lease_state}): ${line.text}`);
+    const ok = await ask(`Lepas lease task ${taskId}? [y/N] `);
+    if (!ok) {
+      console.error("Dibatalkan; status task tidak berubah.");
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const body = prepare(
+    ManageTaskInput,
+    { action: "release_stale", task_id: taskId, expected_lease_expires_at: expected },
+    ["action", "task_id", "expected_lease_expires_at"],
+  );
+  const res = await service.callTool("manage_task", body);
+  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  const released = res.released_lease;
+  console.log(
+    `✓ Lease stale dilepas (${released?.stale_reasons.join(", ") ?? "?"}); task ${res.task_id}: ${res.status}.`,
+  );
 }
