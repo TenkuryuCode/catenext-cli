@@ -320,3 +320,28 @@ describe("subagent persona", () => {
     );
   });
 });
+
+describe("persona display names (claude-code only)", () => {
+  const named = { ...adel, platform_display_names: { "claude-code": "Sairi" as const } };
+  const ctx = { stack: ["node"], personas: [named] };
+
+  it("renders the nickname in description and heading, keeping name=alias", () => {
+    const md = renderSubagent(named, ctx, "claude-code");
+    expect(md).toContain("name: adel\n");
+    expect(md).toContain('Catenext persona \\"adel\\" (Sairi, role backend)');
+    expect(md).toContain('Use when asked \\"Sairi\\" or \\"adel, work on\\"');
+    expect(md).toContain("**adel** (nickname: Sairi; role: backend)");
+  });
+
+  it("leaves other platforms and unnamed personas unchanged", () => {
+    expect(renderSubagent(named, ctx, "cursor")).not.toContain("Sairi");
+    expect(renderSubagent(adel, ctx, "claude-code")).not.toContain("nickname");
+  });
+
+  it("keeps apostrophes inside a JSON-quoted description", () => {
+    const p = { ...adel, platform_display_names: { "claude-code": "O'Sairi" as const } };
+    const md = renderSubagent(p, ctx, "claude-code");
+    const desc = md.split("\n").find((l) => l.startsWith("description: ")) ?? "";
+    expect(JSON.parse(desc.slice("description: ".length))).toContain("(O'Sairi, role backend)");
+  });
+});

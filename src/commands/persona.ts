@@ -21,6 +21,7 @@ type MatrixRow = {
   role: string;
   platform: PlatformId;
   model: string;
+  displayName: string;
   permission: "read/verify" | "write";
 };
 
@@ -37,6 +38,7 @@ function buildPersonaMatrixRows(
         role: p.role,
         platform,
         model: p.platform_models?.[platform] ?? "inherit",
+        displayName: p.platform_display_names?.[platform] ?? "-",
         permission,
       });
     }
@@ -51,13 +53,14 @@ function printPersonaMatrix(rows: readonly MatrixRow[]): void {
     );
     return;
   }
-  const headers = ["PERSONA", "ROLE", "PLATFORM", "MODEL", "PERMISSION"] as const;
+  const headers = ["PERSONA", "ROLE", "PLATFORM", "MODEL", "DISPLAY NAME", "PERMISSION"] as const;
   const widths = [
     Math.max(headers[0].length, ...rows.map((r) => r.persona.length)),
     Math.max(headers[1].length, ...rows.map((r) => r.role.length)),
     Math.max(headers[2].length, ...rows.map((r) => r.platform.length)),
     Math.max(headers[3].length, ...rows.map((r) => r.model.length)),
-    Math.max(headers[4].length, ...rows.map((r) => r.permission.length)),
+    Math.max(headers[4].length, ...rows.map((r) => r.displayName.length)),
+    Math.max(headers[5].length, ...rows.map((r) => r.permission.length)),
   ] as const;
   const fmt = (cols: readonly string[]) =>
     cols
@@ -66,11 +69,19 @@ function printPersonaMatrix(rows: readonly MatrixRow[]): void {
   console.log(fmt(headers));
   console.log(fmt(widths.map((w) => "-".repeat(w))));
   for (const row of rows) {
-    console.log(fmt([row.persona, row.role, row.platform, row.model, row.permission]));
+    console.log(
+      fmt([row.persona, row.role, row.platform, row.model, row.displayName, row.permission]),
+    );
   }
   console.log(
-    "\nAtur override: catenext persona set <alias> --platform <id> --model <model|inherit>",
+    "\nAtur override: catenext persona set <alias> --platform <id> --model <model|inherit> --display-name <nama|inherit>",
   );
+}
+
+/** `--display-name ""` or `inherit` clears the stored nickname (stored as ""); else trimmed. */
+export function normalizeDisplayNameFlag(raw: string): string {
+  const v = raw.trim();
+  return v.toLowerCase() === "inherit" ? "" : v;
 }
 
 /** Register `persona` subcommands. */
@@ -139,6 +150,10 @@ export function registerPersonaCommands(program: Command) {
       "--model <model>",
       'Override model untuk platform yang dipilih (atau "inherit" untuk menghapus override)',
     )
+    .option(
+      "--display-name <name>",
+      'Nama panggilan persona untuk platform yang dipilih (1-40 karakter ASCII; "" atau "inherit" menghapus). Dirender di stub Claude Code',
+    )
     .option("--json", "Keluaran JSON")
     .option("--no-sync", "Lewati regenerasi stub agen IDE setelah perubahan persona")
     .option(...PLATFORM_OPT)
@@ -150,8 +165,10 @@ export function registerPersonaCommands(program: Command) {
           rule: string[];
           repo?: string[];
           model?: string;
+          displayName?: string;
           json?: boolean;
-          noSync?: boolean;
+          /** commander maps `--no-sync` to `sync: false` (default true). */
+          sync?: boolean;
         } & PlatformOptions,
       ) =>
         friendly(async () => {
@@ -168,21 +185,29 @@ export function registerPersonaCommands(program: Command) {
             }
             role = existing.role;
           }
-          if (opts.model !== undefined) {
+          if (opts.model !== undefined || opts.displayName !== undefined) {
             if (!opts.platform?.length) {
-              throw new PlanningInputError("--model harus disertai --platform <id>.");
+              throw new PlanningInputError(
+                "--model/--display-name harus disertai --platform <id>.",
+              );
             }
             const platformModels: Partial<Record<PlatformId, string>> = {};
-            const modelValue = opts.model.trim();
+            const platformDisplayNames: Partial<Record<PlatformId, string>> = {};
             for (const platform of opts.platform) {
-              platformModels[platform] = modelValue;
+              if (opts.model !== undefined) platformModels[platform] = opts.model.trim();
+              if (opts.displayName !== undefined) {
+                platformDisplayNames[platform] = normalizeDisplayNameFlag(opts.displayName);
+              }
             }
             const parsed = UpsertPersonaInput.safeParse({
               alias,
               role,
               ...(opts.rule.length > 0 ? { rules: opts.rule } : {}),
               ...(opts.repo ? { repos: opts.repo } : {}),
-              platform_models: platformModels,
+              ...(opts.model !== undefined ? { platform_models: platformModels } : {}),
+              ...(opts.displayName !== undefined
+                ? { platform_display_names: platformDisplayNames }
+                : {}),
             });
             if (!parsed.success) {
               throw new PlanningInputError(
@@ -193,9 +218,22 @@ export function registerPersonaCommands(program: Command) {
             if (opts.json) {
               console.log(JSON.stringify(res, null, 2));
             } else {
-              const modelSummary = opts.platform
-                .map((p) => `${p}=${res.persona.platform_models?.[p] ?? "inherit"}`)
-                .join(", ");
+              const parts: string[] = [];
+              if (opts.model !== undefined) {
+                parts.push(
+                  ...opts.platform.map(
+                    (p) => `${p} model=${res.persona.platform_models?.[p] ?? "inherit"}`,
+                  ),
+                );
+              }
+              if (opts.displayName !== undefined) {
+                parts.push(
+                  ...opts.platform.map(
+                    (p) => `${p} nama=${res.persona.platform_display_names?.[p] ?? "inherit"}`,
+                  ),
+                );
+              }
+              const modelSummary = parts.join(", ");
               console.log(
                 `✓ Persona "${res.persona.alias}" (${res.persona.role}) ${res.created ? "dibuat" : "diperbarui"} untuk proyek ini (${modelSummary}).`,
               );
@@ -203,7 +241,7 @@ export function registerPersonaCommands(program: Command) {
           } else {
             await personaSet(service, alias, role, opts.rule, Boolean(opts.json), opts.repo);
           }
-          if (!opts.noSync) {
+          if (opts.sync !== false) {
             await regenPersonaSubagents(root, service, {
               platforms: opts.platform,
               quiet: Boolean(opts.json),
@@ -219,12 +257,12 @@ export function registerPersonaCommands(program: Command) {
     .option("--json", "Keluaran JSON")
     .option("--no-sync", "Lewati regenerasi stub agen IDE setelah perubahan persona")
     .option(...PLATFORM_OPT)
-    .action((alias: string, opts: { json?: boolean; noSync?: boolean } & PlatformOptions) =>
+    .action((alias: string, opts: { json?: boolean; sync?: boolean } & PlatformOptions) =>
       friendly(async () => {
         const root = await requireRoot();
         const service = await cliService(root);
         await personaRemove(service, alias, Boolean(opts.json));
-        if (!opts.noSync) {
+        if (opts.sync !== false) {
           await regenPersonaSubagents(root, service, {
             platforms: opts.platform,
             quiet: Boolean(opts.json),

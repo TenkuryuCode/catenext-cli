@@ -26,12 +26,32 @@ export const PersonaPlatformModelsSchema = z.partialRecord(
   PersonaModelNameSchema,
 );
 
+/**
+ * Nama tampilan per-platform (1-40 karakter, aman untuk YAML frontmatter).
+ * Alias tetap menjadi ID stabil; nama ini hanya untuk tampilan.
+ */
+export const PersonaDisplayNameSchema = z
+  .string()
+  .min(1)
+  .max(40)
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9 .'-]{0,38}[A-Za-z0-9.'-])?$/, {
+    message:
+      "Display name must be 1-40 chars of letters, digits, space, '.', '-' or an apostrophe; it must start with a letter or digit and not end with a space (no control chars or newlines).",
+  });
+
+/** Nama tampilan per-platform untuk persona (tidak ada = pakai alias). */
+export const PersonaPlatformDisplayNamesSchema = z.partialRecord(
+  PlatformIdSchema,
+  PersonaDisplayNameSchema,
+);
+
 export const PersonaSchema = z.object({
   alias: AgentAliasSchema,
   role: RoleSchema,
   rules: z.array(z.string().min(1).max(300)).max(30),
   repos: PersonaReposSchema.default([]),
   platform_models: PersonaPlatformModelsSchema.optional(),
+  platform_display_names: PersonaPlatformDisplayNamesSchema.optional(),
 });
 export type Persona = z.infer<typeof PersonaSchema>;
 
@@ -63,6 +83,13 @@ export const UpsertPersonaInput = PersonaSchema.extend({
    */
   platform_models: z
     .partialRecord(PlatformIdSchema, z.union([z.literal(""), PersonaModelNameSchema]))
+    .optional(),
+  /**
+   * Tidak dikirim = nama tampilan yang ada dipertahankan.
+   * Nilai "" menghapus nama tampilan untuk platform tersebut.
+   */
+  platform_display_names: z
+    .partialRecord(PlatformIdSchema, z.union([z.literal(""), PersonaDisplayNameSchema]))
     .optional(),
 });
 export const UpsertPersonaOutput = z.object({

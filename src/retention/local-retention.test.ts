@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,6 +19,23 @@ import {
   restoreEpicInProject,
   upsertVersionedEpicSummary,
 } from "./index.js";
+
+function sidecarBytes(dbPath: string, suffix: "-wal" | "-shm"): number {
+  try {
+    return statSync(`${dbPath}${suffix}`).size;
+  } catch {
+    return 0;
+  }
+}
+
+function walBytes(dbPath: string): number {
+  return sidecarBytes(dbPath, "-wal");
+}
+
+/** Main file + WAL + SHM, matching how gcProject measures on-disk size. */
+function diskBytes(dbPath: string): number {
+  return statSync(dbPath).size + walBytes(dbPath) + sidecarBytes(dbPath, "-shm");
+}
 
 it("previews without mutation and restores retained records", () => {
   const db = new DatabaseSync(":memory:");
@@ -197,6 +214,7 @@ it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries,
   const dbPath = join(dir, "catenext.sqlite");
   const db = new DatabaseSync(dbPath);
   try {
+    db.exec("PRAGMA journal_mode=WAL;");
     db.exec(SCHEMA_SQL);
     const p = emptyExtendedProject();
     const epicArchived = { id: randomUUID(), title: "Archived With Summary", description: null };
@@ -262,6 +280,8 @@ it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries,
     expect(dry.deleted_task_events_count).toBe(2);
     expect(dry.purged_embedding_chunks_count).toBe(3);
     expect(dry.vacuumed).toBe(false);
+    expect(dry.reclaimed_bytes).toBe(0);
+    expect(dry.estimated_reclaimed_bytes).toBeGreaterThan(0);
     db.exec("PRAGMA query_only=OFF");
 
     const res = gcProject(db, "p", {
@@ -276,6 +296,15 @@ it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries,
     expect(res.vacuumed).toBe(true);
     expect(res.before_bytes).toBeGreaterThan(0);
     expect(res.after_bytes).toBeGreaterThan(0);
+    // VACUUM in WAL mode must be checkpointed before measuring: otherwise the rebuilt database
+    // sits in the -wal sidecar and after_bytes double-counts it (main file + full WAL copy).
+    expect(walBytes(dbPath)).toBe(0);
+    expect(res.after_bytes).toBe(statSync(dbPath).size);
+    // Real run: the estimate field mirrors the measured reclaim.
+    expect(res.estimated_reclaimed_bytes).toBe(res.reclaimed_bytes);
+    expect(res.reclaimed_bytes).toBe(
+      Math.max(0, (res.before_bytes as number) - (res.after_bytes as number)),
+    );
 
     const archivedRow = db
       .prepare(
@@ -590,6 +619,55 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
         : [],
     ).toContain("UPSTREAM-CONTRACT-DECISION");
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("gcProject before_bytes ignores stale WAL frames and counts match actual changes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "catenext-gc-wal-"));
+  const dbPath = join(dir, "catenext.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("PRAGMA journal_mode=WAL;");
+    db.exec("PRAGMA wal_autocheckpoint=0;");
+    db.exec(SCHEMA_SQL);
+    const p = emptyExtendedProject();
+    const epic = { id: randomUUID(), title: "Arch", description: null };
+    p.epics.push(epic);
+    const task = makeDoneTask(epic.id, "wal-task");
+    p.tasks.push(task);
+    archiveEpicInProject(db, "p", p, epic.id);
+    saveProject(db, "p", p);
+    const insertEvent = db.prepare(
+      "INSERT INTO task_events(project_id,task_id,event,actor,note,created_at) VALUES (?,?,?,?,?,?)",
+    );
+    for (const ev of ["created", "done", "claim", "handoff"]) {
+      insertEvent.run("p", task.id, ev, "be", "x".repeat(2000), "2026-11-29T00:00:00.000Z");
+    }
+
+    // Un-checkpointed WAL inflates the on-disk total well above the main file.
+    expect(walBytes(dbPath)).toBeGreaterThan(0);
+    const inflated = diskBytes(dbPath);
+
+    db.exec("PRAGMA query_only=ON");
+    const dry = gcProject(db, "p", { dry_run: true, compact_history: true, db_file_path: dbPath });
+    db.exec("PRAGMA query_only=OFF");
+    expect(dry.before_bytes).toBeLessThan(inflated);
+    expect(dry.before_bytes).toBe(statSync(dbPath).size);
+    expect(dry.compacted_task_count).toBe(1);
+    expect(dry.deleted_task_events_count).toBe(2);
+    expect(dry.estimated_reclaimed_bytes).toBeGreaterThanOrEqual(4000);
+
+    const res = gcProject(db, "p", { compact_history: true, db_file_path: dbPath });
+    expect(res.compacted_task_count).toBe(1);
+    expect(res.deleted_task_events_count).toBe(2);
+
+    // Second run is a no-op: counts come from .changes, not a stale pre-count.
+    const again = gcProject(db, "p", { compact_history: true, db_file_path: dbPath });
+    expect(again.compacted_task_count).toBe(0);
+    expect(again.deleted_task_events_count).toBe(0);
+  } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

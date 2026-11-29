@@ -241,7 +241,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -487,7 +487,7 @@ describe("SQLite schema migrations", () => {
       expect(res).toEqual({
         fromVersion: 6,
         toVersion: SCHEMA_VERSION,
-        applied: [7, 8, 9, 10, 11, 12, 13],
+        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -730,7 +730,7 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(toLatest).toEqual({
       fromVersion: 9,
       toVersion: SCHEMA_VERSION,
-      applied: [10, 11, 12, 13],
+      applied: [10, 11, 12, 13, 14, 15],
     });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -780,7 +780,11 @@ it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", a
     expect(beforeCols).not.toContain("platform_models_json");
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11, 12, 13] });
+    expect(res).toEqual({
+      fromVersion: 10,
+      toVersion: SCHEMA_VERSION,
+      applied: [11, 12, 13, 14, 15],
+    });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
@@ -822,7 +826,7 @@ it("migrates v11 DB missing retention columns to v12 idempotently", () => {
       "CREATE TABLE epics(id TEXT); INSERT INTO epics VALUES ('e1'); CREATE TABLE tasks(id TEXT); INSERT INTO tasks VALUES ('t1'); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); PRAGMA user_version=11",
     );
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12, 13] });
+    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12, 13, 14, 15] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT id, summary_json, archived_at FROM epics").all()).toEqual([
       { id: "e1", summary_json: null, archived_at: null },
@@ -876,7 +880,7 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
     );
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13] });
+    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13, 14, 15] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const indexes = (
@@ -889,7 +893,6 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
         "idx_epics_project_archived",
         "idx_tasks_project_epic_archived",
         "idx_tasks_project_archived_status",
-        "idx_task_deps_project_task",
         "idx_embedding_chunks_project_model",
       ]),
     );
@@ -913,4 +916,117 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
     db.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe("schema v15 personas.platform_display_names_json", () => {
+  const personaCols = (db: DatabaseSync): string[] =>
+    (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map((c) => c.name);
+
+  it("fresh schema and v14 -> v15 upgrade yield the same personas columns, idempotently", () => {
+    const fresh = new DatabaseSync(":memory:");
+    runSchemaMigrations(fresh);
+    const upgraded = new DatabaseSync(":memory:");
+    runSchemaMigrations(upgraded, { targetVersion: 14 });
+    // Fresh-schema DDL already creates the column; simulate a real v14 database without it.
+    upgraded.exec("ALTER TABLE personas DROP COLUMN platform_display_names_json");
+    expect(personaCols(upgraded)).not.toContain("platform_display_names_json");
+    expect(runSchemaMigrations(upgraded)).toEqual({
+      fromVersion: 14,
+      toVersion: 15,
+      applied: [15],
+    });
+    expect(personaCols(upgraded)).toEqual(personaCols(fresh));
+    expect(personaCols(fresh)).toContain("platform_display_names_json");
+    expect(runSchemaMigrations(upgraded).applied).toEqual([]);
+    fresh.close();
+    upgraded.close();
+  });
+
+  it("roundtrips platform_display_names through saveProject/loadProject", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "catenext-v15-"));
+    const dbPath = join(dir, "state.sqlite");
+    const { projectId } = createV1Database(dbPath);
+    const db = new DatabaseSync(dbPath);
+    try {
+      runSchemaMigrations(db);
+      const project = loadProject(db, projectId);
+      project.personas.push({
+        alias: "be",
+        role: "backend",
+        rules: [],
+        repos: [],
+        platform_display_names: { "claude-code": "Backend Ace" },
+      });
+      saveProject(db, projectId, project);
+      expect(
+        loadProject(db, projectId).personas.find((p) => p.alias === "be")?.platform_display_names,
+      ).toEqual({ "claude-code": "Backend Ace" });
+    } finally {
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("schema v14 graph FK indexes", () => {
+  const GRAPH_INDEXES = [
+    "idx_symbols_file",
+    "idx_edges_from_file",
+    "idx_edges_to_file",
+    "idx_edges_from_symbol",
+    "idx_edges_to_symbol",
+  ];
+  const indexSet = (db: DatabaseSync): Set<string> =>
+    new Set(
+      (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as {
+          name: string;
+        }[]
+      ).map((r) => r.name),
+    );
+
+  it("fresh schema and v13 -> v14 upgrade yield the same graph index set", () => {
+    const fresh = new DatabaseSync(":memory:");
+    runSchemaMigrations(fresh);
+    const upgraded = new DatabaseSync(":memory:");
+    runSchemaMigrations(upgraded, { targetVersion: 13 });
+    upgraded.exec(
+      "CREATE INDEX IF NOT EXISTS idx_files_path ON files(project_id, path); CREATE INDEX IF NOT EXISTS idx_task_deps_project_task ON task_deps(project_id, task_id);",
+    );
+    const res = runSchemaMigrations(upgraded);
+    expect(res).toEqual({ fromVersion: 13, toVersion: SCHEMA_VERSION, applied: [14, 15] });
+    for (const db of [fresh, upgraded]) {
+      const idx = indexSet(db);
+      for (const name of GRAPH_INDEXES) {
+        expect(idx.has(name)).toBe(true);
+      }
+      expect(idx.has("idx_files_path")).toBe(false);
+      expect(idx.has("idx_task_deps_project_task")).toBe(false);
+    }
+    fresh.close();
+    upgraded.close();
+  });
+
+  it("uses indexes for per-file symbol/edge deletes", () => {
+    const db = new DatabaseSync(":memory:");
+    runSchemaMigrations(db);
+    const plan = (sql: string): string =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+        .map((r) => r.detail)
+        .join("\n");
+    expect(plan("DELETE FROM edges WHERE project_id = 'p' AND from_file_id = 1")).toContain(
+      "idx_edges_from_file",
+    );
+    expect(plan("DELETE FROM edges WHERE project_id = 'p' AND to_file_id = 1")).toContain(
+      "idx_edges_to_file",
+    );
+    expect(plan("DELETE FROM symbols WHERE project_id = 'p' AND file_id = 1")).toContain(
+      "idx_symbols_file",
+    );
+    expect(plan("DELETE FROM edges WHERE from_symbol_id = 1")).toContain("idx_edges_from_symbol");
+    expect(plan("UPDATE edges SET to_symbol_id = NULL WHERE to_symbol_id = 1")).toContain(
+      "idx_edges_to_symbol",
+    );
+    db.close();
+  });
 });

@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { chmod } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, join, posix, resolve, win32 } from "node:path";
 import type { ContextSection, McpToolOutput } from "@catenext/shared";
 import type { LocalTask } from "../core/state.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
@@ -88,6 +89,183 @@ export function graphFreshness(
   };
 }
 
+/** POSIX system directories that must never become a workspace root (or contain one). */
+const POSIX_SYSTEM_DIRS = [
+  "/etc",
+  "/private/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/System",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/boot",
+  "/root",
+  "/var/root",
+  "/private/var/root",
+];
+
+/** Home-relative directories holding credentials/config; roots inside them are refused. */
+const SENSITIVE_HOME_DIRS: string[][] = [
+  [".ssh"],
+  [".gnupg"],
+  [".aws"],
+  [".azure"],
+  [".kube"],
+  [".docker"],
+  [".config"],
+  [".password-store"],
+  [".local", "share", "keyrings"],
+  ["Library", "Keychains"],
+];
+
+/**
+ * Windows credential stores below the profile. `AppData` itself is NOT blocked: os.tmpdir()
+ * (`%LOCALAPPDATA%\Temp`) and many tool caches live there and are legitimate roots.
+ */
+const WINDOWS_HOME_DIRS: string[][] = [
+  ["AppData", "Roaming", "Microsoft", "Credentials"],
+  ["AppData", "Roaming", "Microsoft", "Protect"],
+  ["AppData", "Roaming", "Microsoft", "Crypto"],
+  ["AppData", "Roaming", "Microsoft", "SystemCertificates"],
+  ["AppData", "Local", "Microsoft", "Credentials"],
+  ["AppData", "Local", "Microsoft", "Vault"],
+  ["AppData", "Roaming", "gnupg"],
+];
+
+/** Path segments that mark credential stores wherever they live. */
+const SENSITIVE_SEGMENTS = new Set([".ssh", ".gnupg", ".aws", ".kube", ".password-store"]);
+
+/** Injectable environment for the root policy (tests cover win32 rules on any host). */
+export interface RootPolicyEnv {
+  platform?: NodeJS.Platform;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Canonicalizer; defaults to realpathSync.native (expands 8.3 short names on Windows). */
+  realpath?: (path: string) => string;
+}
+
+function windowsSystemDirs(env: NodeJS.ProcessEnv, home: string): string[] {
+  const drive = win32.parse(win32.resolve(home)).root || "C:\\";
+  const pick = (...keys: string[]) => keys.map((k) => env[k]).filter((v): v is string => !!v);
+  return [
+    ...pick("SystemRoot", "windir"),
+    win32.join(drive, "Windows"),
+    ...pick("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"),
+    win32.join(drive, "Program Files"),
+    win32.join(drive, "Program Files (x86)"),
+    ...pick("ProgramData", "ALLUSERSPROFILE"),
+    win32.join(drive, "ProgramData"),
+  ];
+}
+
+function windowsCredentialDirs(env: NodeJS.ProcessEnv): string[] {
+  const out: string[] = [];
+  if (env.APPDATA) {
+    for (const leaf of ["Credentials", "Protect", "Crypto", "SystemCertificates"]) {
+      out.push(win32.join(env.APPDATA, "Microsoft", leaf));
+    }
+    out.push(win32.join(env.APPDATA, "gnupg"));
+  }
+  if (env.LOCALAPPDATA) {
+    out.push(win32.join(env.LOCALAPPDATA, "Microsoft", "Credentials"));
+    out.push(win32.join(env.LOCALAPPDATA, "Microsoft", "Vault"));
+  }
+  return out;
+}
+
+function defaultRealpath(p: string): string {
+  return realpathSync.native(p);
+}
+
+/**
+ * Pure path policy (no existence requirement): refuse filesystem roots, $HOME and its
+ * ancestors, credential stores and OS directories. Runs before any existence check so the
+ * error code for a sensitive path is always `permission_denied`.
+ */
+export function assertRootPathPolicy(path: string, options: string | RootPolicyEnv = {}): void {
+  const opts: RootPolicyEnv = typeof options === "string" ? { home: options } : options;
+  const platform = opts.platform ?? process.platform;
+  const isWin = platform === "win32";
+  const p = isWin ? win32 : posix;
+  const env = opts.env ?? process.env;
+  const realpath = opts.realpath ?? defaultRealpath;
+  const foldCase = isWin || platform === "darwin";
+  const norm = (s: string) => (foldCase ? s.toLowerCase() : s);
+  const canon = (s: string) => {
+    try {
+      return realpath(s);
+    } catch {
+      return s;
+    }
+  };
+  const isWithin = (child: string, parent: string): boolean => {
+    const rel = p.relative(norm(parent), norm(child));
+    // Different drive/UNC share on win32 yields an absolute path: not within.
+    if (p.isAbsolute(rel)) return false;
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${p.sep}`));
+  };
+
+  const home = p.resolve(opts.home ?? homedir());
+  const candidates = [...new Set([p.resolve(path), p.resolve(canon(path))])];
+  const homes = [...new Set([home, p.resolve(canon(home))])];
+  const homeDirs = isWin ? [...SENSITIVE_HOME_DIRS, ...WINDOWS_HOME_DIRS] : SENSITIVE_HOME_DIRS;
+  const systemDirs = isWin ? windowsSystemDirs(env, home) : POSIX_SYSTEM_DIRS;
+  const absoluteSensitive = isWin ? windowsCredentialDirs(env) : [];
+  const expand = (dirs: string[]) => [
+    ...new Set(dirs.flatMap((d) => [p.resolve(d), p.resolve(canon(d))])),
+  ];
+  const system = expand(systemDirs);
+  const sensitive = expand(absoluteSensitive);
+
+  for (const candidate of candidates) {
+    if (p.parse(candidate).root === candidate) {
+      fail("permission_denied", `Root path must not be a filesystem root: ${path}`);
+    }
+    for (const h of homes) {
+      if (isWithin(h, candidate)) {
+        fail(
+          "permission_denied",
+          `Root path must not be the home directory or its parent: ${path}`,
+        );
+      }
+      for (const segs of homeDirs) {
+        if (isWithin(candidate, p.join(h, ...segs))) {
+          fail("permission_denied", `Root path is inside a sensitive directory: ${path}`);
+        }
+      }
+    }
+    for (const dir of sensitive) {
+      if (isWithin(candidate, dir)) {
+        fail("permission_denied", `Root path is inside a sensitive directory: ${path}`);
+      }
+    }
+    for (const dir of system) {
+      if (isWithin(candidate, dir)) {
+        fail("permission_denied", `Root path is inside a system directory: ${path}`);
+      }
+    }
+    if (candidate.split(isWin ? /[\\/]/ : "/").some((s) => SENSITIVE_SEGMENTS.has(norm(s)))) {
+      fail("permission_denied", `Root path is inside a sensitive directory: ${path}`);
+    }
+  }
+}
+
+/**
+ * Workspace root policy: {@link assertRootPathPolicy} plus the requirement that the path is a
+ * git working tree (`.git` dir or worktree file).
+ */
+export function assertAllowedWorkspaceRoot(
+  path: string,
+  options: string | RootPolicyEnv = {},
+): void {
+  assertRootPathPolicy(path, options);
+  if (!existsSync(join(path, ".git"))) {
+    fail("invalid_input", `Root path must be a git repository (missing .git): ${path}`);
+  }
+}
+
 export function manageRoots(
   wf: WorkflowContext,
   input: Parsed<"manage_roots">,
@@ -111,6 +289,8 @@ export function manageRoots(
   }
   if (input.action === "add") {
     const path = input.path ? resolve(input.path) : fail("invalid_input", "path required for add");
+    // Sensitivity first: a blocked location reports permission_denied whether or not it exists.
+    assertRootPathPolicy(path);
     let lstat: ReturnType<typeof lstatSync>;
     try {
       lstat = lstatSync(path);
@@ -131,6 +311,7 @@ export function manageRoots(
     if (!stat.isDirectory()) {
       fail("invalid_input", `Root path must be a directory: ${path}`);
     }
+    assertAllowedWorkspaceRoot(path);
     if (wf.project.workspace_roots.some((root) => root.path === path)) {
       fail("already_exists", "Root path already registered.");
     }

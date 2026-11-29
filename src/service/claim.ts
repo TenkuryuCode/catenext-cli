@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { McpToolOutput } from "@catenext/shared";
-import { allowsRepo } from "../core/state.js";
+import { allowsRepo, type LocalTask } from "../core/state.js";
 import { assertDescends, assertRunCheckout, localCommit } from "../epic-run/git.js";
 import { assertRunHealthy, readRun, runBranch, runPrefix } from "../epic-run/index.js";
 import { type PreparedReviewResult, prepareReviewPullRequest } from "../review/workflow.js";
@@ -11,6 +11,24 @@ import { advance, claimable, leaseEnd, leaseKey, returnClaim } from "./lease.js"
 import { findPersona } from "./personas.js";
 import { readyByDeps } from "./tasks.js";
 import { fail, type Parsed, type WorkflowContext } from "./types.js";
+
+function returnExpiredLease(wf: WorkflowContext, task: LocalTask): void {
+  const expired = task.lease;
+  if (!expired) return;
+  const returnedStatus = returnClaim(task);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "lease_expired",
+    actor: "system",
+    note: expired.alias ? `expired lease (${expired.alias})` : "expired lease",
+    detail: {
+      from: "IN_PROGRESS",
+      to: returnedStatus,
+      repo: expired.repo,
+      expired_at: expired.expiresAt,
+    },
+  });
+}
 
 export function reviewPullRequest(
   wf: WorkflowContext,
@@ -63,22 +81,7 @@ export function claimTask(
   const persona = alias ? findPersona(wf.project, alias) : undefined;
   const owner = task.persona ? findPersona(wf.project, task.persona) : undefined;
   // Lease expired boleh diambil alih; holder lama kehilangan hak lewat lease_id baru.
-  if (task.lease && Date.parse(task.lease.expiresAt) <= wf.now) {
-    const expired = task.lease;
-    const returnedStatus = returnClaim(task);
-    wf.recordEvent({
-      task_id: task.id,
-      event: "lease_expired",
-      actor: "system",
-      note: expired.alias ? `expired lease (${expired.alias})` : "expired lease",
-      detail: {
-        from: "IN_PROGRESS",
-        to: returnedStatus,
-        repo: expired.repo,
-        expired_at: expired.expiresAt,
-      },
-    });
-  }
+  if (task.lease && Date.parse(task.lease.expiresAt) <= wf.now) returnExpiredLease(wf, task);
   if (task.lease) {
     fail(
       task.lease.repo === wf.repo ? "already_claimed" : "task_locked",
@@ -115,6 +118,12 @@ export function claimTask(
   for (const other of wf.tasks.values()) {
     if (other.id === task.id) continue;
     if (other.lease?.repo === wf.repo && (!worktree || !other.lease.worktree)) {
+      // Lease kedaluwarsa dibiarkan (handoff terlambat tetap sah) sampai claim baru
+      // benar-benar membutuhkannya; saat itu dikembalikan dengan event lease_expired.
+      if (Date.parse(other.lease.expiresAt) <= wf.now) {
+        returnExpiredLease(wf, other);
+        continue;
+      }
       fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, { task_id: other.id });
     }
     if (worktree && other.lease?.worktree?.session === worktree.session_id)

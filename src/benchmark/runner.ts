@@ -45,11 +45,9 @@ async function findFallbackSourceFile(root: string, depth = 0): Promise<string |
   return undefined;
 }
 
+/** Server emits compact JSON text alongside structuredContent (since 0.21.1); no "ok" placeholder. */
 function extractResultText(r: CallToolResult): string {
-  const t = r.content.flatMap((i) => (i.type === "text" ? [i.text] : []));
-  return r.structuredContent && (!t.length || t.every((x) => x === "ok"))
-    ? JSON.stringify(r.structuredContent)
-    : t.join("\n");
+  return r.content.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("\n");
 }
 
 function extractPaths(raw: unknown): string[] {

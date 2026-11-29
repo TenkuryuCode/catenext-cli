@@ -1,8 +1,29 @@
 import { BRIEF_LIMITS, briefText } from "@catenext/shared";
 import { scrubText } from "../core/scrubber.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
-import { readWorktreeOverlapHint } from "../worktrees/index.js";
+import { countPrunableWorktrees, readWorktreeOverlapHint } from "../worktrees/index.js";
 import type { ServiceContext, SessionBriefHintSnapshot } from "./types.js";
+
+/**
+ * Bounded prune-hint scan. On timeout the scan is aborted (killing its Git children) and awaited,
+ * so nothing is left running after the brief returns. A leaked child keeps its cwd/handles in the
+ * project directory, which makes removing that directory fail with EBUSY on Windows.
+ */
+export async function readPrunableHint(
+  count: (signal: AbortSignal) => Promise<number>,
+  timeoutMs = 1500,
+): Promise<number> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await count(controller.signal);
+  } catch {
+    return 0; // Prune hint is optional (timeout, abort, or Git failure).
+  } finally {
+    clearTimeout(timer);
+    controller.abort(); // No-op when finished; guarantees nothing stays in flight on any path.
+  }
+}
 
 export async function sessionBriefHints(
   ctx: ServiceContext,
@@ -43,6 +64,17 @@ export async function sessionBriefHints(
     } catch {
       // Worktree hints are optional, even if the scanner fails unexpectedly.
     }
+  }
+  const prunable = await readPrunableHint((signal) =>
+    countPrunableWorktrees({ root: ctx.repoRoot, config: ctx.config, signal }),
+  );
+  if (prunable > 0) {
+    hints.push(
+      briefText(
+        `${prunable} clean merged worktree(s) can be removed — run \`catenext worktree prune --merged\`.`,
+        BRIEF_LIMITS.line,
+      ),
+    );
   }
   if (snapshot.scopeOverlaps && snapshot.scopeOverlaps.length > 0) {
     const files = snapshot.scopeOverlaps.slice(0, 3).map((o) => scrubText(o.path));

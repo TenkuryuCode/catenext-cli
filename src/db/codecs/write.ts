@@ -1,7 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LocalProject } from "../../core/state.js";
 import { hasEpicSummaryFtsTable, syncEpicSummaryFts } from "./fts.js";
-import { serializePlatformModels, serializeTask, tableColumnNames } from "./schema.js";
+import {
+  serializePlatformDisplayNames,
+  serializePlatformModels,
+  serializeTask,
+  tableColumnNames,
+} from "./schema.js";
 import { prepareInsertTask, runInsertTask } from "./write-tasks.js";
 
 export { saveProjectDiff } from "./write-diff.js";
@@ -57,17 +62,30 @@ export function saveProject(db: DatabaseSync, projectId: string, project: LocalP
     }
   }
 
-  const hasPlatformModelsCol = tableColumnNames(db, "personas").has("platform_models_json");
+  const personaCols = tableColumnNames(db, "personas");
+  const hasPlatformModelsCol = personaCols.has("platform_models_json");
+  const hasDisplayNamesCol = personaCols.has("platform_display_names_json");
   const insertPersona = db.prepare(
-    hasPlatformModelsCol
-      ? "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json) VALUES (?, ?, ?, ?, ?)"
-      : "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
+    hasDisplayNamesCol
+      ? "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json, platform_display_names_json) VALUES (?, ?, ?, ?, ?, ?)"
+      : hasPlatformModelsCol
+        ? "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json) VALUES (?, ?, ?, ?, ?)"
+        : "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
   );
   const insertPersonaRepo = db.prepare(
     "INSERT INTO persona_repos (project_id, alias, repo) VALUES (?, ?, ?)",
   );
   for (const persona of project.personas) {
-    if (hasPlatformModelsCol) {
+    if (hasDisplayNamesCol) {
+      insertPersona.run(
+        projectId,
+        persona.alias,
+        persona.role,
+        JSON.stringify(persona.rules),
+        serializePlatformModels(persona.platform_models),
+        serializePlatformDisplayNames(persona.platform_display_names),
+      );
+    } else if (hasPlatformModelsCol) {
       insertPersona.run(
         projectId,
         persona.alias,

@@ -1,5 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import { type Persona, PersonaPlatformModelsSchema } from "@catenext/shared";
+import {
+  type Persona,
+  PersonaPlatformDisplayNamesSchema,
+  PersonaPlatformModelsSchema,
+} from "@catenext/shared";
 import {
   type LocalProject,
   type LocalTask,
@@ -58,10 +62,11 @@ export function documentsSelectSql(db: DatabaseSync): string {
 }
 
 export function personasSelectSql(db: DatabaseSync): string {
-  const base = "alias, role, rules_json";
-  return tableColumnNames(db, "personas").has("platform_models_json")
-    ? `${base}, platform_models_json`
-    : base;
+  const cols = tableColumnNames(db, "personas");
+  let sql = "alias, role, rules_json";
+  if (cols.has("platform_models_json")) sql += ", platform_models_json";
+  if (cols.has("platform_display_names_json")) sql += ", platform_display_names_json";
+  return sql;
 }
 
 export function parsePlatformModels(raw: unknown): Persona["platform_models"] | undefined {
@@ -76,6 +81,29 @@ export function parsePlatformModels(raw: unknown): Persona["platform_models"] | 
 export function serializePlatformModels(platformModels: Persona["platform_models"]): string | null {
   if (!platformModels) return null;
   const entries = Object.entries(platformModels).filter(
+    ([, value]) => typeof value === "string" && value.length > 0,
+  );
+  if (entries.length === 0) return null;
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
+export function parsePlatformDisplayNames(
+  raw: unknown,
+): Persona["platform_display_names"] | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined;
+  const parsedJson = parseJson<unknown>(raw, null);
+  if (!parsedJson) return undefined;
+  const validated = PersonaPlatformDisplayNamesSchema.safeParse(parsedJson);
+  if (!validated.success) return undefined;
+  return Object.keys(validated.data).length > 0 ? validated.data : undefined;
+}
+
+export function serializePlatformDisplayNames(
+  names: Persona["platform_display_names"],
+): string | null {
+  if (!names) return null;
+  const entries = Object.entries(names).filter(
     ([, value]) => typeof value === "string" && value.length > 0,
   );
   if (entries.length === 0) return null;

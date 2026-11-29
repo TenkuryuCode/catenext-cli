@@ -33,10 +33,11 @@ export function listPersonas(wf: WorkflowContext): McpToolOutput<"list_personas"
   };
 }
 
-function mergePlatformModels(
-  existing: Persona["platform_models"] | undefined,
-  incoming: Parsed<"upsert_persona">["platform_models"],
-): Persona["platform_models"] | undefined {
+function mergePlatformMap(
+  existing: Partial<Record<PlatformId, string>> | undefined,
+  incoming: Partial<Record<PlatformId, string>> | undefined,
+  clearOnInherit = true,
+): Partial<Record<PlatformId, string>> | undefined {
   if (incoming === undefined) {
     return existing && Object.keys(existing).length > 0 ? { ...existing } : undefined;
   }
@@ -47,7 +48,7 @@ function mergePlatformModels(
   ][]) {
     if (raw === undefined) continue;
     const trimmed = raw === null ? "" : raw.trim();
-    if (trimmed.length === 0 || trimmed === "inherit") {
+    if (trimmed.length === 0 || (clearOnInherit && trimmed === "inherit")) {
       delete merged[platform];
     } else {
       merged[platform] = trimmed;
@@ -67,17 +68,24 @@ export function upsertPersona(
     if (!allowed) fail("permission_denied", "upsert_persona requires edit permission.");
   }
   const existing = wf.project.personas.find((p) => p.alias === input.alias);
-  const platformModels = mergePlatformModels(existing?.platform_models, input.platform_models);
+  const platformModels = mergePlatformMap(existing?.platform_models, input.platform_models);
+  const platformDisplayNames = mergePlatformMap(
+    existing?.platform_display_names,
+    input.platform_display_names,
+    false,
+  );
   const persona: Persona = {
     alias: input.alias,
     role: input.role,
     rules: input.rules ?? existing?.rules ?? [],
     repos: [...new Set(input.repos ?? existing?.repos ?? [])],
     ...(platformModels ? { platform_models: platformModels } : {}),
+    ...(platformDisplayNames ? { platform_display_names: platformDisplayNames } : {}),
   };
   if (existing) {
     Object.assign(existing, persona);
     if (!platformModels) delete existing.platform_models;
+    if (!platformDisplayNames) delete existing.platform_display_names;
     for (const task of wf.tasks.values()) {
       if (task.persona === persona.alias && task.status !== "DONE") task.role = persona.role;
     }

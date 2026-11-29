@@ -14,6 +14,7 @@ import {
   hydrateTaskRow,
   parseEpicSummary,
   parseJson,
+  parsePlatformDisplayNames,
   parsePlatformModels,
   personasSelectSql,
   tasksSelectSql,
@@ -69,6 +70,7 @@ export function loadProjectState(
     role: string;
     rules_json: string;
     platform_models_json?: string | null;
+    platform_display_names_json?: string | null;
   }[];
   const repoRows = db
     .prepare("SELECT alias, repo FROM persona_repos WHERE project_id = ?")
@@ -81,12 +83,14 @@ export function loadProjectState(
   }
   project.personas = personaRows.map((row) => {
     const platformModels = parsePlatformModels(row.platform_models_json);
+    const platformDisplayNames = parsePlatformDisplayNames(row.platform_display_names_json);
     return {
       alias: row.alias,
       role: row.role,
       rules: parseJson<string[]>(row.rules_json, []),
       repos: reposByAlias.get(row.alias) ?? [],
       ...(platformModels ? { platform_models: platformModels } : {}),
+      ...(platformDisplayNames ? { platform_display_names: platformDisplayNames } : {}),
     };
   });
 

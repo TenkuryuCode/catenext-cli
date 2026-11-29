@@ -15,9 +15,11 @@ import {
   CLAUDE_DENY_RULES,
   CLAUDE_DENY_RULES_RETIRED,
   CLAUDE_ENABLED_SERVERS,
+  CLAUDE_SHARED_ASK_RULES,
   isManagedAskRule,
   isManagedPermissionRule,
   isManagedServerName,
+  isManagedSharedAskRule,
 } from "./rules.js";
 
 export const CLAUDE_LOCAL_SETTINGS = ".claude/settings.local.json";
@@ -69,7 +71,10 @@ export const MANAGED_LISTS: Record<ClaudeSettingsFile, readonly ManagedList[]> =
     { id: "allow", desired: CLAUDE_ALLOW_RULES, managed: isManagedPermissionRule },
     { id: "ask", desired: CLAUDE_ASK_RULES, managed: isManagedAskRule },
   ],
-  shared: [{ id: "deny", desired: CLAUDE_DENY_RULES, managed: (value) => DENY_MANAGED.has(value) }],
+  shared: [
+    { id: "deny", desired: CLAUDE_DENY_RULES, managed: (value) => DENY_MANAGED.has(value) },
+    { id: "ask", desired: CLAUDE_SHARED_ASK_RULES, managed: isManagedSharedAskRule },
+  ],
 };
 
 export const listLabel = (id: ListId): string =>

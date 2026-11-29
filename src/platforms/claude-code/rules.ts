@@ -90,6 +90,18 @@ export const CLAUDE_ASK_RULES: readonly string[] = [
   ...CLAUDE_ASK_BASH_RULES,
 ];
 
+/**
+ * Shared `.claude/settings.json` `permissions.ask`: the Bash approve rules again, so the host
+ * permission prompt also applies where the git-ignored local file is absent (fresh clones,
+ * worktrees). Ask beats allow in Claude Code, so a broad user allow cannot silence it.
+ */
+export const CLAUDE_SHARED_ASK_RULES: readonly string[] = [...CLAUDE_ASK_BASH_RULES];
+
+/** Shared `ask` managed matcher: only the exact Bash approve rules (MCP rules stay local). */
+export function isManagedSharedAskRule(rule: string): boolean {
+  return CLAUDE_ASK_BASH_RULES.includes(rule);
+}
+
 /** Shared `.claude/settings.json` `permissions.deny`, exact strings (matrix order). */
 export const CLAUDE_DENY_RULES: readonly string[] = [
   "Bash(catenext epic run start *)",

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readResource } from "../mcp/handlers/resources.js";
 import { createToolInvoker } from "../mcp/handlers/tools.js";
-import { scrubDeep, scrubText } from "./scrubber.js";
+import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep, scrubText } from "./scrubber.js";
 
 describe("scrubText", () => {
   it.each([
@@ -309,5 +309,48 @@ describe("embedding chunk secret scrubbing", () => {
     expect(counts.google_api_key).toBeGreaterThanOrEqual(1);
     expect(counts.bearer_token).toBe(1);
     expect(counts.assignment).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("URL credentials in exempted (skip-key) fields", () => {
+  const pw = ["s3cr3t", "Passw0rd", "xyz"].join("-");
+  const gh = `ghp_${"a".repeat(36)}`;
+
+  it("redacts user:password in url/branch/path even though the key is skipped", () => {
+    const input = {
+      url: `https://deploy:${pw}@git.example.com/org/repo.git`,
+      git_branch: "security/hardening",
+      path: `/repo/https://bot:${pw}@host/x`,
+      task_id: "2ac52574-fda5-4821-ad40-6f4e62ad8f54",
+    };
+    const result = scrubDeep(input, DEFAULT_SCRUB_SKIP_KEYS);
+    expect(result.value.url).toBe(
+      "https://deploy:[REDACTED:url_password]@git.example.com/org/repo.git",
+    );
+    expect(result.value.path).toBe("/repo/https://bot:[REDACTED:url_password]@host/x");
+    expect(result.value.git_branch).toBe("security/hardening");
+    expect(result.value.task_id).toBe(input.task_id);
+    expect(JSON.stringify(result.value)).not.toContain(pw);
+    expect(result.redactions.url_password).toBe(2);
+  });
+
+  it("redacts token-only userinfo but keeps plain usernames like git@", () => {
+    const result = scrubDeep(
+      {
+        url: `https://${gh}@github.com/org/repo.git`,
+        ref: "ssh://git@github.com/org/repo.git",
+        head_sha: "0123456789abcdef0123456789abcdef01234567",
+      },
+      DEFAULT_SCRUB_SKIP_KEYS,
+    );
+    expect(result.value.url).toBe("https://[REDACTED:url_password]@github.com/org/repo.git");
+    expect(result.value.ref).toBe("ssh://git@github.com/org/repo.git");
+    expect(result.value.head_sha).toBe("0123456789abcdef0123456789abcdef01234567");
+    expect(result.total).toBe(1);
+  });
+
+  it("still leaves non-URL secret-looking values in skipped keys untouched", () => {
+    const value = "/tmp/token_sk_live_abcdefghijklmnop/repo";
+    expect(scrubDeep({ path: value }, DEFAULT_SCRUB_SKIP_KEYS).value.path).toBe(value);
   });
 });

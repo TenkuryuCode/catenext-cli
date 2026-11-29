@@ -353,4 +353,37 @@ describe("LocalService task workflows", () => {
       mono.callTool("release_task", { task_id: id("a"), lease_id: aLease }),
     ).rejects.toMatchObject({ code: "not_lock_holder" });
   });
+
+  it("auto-returns an expired foreign lease on repo_busy; late handoff survives until then", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { id } = await ctx.draft([plan("a"), plan("b"), plan("c")]);
+    for (const ref of ["a", "b", "c"]) await ctx.manage("approve_plan", id(ref));
+    const a = await ctx.service.callTool("claim_task", { task_id: id("a") });
+    await expect(ctx.service.callTool("claim_task", { task_id: id("b") })).rejects.toMatchObject({
+      code: "repo_busy",
+    });
+    clock.mockReturnValue(start + LOCK_LEASE_MS);
+    // Late handoff by the owner still works while nobody replaced the lease.
+    await ctx.service.callTool("complete_handoff", {
+      task_id: id("a"),
+      lease_id: a.lease_id,
+      handoff_summary: handoff(),
+    });
+    const c = await ctx.service.callTool("claim_task", { task_id: id("c") });
+    clock.mockReturnValue(start + 2 * LOCK_LEASE_MS);
+    // Crashed session on c: expired lease must not block b; c is returned to TODO.
+    const b = await ctx.service.callTool("claim_task", { task_id: id("b") });
+    expect(b.lease_id).toBeDefined();
+    expect(c.lease_id).not.toBe(b.lease_id);
+    expect(await ctx.service.callTool("get_project_board", { status: ["TODO"] })).toMatchObject({
+      tasks: [{ id: id("c") }],
+    });
+    await expect(
+      ctx.service.callTool("complete_handoff", {
+        task_id: id("c"),
+        lease_id: c.lease_id,
+        handoff_summary: handoff(),
+      }),
+    ).rejects.toBeDefined();
+  });
 });

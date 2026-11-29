@@ -54,6 +54,19 @@ function buildFtsMatchQuery(query: string): string | null {
   return clauses.join(" AND ");
 }
 
+export type WriteLockFn = <T>(run: () => Promise<T> | T) => Promise<T>;
+
+export interface SyncCodeSearchOptions {
+  /** Serializes short write sections with other writers. Walk/hash run outside it. Default: no lock. */
+  withWriteLock?: WriteLockFn;
+  /** Max rows applied per locked write section. */
+  batchSize?: number;
+  /** Test seam: invoked right before each root walk begins (never while a lock is held). */
+  onWalk?: () => void;
+}
+
+const SYNC_WRITE_BATCH = 200;
+
 export async function syncCodeSearchIndex(
   db: DatabaseSync,
   projectId: string,
@@ -61,7 +74,12 @@ export async function syncCodeSearchIndex(
   roots: RegisteredRoot[],
   maxFileBytes: number,
   useFts: boolean,
+  options: SyncCodeSearchOptions = {},
 ): Promise<boolean> {
+  const locked: WriteLockFn = options.withWriteLock ?? (async (run) => await run());
+  const batchSize = Math.max(1, Math.floor(options.batchSize ?? SYNC_WRITE_BATCH));
+
+  // Phase 1 (no lock): walk + hash files and build the change set from a read of current rows.
   const targets = await collectRootTargets(root, roots);
   const existingRows = db
     .prepare(
@@ -71,11 +89,17 @@ export async function syncCodeSearchIndex(
   const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
 
   const activePaths = new Set<string>();
-  const mtimeOnlyUpdates: Array<{ id: number; rootId: string | null; mtimeMs: number }> = [];
+  const mtimeOnlyUpdates: Array<{
+    id: number;
+    oldSha: string;
+    rootId: string | null;
+    mtimeMs: number;
+  }> = [];
   const inserts: PendingSearchDoc[] = [];
-  const updates: Array<PendingSearchDoc & { id: number }> = [];
+  const updates: Array<PendingSearchDoc & { id: number; oldSha: string }> = [];
 
   for (const target of targets) {
+    options.onWalk?.();
     const { realRoot, files } = await walkWorkspaceFiles(target.absRoot, {
       extensions: TEXT_EXT,
       skipDirs: DEFAULT_SKIP_DIRS,
@@ -102,96 +126,109 @@ export async function syncCodeSearchIndex(
 
       const rawSha = sha256(rawText);
       if (existing && existing.sha256 === rawSha) {
-        mtimeOnlyUpdates.push({ id: existing.id, rootId: target.rootId, mtimeMs: file.mtimeMs });
+        mtimeOnlyUpdates.push({
+          id: existing.id,
+          oldSha: existing.sha256,
+          rootId: target.rootId,
+          mtimeMs: file.mtimeMs,
+        });
         continue;
       }
 
       const sanitized = scrubText(rawText);
       const tokens = buildSearchTokens(displayPath, sanitized);
-      if (!existing) {
-        inserts.push({
-          rootId: target.rootId,
-          displayPath,
-          sha: rawSha,
-          mtimeMs: file.mtimeMs,
-          content: sanitized,
-          tokens,
-        });
-      } else {
-        updates.push({
-          id: existing.id,
-          rootId: target.rootId,
-          displayPath,
-          sha: rawSha,
-          mtimeMs: file.mtimeMs,
-          content: sanitized,
-          tokens,
-        });
-      }
+      const doc: PendingSearchDoc = {
+        rootId: target.rootId,
+        displayPath,
+        sha: rawSha,
+        mtimeMs: file.mtimeMs,
+        content: sanitized,
+        tokens,
+      };
+      if (!existing) inserts.push(doc);
+      else updates.push({ ...doc, id: existing.id, oldSha: existing.sha256 });
     }
   }
 
-  const deletedIds: number[] = [];
+  const deleted: Array<{ id: number; oldSha: string }> = [];
   for (const row of existingRows) {
-    if (!activePaths.has(row.path)) deletedIds.push(row.id);
+    if (!activePaths.has(row.path)) deleted.push({ id: row.id, oldSha: row.sha256 });
   }
 
+  // Phase 2 (short locked sections): apply the change set per batch, re-checking freshness
+  // inside the lock so a concurrent writer's newer row is never clobbered by a stale plan.
   let ftsEnabled = useFts;
-  if (ftsEnabled && !hasCodeSearchFts(db)) {
-    ftsEnabled = tryEnableCodeSearchFts(db);
-  }
-
-  runInTx(db, "code_search_sync", () => {
+  await locked(() => {
+    if (ftsEnabled && !hasCodeSearchFts(db)) {
+      ftsEnabled = tryEnableCodeSearchFts(db);
+    }
     db.prepare(
       "INSERT INTO projects (id, created_at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
     ).run(projectId, new Date().toISOString());
+  });
 
-    const deleteFtsRow = ftsEnabled
-      ? db.prepare("DELETE FROM code_search_fts WHERE rowid = ?")
-      : null;
-    const insertFtsRow = ftsEnabled
-      ? db.prepare("INSERT INTO code_search_fts (rowid, path, content, tokens) VALUES (?, ?, ?, ?)")
-      : null;
-
-    const deleteFile = db.prepare("DELETE FROM code_search_files WHERE project_id = ? AND id = ?");
-    const updateMtime = db.prepare(
-      "UPDATE code_search_files SET root_id = ?, mtime_ms = ? WHERE id = ?",
-    );
-    const updateFile = db.prepare(
-      "UPDATE code_search_files SET root_id = ?, sha256 = ?, mtime_ms = ?, content = ? WHERE id = ?",
-    );
-    const insertFile = db.prepare(
-      "INSERT INTO code_search_files (project_id, root_id, path, sha256, mtime_ms, content) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+  const applyBatch = (name: string, fn: (s: SyncStatements) => void) =>
+    locked(() =>
+      runInTx(db, name, () => {
+        fn(prepareSyncStatements(db, ftsEnabled));
+      }),
     );
 
-    for (const id of deletedIds) {
-      deleteFtsRow?.run(id);
-      deleteFile.run(projectId, id);
-    }
+  const chunks = <T>(items: T[]): T[][] => {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += batchSize) out.push(items.slice(i, i + batchSize));
+    return out;
+  };
 
-    for (const item of mtimeOnlyUpdates) {
-      updateMtime.run(item.rootId, item.mtimeMs, item.id);
-    }
+  for (const batch of chunks(deleted)) {
+    await applyBatch("code_search_sync_del", (s) => {
+      for (const item of batch) {
+        if (!s.isFresh(item.id, item.oldSha)) continue;
+        s.deleteFts?.run(item.id);
+        s.deleteFile.run(projectId, item.id);
+      }
+    });
+  }
 
-    for (const item of inserts) {
-      const row = insertFile.get(
-        projectId,
-        item.rootId,
-        item.displayPath,
-        item.sha,
-        item.mtimeMs,
-        item.content,
-      ) as { id: number };
-      insertFtsRow?.run(row.id, item.displayPath, item.content, item.tokens);
-    }
+  for (const batch of chunks(mtimeOnlyUpdates)) {
+    await applyBatch("code_search_sync_mtime", (s) => {
+      for (const item of batch) {
+        if (!s.isFresh(item.id, item.oldSha)) continue;
+        s.updateMtime.run(item.rootId, item.mtimeMs, item.id);
+      }
+    });
+  }
 
-    for (const item of updates) {
-      updateFile.run(item.rootId, item.sha, item.mtimeMs, item.content, item.id);
-      deleteFtsRow?.run(item.id);
-      insertFtsRow?.run(item.id, item.displayPath, item.content, item.tokens);
-    }
+  for (const batch of chunks(inserts)) {
+    await applyBatch("code_search_sync_ins", (s) => {
+      for (const item of batch) {
+        if (s.pathExists.get(projectId, item.displayPath)) continue;
+        const row = s.insertFile.get(
+          projectId,
+          item.rootId,
+          item.displayPath,
+          item.sha,
+          item.mtimeMs,
+          item.content,
+        ) as { id: number };
+        s.insertFts?.run(row.id, item.displayPath, item.content, item.tokens);
+      }
+    });
+  }
 
-    if (ftsEnabled && insertFtsRow) {
+  for (const batch of chunks(updates)) {
+    await applyBatch("code_search_sync_upd", (s) => {
+      for (const item of batch) {
+        if (!s.isFresh(item.id, item.oldSha)) continue;
+        s.updateFile.run(item.rootId, item.sha, item.mtimeMs, item.content, item.id);
+        s.deleteFts?.run(item.id);
+        s.insertFts?.run(item.id, item.displayPath, item.content, item.tokens);
+      }
+    });
+  }
+
+  if (ftsEnabled) {
+    await applyBatch("code_search_sync_fts", (s) => {
       const missingFts = db
         .prepare(
           `SELECT f.id, f.path, f.content
@@ -201,12 +238,38 @@ export async function syncCodeSearchIndex(
         )
         .all(projectId) as Array<{ id: number; path: string; content: string }>;
       for (const row of missingFts) {
-        insertFtsRow.run(row.id, row.path, row.content, buildSearchTokens(row.path, row.content));
+        s.insertFts?.run(row.id, row.path, row.content, buildSearchTokens(row.path, row.content));
       }
-    }
-  });
+    });
+  }
 
   return ftsEnabled;
+}
+
+type SyncStatements = ReturnType<typeof prepareSyncStatements>;
+
+function prepareSyncStatements(db: DatabaseSync, ftsEnabled: boolean) {
+  const shaById = db.prepare("SELECT sha256 FROM code_search_files WHERE id = ?");
+  return {
+    deleteFts: ftsEnabled ? db.prepare("DELETE FROM code_search_fts WHERE rowid = ?") : null,
+    insertFts: ftsEnabled
+      ? db.prepare("INSERT INTO code_search_fts (rowid, path, content, tokens) VALUES (?, ?, ?, ?)")
+      : null,
+    deleteFile: db.prepare("DELETE FROM code_search_files WHERE project_id = ? AND id = ?"),
+    updateMtime: db.prepare("UPDATE code_search_files SET root_id = ?, mtime_ms = ? WHERE id = ?"),
+    updateFile: db.prepare(
+      "UPDATE code_search_files SET root_id = ?, sha256 = ?, mtime_ms = ?, content = ? WHERE id = ?",
+    ),
+    insertFile: db.prepare(
+      "INSERT INTO code_search_files (project_id, root_id, path, sha256, mtime_ms, content) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+    ),
+    pathExists: db.prepare("SELECT 1 FROM code_search_files WHERE project_id = ? AND path = ?"),
+    /** The row planned against still exists with the content hash we saw outside the lock. */
+    isFresh(id: number, oldSha: string): boolean {
+      const row = shaById.get(id) as { sha256: string } | undefined;
+      return row !== undefined && row.sha256 === oldSha;
+    },
+  };
 }
 
 function normalizeBm25Score(bm25Value: number, exactMatch: boolean): number {

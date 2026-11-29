@@ -14,8 +14,24 @@ export function isReviewerPersona(p: PersonaItem): boolean {
   return role === "reviewer" || alias === "reviewer";
 }
 
-export function personaDescription(p: PersonaItem): string {
-  return `Catenext persona "${p.alias}" (role ${p.role}). Use when asked "${p.alias}, work on" or for tasks owned by ${p.alias}. One task, then report.`;
+/** Per-platform nickname (only rendered for platforms that pass their id). */
+export function personaDisplayName(p: PersonaItem, platform?: PlatformId): string | undefined {
+  if (!platform) return undefined;
+  const name = p.platform_display_names?.[platform]?.trim();
+  return name ? name : undefined;
+}
+
+/**
+ * Stub description. With a nickname (Claude Code): `Catenext persona "be" (Sairi, role backend).
+ * Use when asked "Sairi" or "be, work on" ...`. Without one the text is unchanged.
+ * Callers pass the result through `yamlScalar`/JSON quoting, so quotes/apostrophes are safe.
+ */
+export function personaDescription(p: PersonaItem, platform?: PlatformId): string {
+  const nick = personaDisplayName(p, platform);
+  if (!nick) {
+    return `Catenext persona "${p.alias}" (role ${p.role}). Use when asked "${p.alias}, work on" or for tasks owned by ${p.alias}. One task, then report.`;
+  }
+  return `Catenext persona "${p.alias}" (${nick}, role ${p.role}). Use when asked "${nick}" or "${p.alias}, work on" or for tasks owned by ${p.alias}. One task, then report.`;
 }
 
 /**
@@ -48,6 +64,7 @@ export function renderSubagentBody(
   const isReviewer = isReviewerPersona(p);
   const isReadVerify = isReadVerifyPersona(p);
   const claude = platform === "claude-code";
+  const nick = personaDisplayName(p, platform);
   const workerIntro = claude ? [claudeWorkerServerLine(isReviewer), ""] : [];
   const cliLabel = claude ? `CLI fallback (when \`${WORKER_SERVER}\` is unavailable)` : "CLI";
   const contextBullets = isReviewer
@@ -115,7 +132,9 @@ export function renderSubagentBody(
         "- Prefer REVISION_REQUESTED tasks and follow claim feedback.",
       ];
   return [
-    `You are Catenext persona **${p.alias}** (role: ${p.role}).`,
+    nick
+      ? `You are Catenext persona **${p.alias}** (nickname: ${nick}; role: ${p.role}).`
+      : `You are Catenext persona **${p.alias}** (role: ${p.role}).`,
     "",
     "## Project context",
     "",

@@ -111,10 +111,21 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       .catch((err: unknown) => err);
     expect(declined).toMatchObject({ code: "approval_declined" });
     expect(status()).toEqual([{ id, status: "DRAFT" }]);
-    // Non-TTY subprocess with a valid --if-snapshot proceeds (ADR v3: host permission prompt is the gate).
-    const nonTtyJson = h.runCli([...approve("task", plan), "--json"]);
-    expect(nonTtyJson.status).toBe(0);
-    expect(JSON.parse(nonTtyJson.stdout)).toMatchObject({ task_id: id, status: "TODO" });
+    // Non-TTY outside Claude Code never approves silently.
+    const silent = h.runCli([...approve("task", plan), "--json"]);
+    expect(silent.status).toBe(1);
+    expect(JSON.parse(silent.stdout)).toMatchObject({ error: { code: "approval_requires_human" } });
+    expect(status()).toEqual([{ id, status: "DRAFT" }]);
+    // Claude Code Bash (CLAUDECODE=1) is an agent host: refused even with permissions.ask.
+    const agentJson = h.runCli([...approve("task", plan), "--json"], undefined, {
+      env: { CLAUDECODE: "1" },
+    });
+    expect(agentJson.status).toBe(1);
+    expect(JSON.parse(agentJson.stdout)).toMatchObject({
+      error: { code: "approval_requires_human" },
+    });
+    expect(status()).toEqual([{ id, status: "DRAFT" }]);
+    expect((await approved("task", plan)).status).toBe("TODO");
     expect(status()).toEqual([{ id, status: "TODO" }]);
     // Replaying the same snapshot in non-TTY is refused.
     denied("task", plan, "snapshot_changed");

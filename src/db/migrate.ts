@@ -33,7 +33,7 @@ import {
   type SchemaMigrationResult,
 } from "./migrations.js";
 import { emptyExtendedProject, saveProject } from "./project-codec.js";
-import { SCHEMA_SQL, SCHEMA_VERSION, V13_INDEXES_SQL } from "./schema.js";
+import { SCHEMA_SQL, SCHEMA_VERSION, V13_INDEXES_SQL, V14_INDEXES_SQL } from "./schema.js";
 
 const LeaseTokenSchema = z.string().min(1).max(128);
 
@@ -205,6 +205,9 @@ export function runSchemaMigrations(
         db.exec(V13_INDEXES_SQL);
         tryEnableEpicSummaryFts(db);
       }
+      if (targetVersion >= 14) {
+        db.exec(V14_INDEXES_SQL);
+      }
       setSchemaVersion(db, targetVersion);
     });
     return { fromVersion: 0, toVersion: targetVersion, applied: [] };
@@ -295,6 +298,9 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
         repos: [...persona.repos],
         rules: [...persona.rules],
         ...(persona.platform_models ? { platform_models: { ...persona.platform_models } } : {}),
+        ...(persona.platform_display_names
+          ? { platform_display_names: { ...persona.platform_display_names } }
+          : {}),
       }));
       project.tasks = data.tasks.map((task, position) => ({
         ...task,

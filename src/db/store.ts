@@ -18,6 +18,7 @@ import {
   DEFAULT_STALE_LOCK_MS,
   type LockMetadata,
   queryReadOnlyFile,
+  runReadSnapshot,
   runSqlTransaction,
   withFileLock,
   withMemoryDb,
@@ -117,7 +118,7 @@ export class LocalStore {
             "SQLite state requires a compatible CLI and completed migrations before inspection.",
           );
         }
-        return await run(db);
+        return await runReadSnapshot(db, run);
       } finally {
         db?.close();
       }

@@ -34,6 +34,13 @@ export type IndexCodeEmbeddingsOptions = {
   disableFts5?: boolean;
   client: EmbeddingClient;
   batchSize?: number;
+  /**
+   * Runs a DB-writing critical section under the Catenext state lock. Used per batch so embedding
+   * provider calls stay outside the lock. Defaults to running the section directly.
+   */
+  withWriteLock?: <T>(run: () => Promise<T> | T) => Promise<T>;
+  /** Test seam: called before each root walk of the FTS sync (never under the write lock). */
+  onSyncWalk?: () => void;
 };
 
 export type IndexCodeEmbeddingsResult = {

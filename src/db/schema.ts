@@ -1,6 +1,6 @@
-/** SQLite DDL for local Catenext orchestration (schema version 13). */
+/** SQLite DDL for local Catenext orchestration (schema version 14). */
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 15;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (
@@ -72,6 +72,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS epic_summary_fts USING fts5(
 );
 `;
 
+/** v14: FK-column indexes so ON DELETE CASCADE / SET NULL on graph tables do not full-scan. */
+export const V14_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(project_id, file_id);
+CREATE INDEX IF NOT EXISTS idx_edges_from_file ON edges(project_id, from_file_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to_file ON edges(project_id, to_file_id);
+CREATE INDEX IF NOT EXISTS idx_edges_from_symbol ON edges(from_symbol_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to_symbol ON edges(to_symbol_id);
+`;
+
 export const V13_INDEXES_SQL = `
 CREATE INDEX IF NOT EXISTS idx_epics_project_archived
   ON epics(project_id, archived_at);
@@ -81,9 +90,6 @@ CREATE INDEX IF NOT EXISTS idx_tasks_project_epic_archived
 
 CREATE INDEX IF NOT EXISTS idx_tasks_project_archived_status
   ON tasks(project_id, archived_at, status);
-
-CREATE INDEX IF NOT EXISTS idx_task_deps_project_task
-  ON task_deps(project_id, task_id);
 
 CREATE INDEX IF NOT EXISTS idx_embedding_chunks_project_model
   ON embedding_chunks(project_id, model);
@@ -124,6 +130,7 @@ CREATE TABLE IF NOT EXISTS personas (
   role TEXT NOT NULL,
   rules_json TEXT NOT NULL DEFAULT '[]',
   platform_models_json TEXT,
+  platform_display_names_json TEXT,
   PRIMARY KEY (project_id, alias)
 );
 
@@ -259,7 +266,6 @@ CREATE INDEX IF NOT EXISTS idx_task_events_project_task_created
   ON task_events(project_id, task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(project_id, name);
 CREATE INDEX IF NOT EXISTS idx_edges_project ON edges(project_id, kind);
-CREATE INDEX IF NOT EXISTS idx_files_path ON files(project_id, path);
 
 ${CODE_SEARCH_FILES_SQL}
 ${EPIC_RUNS_SQL}

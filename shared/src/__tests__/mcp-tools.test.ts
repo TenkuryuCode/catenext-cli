@@ -20,6 +20,7 @@ import {
   GraphSummaryInput,
   ManageTaskInput,
   MCP_TOOL_NAMES,
+  PersonaDisplayNameSchema,
   PersonaModelNameSchema,
   PlannedTaskSchema,
   SearchContextInput,
@@ -596,6 +597,55 @@ describe("PersonaModelNameSchema", () => {
         alias: "be",
         role: "backend",
         platform_models: { cursor: model === "" ? "bad\nmodel" : model },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("PersonaDisplayNameSchema", () => {
+  it.each(["Ada", "Back End", "Dr. O'Neil", "a-b", "X1", "a".repeat(40)])("accepts %j", (name) => {
+    expect(PersonaDisplayNameSchema.safeParse(name).success).toBe(true);
+    expect(
+      UpsertPersonaInput.safeParse({
+        alias: "be",
+        role: "backend",
+        platform_display_names: { "claude-code": name },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts empty string only on upsert input (clears)", () => {
+    expect(PersonaDisplayNameSchema.safeParse("").success).toBe(false);
+    expect(
+      UpsertPersonaInput.safeParse({
+        alias: "be",
+        role: "backend",
+        platform_display_names: { cursor: "" },
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    "a".repeat(41),
+    " lead",
+    "trail ",
+    "-dash",
+    "line\nbreak",
+    "tab\tchar",
+    "nul\u0000",
+    "colon: yes",
+    'quo"te',
+    "#hash",
+    "a/b",
+    "emoji😀",
+    "Ünï",
+  ])("rejects %j", (name) => {
+    expect(PersonaDisplayNameSchema.safeParse(name).success).toBe(false);
+    expect(
+      UpsertPersonaInput.safeParse({
+        alias: "be",
+        role: "backend",
+        platform_display_names: { cursor: name },
       }).success,
     ).toBe(false);
   });

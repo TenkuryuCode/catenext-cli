@@ -134,8 +134,24 @@ export async function indexCodeEmbeddings(
     db = ownedDb;
   }
 
+  const locked: <T>(run: () => Promise<T> | T) => Promise<T> =
+    options.withWriteLock ?? (async (run) => await run());
+  const database = db;
+
   try {
-    await syncCodeSearchIndex(db, projectId, root, roots, maxFileBytes, !options.disableFts5);
+    // Walk/hash run unlocked; FTS writes take short per-batch locks via withWriteLock.
+    await syncCodeSearchIndex(
+      database,
+      projectId,
+      root,
+      roots,
+      maxFileBytes,
+      !options.disableFts5,
+      {
+        ...(options.withWriteLock ? { withWriteLock: options.withWriteLock } : {}),
+        ...(options.onSyncWalk ? { onWalk: options.onSyncWalk } : {}),
+      },
+    );
 
     const fileRows = db
       .prepare("SELECT path, content FROM code_search_files WHERE project_id = ? ORDER BY path")
@@ -178,72 +194,67 @@ export async function indexCodeEmbeddings(
       }
     }
 
-    const embeddedRows: Array<{
-      sourceKey: string;
-      sha: string;
-      dims: number;
-      vector: Buffer;
-    }> = [];
+    const model = options.client.model;
+    const writeBatch = (
+      deletes: string[],
+      rows: Array<{ sourceKey: string; sha: string; dims: number; vector: Buffer }>,
+    ): Promise<void> =>
+      locked(() => {
+        const nowIso = new Date().toISOString();
+        runInTx(database, "embedding_chunks_sync", () => {
+          const deleteStmt = database.prepare(
+            "DELETE FROM embedding_chunks WHERE project_id = ? AND source_kind = 'code' AND model = ? AND source_key = ?",
+          );
+          const upsertStmt = database.prepare(
+            `INSERT INTO embedding_chunks (
+               project_id, source_kind, source_key, sha256, model, dims, vector, updated_at
+             ) VALUES (?, 'code', ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (project_id, source_kind, source_key, model)
+             DO UPDATE SET
+               sha256 = excluded.sha256,
+               dims = excluded.dims,
+               vector = excluded.vector,
+               updated_at = excluded.updated_at`,
+          );
+          for (const key of deletes) deleteStmt.run(projectId, model, key);
+          for (const row of rows) {
+            upsertStmt.run(projectId, row.sourceKey, row.sha, model, row.dims, row.vector, nowIso);
+          }
+        });
+      });
+
+    if (deletedKeys.length > 0) await writeBatch(deletedKeys, []);
+
+    let indexed = 0;
     for (let offset = 0; offset < toEmbed.length; offset += batchSize) {
       const batch = toEmbed.slice(offset, offset + batchSize);
+      // Provider call stays outside the lock; only the per-batch write below takes it.
       const vectors = await options.client.embed(batch.map((item) => item.text));
       if (vectors.length !== batch.length) {
         throw new Error(
           `Embedding provider returned ${vectors.length} vectors for ${batch.length} chunks.`,
         );
       }
+      const rows: Array<{ sourceKey: string; sha: string; dims: number; vector: Buffer }> = [];
       for (let i = 0; i < batch.length; i++) {
         const item = batch[i];
         const vec = vectors[i];
         if (!item || !vec || vec.length === 0) {
           throw new Error("Embedding provider returned an empty vector.");
         }
-        embeddedRows.push({
+        rows.push({
           sourceKey: item.sourceKey,
           sha: item.sha,
           dims: vec.length,
           vector: encodeEmbeddingVector(vec),
         });
       }
-    }
-
-    if (deletedKeys.length > 0 || embeddedRows.length > 0) {
-      const nowIso = new Date().toISOString();
-      runInTx(db, "embedding_chunks_sync", () => {
-        const deleteStmt = db.prepare(
-          "DELETE FROM embedding_chunks WHERE project_id = ? AND source_kind = 'code' AND model = ? AND source_key = ?",
-        );
-        const upsertStmt = db.prepare(
-          `INSERT INTO embedding_chunks (
-             project_id, source_kind, source_key, sha256, model, dims, vector, updated_at
-           ) VALUES (?, 'code', ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (project_id, source_kind, source_key, model)
-           DO UPDATE SET
-             sha256 = excluded.sha256,
-             dims = excluded.dims,
-             vector = excluded.vector,
-             updated_at = excluded.updated_at`,
-        );
-
-        for (const key of deletedKeys) {
-          deleteStmt.run(projectId, options.client.model, key);
-        }
-        for (const row of embeddedRows) {
-          upsertStmt.run(
-            projectId,
-            row.sourceKey,
-            row.sha,
-            options.client.model,
-            row.dims,
-            row.vector,
-            nowIso,
-          );
-        }
-      });
+      await writeBatch([], rows);
+      indexed += rows.length;
     }
 
     return {
-      indexed: embeddedRows.length,
+      indexed,
       skipped,
       deleted: deletedKeys.length,
       totalChunks: activeChunks.length,

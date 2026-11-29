@@ -19,6 +19,16 @@ export function cleanGitEnv(): NodeJS.ProcessEnv {
 }
 
 export async function git(cwd: string, ...args: string[]): Promise<string> {
+  return gitAbortable(undefined, cwd, ...args);
+}
+
+/** Like `git`, but SIGKILLs the child when `signal` aborts so no process outlives its caller. */
+export async function gitAbortable(
+  signal: AbortSignal | undefined,
+  cwd: string,
+  ...args: string[]
+): Promise<string> {
+  signal?.throwIfAborted();
   // Ambient overrides must not redirect Git to a different checkout or index.
   const env = { ...process.env };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) {
@@ -27,7 +37,13 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
   const result = await exec(
     "git",
     ["--no-optional-locks", "-c", `core.hooksPath=${devNull}`, ...args],
-    { cwd, env, timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
+    {
+      cwd,
+      env,
+      timeout: 5000,
+      maxBuffer: 8 * 1024 * 1024,
+      ...(signal ? { signal, killSignal: "SIGKILL" as const } : {}),
+    },
   );
   return result.stdout;
 }
@@ -85,17 +101,24 @@ export async function exists(path: string): Promise<boolean> {
   );
 }
 
-export async function gitDir(path: string, kind: "--absolute-git-dir" | "--git-common-dir") {
-  return realpath(line(await git(path, "rev-parse", "--path-format=absolute", kind)));
+export async function gitDir(
+  path: string,
+  kind: "--absolute-git-dir" | "--git-common-dir",
+  signal?: AbortSignal,
+) {
+  return realpath(
+    line(await gitAbortable(signal, path, "rev-parse", "--path-format=absolute", kind)),
+  );
 }
 
 /** Read Git registrations without opening SQLite or inspecting checkout contents. */
 export async function readGitWorktreeRegistrations(
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<GitWorktreeRegistration[]> {
   let raw: string;
   try {
-    raw = await git(cwd, "worktree", "list", "--porcelain", "-z");
+    raw = await gitAbortable(signal, cwd, "worktree", "list", "--porcelain", "-z");
   } catch {
     throw new WorktreeError("Tidak bisa membaca daftar worktree Git.");
   }

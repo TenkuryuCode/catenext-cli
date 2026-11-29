@@ -5,6 +5,7 @@ import {
   epicsSelectSql,
   parseEpicSummary,
   parseJson,
+  parsePlatformDisplayNames,
   parsePlatformModels,
   personasSelectSql,
   tableColumnNames,
@@ -312,6 +313,7 @@ export function loadBoardSlice(
     role: string;
     rules_json: string;
     platform_models_json?: string | null;
+    platform_display_names_json?: string | null;
   }[];
   const personaRepoRows = db
     .prepare("SELECT alias, repo FROM persona_repos WHERE project_id = ? ORDER BY alias, repo")
@@ -326,12 +328,14 @@ export function loadBoardSlice(
   }
   const personas: Persona[] = personaRows.map((row) => {
     const platformModels = parsePlatformModels(row.platform_models_json);
+    const platformDisplayNames = parsePlatformDisplayNames(row.platform_display_names_json);
     return {
       alias: row.alias,
       role: row.role as Persona["role"],
       rules: parseJson<string[]>(row.rules_json, []),
       repos: reposByPersona.get(row.alias) ?? [],
       ...(platformModels ? { platform_models: platformModels } : {}),
+      ...(platformDisplayNames ? { platform_display_names: platformDisplayNames } : {}),
     };
   });
 

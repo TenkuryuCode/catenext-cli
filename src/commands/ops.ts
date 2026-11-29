@@ -15,10 +15,8 @@ import {
 import { backupDatabase, restoreDatabase } from "../db/backup.js";
 import { formatDoctorReport, runDoctor } from "../doctor/index.js";
 import { isClaudeSettingsPath } from "../init/claude-settings.js";
-import { renderDiff } from "../init/index.js";
 import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
-import { runMcpServer } from "../mcp/run.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { formatChecks, verifySetup } from "../verify/index.js";
 import {
@@ -113,7 +111,10 @@ export function registerOpsCommands(program: Command, version: string) {
             for (const path of sub.skipped)
               console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
             const settingsEdits = plan.edits.filter((edit) => isClaudeSettingsPath(edit.path));
-            if (settingsEdits.length) console.log(renderDiff(settingsEdits));
+            if (settingsEdits.length) {
+              const { renderDiff } = await import("../init/index.js");
+              console.log(renderDiff(settingsEdits));
+            }
             const totalEdits = plan.edits.length + agentEdits.length;
             console.log(`(dry-run) ${totalEdits} file akan berubah. Tidak ada yang ditulis.`);
             return;
@@ -297,19 +298,21 @@ export function registerOpsCommands(program: Command, version: string) {
       },
     )
     .action(
-      (opts: {
+      async (opts: {
         root?: string;
         role?: "orchestrator" | "worker" | "reviewer";
         platform?: PlatformId;
         allowCrud?: boolean;
-      }) =>
-        runMcpServer({
+      }) => {
+        const { runMcpServer } = await import("../mcp/run.js");
+        return runMcpServer({
           root: opts.root,
           role: opts.role,
           platform: opts.platform,
           allowCrud: opts.allowCrud,
           version,
-        }),
+        });
+      },
     );
 
   program
@@ -335,9 +338,23 @@ export function registerOpsCommands(program: Command, version: string) {
             console.log(opts.pretty ? JSON.stringify(res, null, 2) : JSON.stringify(res));
             return;
           }
-          const prefix = res.dry_run ? "[dry-run] " : "✓ ";
+          if (res.dry_run) {
+            console.log(
+              `[dry-run] GC preview — would compact history (compact_history=${res.compact_history}); nothing was changed`,
+            );
+            console.log(
+              `  would compact_tasks=${res.compacted_task_count}, delete_events=${res.deleted_task_events_count}, purge_embeddings=${res.purged_embedding_chunks_count}`,
+            );
+            if (res.before_bytes !== null) {
+              console.log(
+                `  size: ${res.before_bytes} bytes; estimated reclaim ~${res.estimated_reclaimed_bytes ?? 0} bytes`,
+              );
+            }
+            console.log("  run without --dry-run to apply");
+            return;
+          }
           console.log(
-            `${prefix}GC complete (compact_history=${res.compact_history}, vacuumed=${res.vacuumed})`,
+            `✓ GC complete (compact_history=${res.compact_history}, vacuumed=${res.vacuumed})`,
           );
           console.log(
             `  compacted_tasks=${res.compacted_task_count}, deleted_events=${res.deleted_task_events_count}, purged_embeddings=${res.purged_embedding_chunks_count}`,

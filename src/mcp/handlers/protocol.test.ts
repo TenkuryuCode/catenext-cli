@@ -91,29 +91,38 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       },
     };
     await server.connect(transport);
+    // Wait deterministically for the response with a given JSON-RPC id (no fixed sleeps).
+    const replyFor = async (id: number): Promise<void> => {
+      const deadline = Date.now() + 5000;
+      while (!sent.some((m) => (m as { id?: unknown }).id === id)) {
+        if (Date.now() > deadline) throw new Error(`no response for id ${id}`);
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    };
     transport.onmessage?.({
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
       params: { protocolVersion: "2024-11-05" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await replyFor(1);
     transport.onmessage?.({
       jsonrpc: "2.0",
       id: 2,
       method: "tools/list",
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await replyFor(2);
     transport.onmessage?.({
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
       params: { name: "session_brief", arguments: {} },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await replyFor(3);
     await server.close();
 
-    const listReply = sent[1] as {
+    const byId = (id: number) => sent.find((m) => (m as { id?: unknown }).id === id);
+    const listReply = byId(2) as {
       result: { tools: Array<{ name: string; outputSchema?: unknown }> };
     };
     expect(listReply.result.tools.length).toBeGreaterThan(0);
@@ -121,7 +130,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       expect(tool.outputSchema).toBeUndefined();
     }
 
-    const callReply = sent[2] as {
+    const callReply = byId(3) as {
       result: {
         content: Array<{ type: string; text?: string }>;
         structuredContent?: unknown;

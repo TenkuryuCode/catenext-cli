@@ -18,6 +18,10 @@ export async function personaList(service: LocalService, asJson: boolean) {
     console.log(
       `${p.alias} (${p.role}${repos}, ${p.scope === "project" ? "proyek" : "workspace"})`,
     );
+    const names = Object.entries(p.platform_display_names ?? {});
+    if (names.length > 0) {
+      console.log(`  nama: ${names.map(([plat, n]) => `${plat}=${n}`).join(", ")}`);
+    }
     for (const r of p.rules) console.log(`  - ${r}`);
   }
 }

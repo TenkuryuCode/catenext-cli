@@ -8,6 +8,7 @@ import {
   CLAUDE_ASK_RULES,
   CLAUDE_DENY_RULES,
   CLAUDE_ENABLED_SERVERS,
+  CLAUDE_SHARED_ASK_RULES,
 } from "./claude-rules.js";
 import {
   CLAUDE_LOCAL_SETTINGS,
@@ -31,7 +32,11 @@ const FRESH_LOCAL = `${JSON.stringify(
   null,
   2,
 )}\n`;
-const FRESH_SHARED = `${JSON.stringify({ permissions: { deny: CLAUDE_DENY_RULES } }, null, 2)}\n`;
+const FRESH_SHARED = `${JSON.stringify(
+  { permissions: { deny: CLAUDE_DENY_RULES, ask: CLAUDE_SHARED_ASK_RULES } },
+  null,
+  2,
+)}\n`;
 const NEVER_WRITTEN = [
   "defaultMode",
   "enableAllProjectMcpServers",
@@ -58,7 +63,10 @@ describe("editClaudeSettings (pure)", () => {
       expect(FRESH_LOCAL).not.toContain(key);
       expect(FRESH_SHARED).not.toContain(key);
     }
-    expect(value(FRESH_SHARED).permissions).toEqual({ deny: CLAUDE_DENY_RULES });
+    expect(value(FRESH_SHARED).permissions).toEqual({
+      deny: CLAUDE_DENY_RULES,
+      ask: CLAUDE_SHARED_ASK_RULES,
+    });
   });
 
   it("is a no-op on re-run and compares managed lists as sets", () => {
@@ -184,7 +192,7 @@ describe("editClaudeSettings (pure)", () => {
     expect(result.added).toContain("enabledMcpjsonServers catenext-worker");
   });
 
-  it("manages only exact deny strings in shared settings", () => {
+  it("manages only exact deny and Bash approve ask strings in shared settings", () => {
     const source = JSON.stringify(
       {
         enabledMcpjsonServers: ["anything"],
@@ -200,7 +208,10 @@ describe("editClaudeSettings (pure)", () => {
     const parsed = value(shared(source).after);
     expect(parsed.enabledMcpjsonServers).toEqual(["anything"]);
     expect(parsed.permissions.allow).toEqual(["Bash(npm test)"]);
-    expect(parsed.permissions.ask).toEqual(["mcp__catenext__create_tasks"]);
+    expect(parsed.permissions.ask).toEqual([
+      "mcp__catenext__create_tasks",
+      ...CLAUDE_SHARED_ASK_RULES,
+    ]);
     expect(parsed.permissions.deny).toEqual(["Read(**/secrets/**)", ...CLAUDE_DENY_RULES]);
   });
 

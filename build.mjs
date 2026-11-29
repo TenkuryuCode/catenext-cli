@@ -59,7 +59,10 @@ const zodFromJsonSchemaStubPlugin = {
 
 const options = {
   entryPoints: [resolve(here, "src/index.ts")],
-  outfile: resolve(here, "dist/index.js"),
+  outdir: resolve(here, "dist"),
+  entryNames: "index",
+  chunkNames: "chunks/[name]-[hash]",
+  splitting: true,
   bundle: true,
   platform: "node",
   format: "esm",

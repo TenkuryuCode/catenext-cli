@@ -385,6 +385,7 @@ describe("LocalService reviews and context", () => {
 
   it("exposes code source in search_context and workspace_roots summary in session_brief and get_project_context", async () => {
     const extDir = await mkdtemp(join(tmpdir(), "catenext-ext-root-"));
+    await mkdir(join(extDir, ".git"));
     try {
       await ctx.service.callTool("upsert_persona", { alias: "fe", role: "frontend" });
       await ctx.service.callTool("manage_roots", {

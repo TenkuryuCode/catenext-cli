@@ -174,25 +174,21 @@ describe("LocalStore lock metadata & stale lock recovery", () => {
     expect(epics.map((e) => e.title)).toEqual(["Recovered"]);
   });
 
-  it("recovers expired .lock even when PID is alive", async () => {
+  it("never steals an old .lock whose owner PID is alive", async () => {
     const lockPath = `${dbPath}.lock`;
     await writeFile(
       lockPath,
       JSON.stringify({
         pid: process.pid,
-        startedAt: new Date(Date.now() - 10_000).toISOString(),
+        startedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
       }),
     );
 
-    const store = new LocalStore(dbPath, { lockTimeoutMs: 500, staleLockMs: 50 });
-    await store.transaction(projectId, "catenext", (project, dirty) => {
-      project.epics.push({ id: randomUUID(), title: "ExpiredRecovered", description: null });
-      dirty();
+    const store = new LocalStore(dbPath, { lockTimeoutMs: 150, staleLockMs: 50 });
+    await expect(store.transaction(projectId, "catenext", () => {})).rejects.toMatchObject({
+      code: "state_busy",
     });
-
-    expect(existsSync(lockPath)).toBe(false);
-    const epics = await store.read(projectId, (p) => p.epics);
-    expect(epics.map((e) => e.title)).toEqual(["ExpiredRecovered"]);
+    expect(existsSync(lockPath)).toBe(true);
   });
 
   it("recovers corrupt .lock files and stale legacy lock directories", async () => {
@@ -275,6 +271,33 @@ describe("LocalStore lock metadata & stale lock recovery", () => {
       code: "invalid_state_file",
     });
     await rm(lockPath, { force: true });
+  });
+});
+
+describe("LocalStore read snapshot", () => {
+  it("serves all reads in one query from a single snapshot despite concurrent commits", async () => {
+    const store = new LocalStore(dbPath);
+    await store.transaction(projectId, "catenext", (project, dirty) => {
+      project.epics.push({ id: randomUUID(), title: "Before", description: null });
+      dirty();
+    });
+    const seen = await store.query(async (db) => {
+      const count = () => (db.prepare("SELECT COUNT(*) AS n FROM epics").get() as { n: number }).n;
+      const first = count();
+      const writer = openDatabaseAt(dbPath);
+      try {
+        writer
+          .prepare("INSERT INTO epics (id, project_id, title) VALUES (?, ?, ?)")
+          .run(randomUUID(), projectId, "Concurrent");
+      } finally {
+        writer.close();
+      }
+      return [first, count()];
+    });
+    expect(seen[0]).toBe(1);
+    expect(seen[1]).toBe(1);
+    const after = await store.read(projectId, (p) => p.epics.length);
+    expect(after).toBe(2);
   });
 });
 

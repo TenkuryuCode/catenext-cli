@@ -11,6 +11,33 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.22.0] - 2026-11-29
+
+### BREAKING
+- **Persetujuan hanya dari terminal manusia (`apps/cli/src/commands/approval-host.ts`, `commands/shared.ts`):** `catenext task approve` / `catenext review approve` kini menolak dengan `approval_requires_human` bila dijalankan di bawah host agen (env `CLAUDECODE`/`CLAUDE_CODE_*`/`AI_AGENT` atau proses induk `claude`), apa pun cara pemanggilannya (`catenext`, `npx`, `pnpm exec`, `node dist/index.js`), dan selalu bila stdin bukan TTY. Jalankan perintah approve di aplikasi terminal Anda sendiri lalu ketik `y`. Batasan: setelan pengguna `~/.claude` dan mode bypass saat sesi dimulai tidak terdeteksi; di Windows hanya penanda env yang dicek.
+
+### Ditambahkan
+- **Nama panggilan persona per platform:** field `Persona.platform_display_names` (skema **v15**), flag `catenext persona set <alias> --platform claude-code --display-name <nama>` (`""`/`inherit` menghapus). Stub Claude Code menampilkan nama panggilan di `description` (mis. `"be" (Sairi, role backend) … Use when asked "Sairi"`); `persona list`/`matrix` menampilkan kolom nama.
+- **`catenext worktree prune --merged [--delete-branch]`:** worktree bersih yang branch-nya sudah ter-merge ke branch default kini layak dipangkas; alasan skip per path (`skip_reasons`) dan hint di `worktree list` serta `session_brief`.
+- **`catenext gc`:** field `estimated_reclaimed_bytes` (estimasi pada `--dry-run`); output dry-run kini berbunyi "GC preview — would …".
+- **CI:** gerbang ukuran bundle (entry `dist/index.js` < 1.000.000 B).
+
+### Diubah
+- **Bundle CLI dipecah (esbuild splitting):** `dist/index.js` turun dari ~993 KB ke ~170 KB; modul jarang dipakai dimuat lazy dari `dist/chunks/`. Paket npm kini berisi banyak file di `dist/`.
+- **Indeks graph (skema v14):** indeks pada `symbols(project_id, file_id)` dan kolom FK `edges`; reindex/hapus file tidak lagi full-scan. Dua indeks duplikat dihapus.
+- **`manage_roots add`** menolak `/`, `$HOME` dan induknya, folder kredensial/sistem (`~/.ssh`, `~/.aws`, `~/.config`, `/etc`, `/usr`, …), dan folder tanpa `.git`.
+- **Workflow rilis:** `release-cli.yml` dipecah menjadi job `validate` (tanpa secret) dan `push` (tanpa kode dependensi, hook git dimatikan, token hanya di satu step); mirror `publish.yml` memasang npm `11.21.2` untuk npm Trusted Publishing (OIDC) dan `npm publish --ignore-scripts` (token npm lama sementara jadi cadangan).
+- **Test:** asersi waktu (p50/lock/micro-reindex) hanya berjalan dengan `CATENEXT_PERF=1`; test protokol menunggu respons berdasarkan id JSON-RPC.
+
+### Diperbaiki
+- **Laporan ukuran `catenext gc` (`apps/cli/src/retention/gc.ts`):** WAL di-checkpoint sebelum mengukur `before_bytes`/`after_bytes` (sebelumnya `after_bytes` menghitung dobel dan `reclaimed_bytes` selalu 0); jumlah compact/hapus diambil dari `.changes` di dalam satu transaksi.
+- **`worktree list/prune`:** file yang di-gitignore (`node_modules/`, `dist/`) tidak lagi membuat worktree dianggap kotor.
+- **Lease kedaluwarsa** di task lain dalam repo yang sama dikembalikan otomatis (event `lease_expired`) alih-alih memblokir semua claim dengan `repo_busy`.
+- **Pembacaan tanpa lock** kini satu snapshot (`BEGIN DEFERRED`), mencegah `corrupt_state` palsu saat ada commit bersamaan.
+- **Lock file:** lock milik proses hidup tidak lagi direbut setelah 30 detik; identitas pemilik = PID + waktu mulai proses (+ hash command di macOS), sehingga PID yang dipakai ulang dikenali. Penulisan embedding dan FTS memakai lock per batch singkat; penelusuran file di luar lock.
+- **Scrubber:** kredensial di URL (`user:token@host`) kini disamarkan juga pada field yang biasanya dikecualikan (`url`, `path`, `branch`, `ref`).
+- **`persona set --no-sync`** kini benar-benar melewati regenerasi stub.
+
 ## [0.21.1] - 2026-11-29
 
 ### Diperbaiki

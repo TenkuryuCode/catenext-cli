@@ -1,8 +1,10 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ApprovalTty, approveWithHumanGate, injectApprovalTty } from "../commands/shared.js";
+import { assertAllowedWorkspaceRoot, assertRootPathPolicy } from "./context.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, handoff, plan } from "./test-helpers.js";
 
@@ -78,6 +80,7 @@ describe("LocalService approval gate", () => {
 
     await ctx.service.setPermissions("manage_roots", ["human"]);
     const extDir = await mkdtemp(join(tmpdir(), "catenext-perm-root-"));
+    await mkdir(join(extDir, ".git"));
     try {
       await expect(
         agent.callTool("manage_roots", { action: "add", path: extDir }),
@@ -120,6 +123,7 @@ describe("LocalService approval gate", () => {
 
     await ctx.service.callTool("upsert_persona", { alias: "fe", role: "frontend", repos: ["fe"] });
     const extDir = await mkdtemp(join(tmpdir(), "catenext-rm-root-"));
+    await mkdir(join(extDir, ".git"));
     try {
       await ctx.service.callTool("manage_roots", {
         action: "add",
@@ -177,6 +181,58 @@ describe("LocalService approval gate", () => {
     await expect(
       ctx.service.callTool("manage_roots", { action: "add", path: linkDir }),
     ).rejects.toMatchObject({ code: "permission_denied" });
+  });
+
+  it("manage_roots menolak filesystem root, home, direktori sensitif, dan non-git", async () => {
+    const add = (path: string) => ctx.service.callTool("manage_roots", { action: "add", path });
+    await expect(add("/")).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(add(homedir())).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(add(dirname(homedir()))).rejects.toMatchObject({ code: "permission_denied" });
+    if (existsSync(join(homedir(), ".ssh"))) {
+      await expect(add(join(homedir(), ".ssh"))).rejects.toMatchObject({
+        code: "permission_denied",
+      });
+    }
+    // Sensitivity is evaluated before existence, so the code is stable on every host.
+    const systemDir =
+      process.platform === "win32" ? (process.env.SystemRoot ?? "C:\\Windows") : "/etc";
+    await expect(add(systemDir)).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(add(join(homedir(), ".aws", "missing-repo"))).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+    const tmpRepo = await mkdtemp(join(tmpdir(), "catenext-tmp-root-"));
+    try {
+      await mkdir(join(tmpRepo, ".git"));
+      expect(() => assertAllowedWorkspaceRoot(tmpRepo)).not.toThrow();
+    } finally {
+      await rm(tmpRepo, { recursive: true, force: true });
+    }
+
+    const fakeHome = await mkdtemp(join(tmpdir(), "catenext-fake-home-"));
+    try {
+      const sshRepo = join(fakeHome, ".ssh", "repo");
+      await mkdir(join(sshRepo, ".git"), { recursive: true });
+      expect(() => assertAllowedWorkspaceRoot(sshRepo, fakeHome)).toThrow(/sensitive/);
+      expect(() => assertAllowedWorkspaceRoot(fakeHome, fakeHome)).toThrow(/home/);
+      const configRepo = join(fakeHome, ".config", "tool");
+      await mkdir(join(configRepo, ".git"), { recursive: true });
+      expect(() => assertAllowedWorkspaceRoot(configRepo, fakeHome)).toThrow(/sensitive/);
+      const okRepo = join(fakeHome, "code", "app");
+      await mkdir(join(okRepo, ".git"), { recursive: true });
+      expect(() => assertAllowedWorkspaceRoot(okRepo, fakeHome)).not.toThrow();
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true });
+    }
+
+    const notGit = await mkdtemp(join(tmpdir(), "catenext-not-git-"));
+    try {
+      await expect(add(notGit)).rejects.toMatchObject({ code: "invalid_input" });
+      // Git worktree checkout: `.git` is a file.
+      await writeFile(join(notGit, ".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
+      await expect(add(notGit)).resolves.toMatchObject({ roots: [{ path: notGit }] });
+    } finally {
+      await rm(notGit, { recursive: true, force: true });
+    }
   });
 });
 
@@ -270,24 +326,45 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     expect(await approvals(id("moved"))).toEqual([]);
   });
 
-  it("skips [y/N] prompt on non-TTY when --if-snapshot is valid (ADR v3)", async () => {
+  it("refuses non-TTY approve with approval_requires_human (no host-prompt exception)", async () => {
     const { id } = await ctx.draft([plan("tty")]);
     const { approval_snapshot } = await card(id("tty"));
-    const opts = { ifSnapshot: approval_snapshot };
-    injectApprovalTty({ isTTY: false, ask: async () => "n" });
-    await approveWithHumanGate(ctx.service, "approve_plan", id("tty"), { ...opts, json: true });
-    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
-      task_id: id("tty"),
-      status: "TODO",
-    });
-    expect(await status(id("tty"))).toBe("TODO");
-    expect(await approvals(id("tty"))).toMatchObject([
-      { event: "approve_plan", actor: "human", detail: { dispatch: "conditional_cli" } },
-    ]);
-    // Replaying the same snapshot in non-TTY fails with snapshot_changed.
+    const asked = vi.fn(async () => "y");
+    injectApprovalTty({ isTTY: false, ask: asked });
     await expect(
-      approveWithHumanGate(ctx.service, "approve_plan", id("tty"), opts),
-    ).rejects.toMatchObject({ code: "snapshot_changed" });
+      approveWithHumanGate(ctx.service, "approve_plan", id("tty"), {
+        ifSnapshot: approval_snapshot,
+      }),
+    ).rejects.toMatchObject({ code: "approval_requires_human" });
+    await approveWithHumanGate(ctx.service, "approve_plan", id("tty"), {
+      ifSnapshot: approval_snapshot,
+      json: true,
+    });
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+      error: { code: "approval_requires_human" },
+    });
+    process.exitCode = undefined;
+    expect(asked).not.toHaveBeenCalled();
+    expect(await status(id("tty"))).toBe("DRAFT");
+    expect(await approvals(id("tty"))).toEqual([]);
+  });
+
+  it("refuses under an agent host even with a TTY (pty-wrapped `y` cannot approve)", async () => {
+    const { id } = await ctx.draft([plan("agent")]);
+    const { approval_snapshot } = await card(id("agent"));
+    const asked = vi.fn(async () => "y");
+    injectApprovalTty({ isTTY: true, ask: asked, agentHost: () => "env:CLAUDECODE" });
+    await expect(
+      approveWithHumanGate(ctx.service, "approve_plan", id("agent"), {
+        ifSnapshot: approval_snapshot,
+      }),
+    ).rejects.toMatchObject({
+      code: "approval_requires_human",
+      message: expect.stringContaining("env:CLAUDECODE"),
+    });
+    expect(asked).not.toHaveBeenCalled();
+    expect(await status(id("agent"))).toBe("DRAFT");
+    expect(await approvals(id("agent"))).toEqual([]);
   });
 
   it("records approval_declined unless the human types y/ya/yes", async () => {
@@ -380,5 +457,79 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       approveWithHumanGate(ctx.service, "approve", id("early"), { ifSnapshot: preview.snapshot }),
     ).rejects.toMatchObject({ code: "invalid_transition" });
     expect(prompts).toEqual([]);
+  });
+});
+
+describe("workspace root path policy (injected platform)", () => {
+  const denied = (fn: () => void, re: RegExp) =>
+    expect(fn).toThrow(
+      expect.objectContaining({ code: "permission_denied", message: expect.stringMatching(re) }),
+    );
+
+  describe("win32", () => {
+    const home = "C:\\Users\\runneradmin";
+    const env = {
+      SystemRoot: "C:\\Windows",
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      ProgramData: "C:\\ProgramData",
+      APPDATA: `${home}\\AppData\\Roaming`,
+      LOCALAPPDATA: `${home}\\AppData\\Local`,
+    };
+    // Simulates realpathSync.native expanding 8.3 short names.
+    const realpath = (p: string) => p.replace(/^C:\\Users\\RUNNER~1/i, home);
+    const check = (p: string) =>
+      assertRootPathPolicy(p, { platform: "win32", home, env, realpath });
+
+    it("allows os.tmpdir() subdirectories (incl. 8.3 short names) and project folders", () => {
+      expect(() => check("C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\catenext-x")).not.toThrow();
+      expect(() => check(`${home}\\AppData\\Local\\Temp\\catenext-y`)).not.toThrow();
+      expect(() => check(`${home}\\source\\repos\\app`)).not.toThrow();
+      expect(() => check("D:\\a\\catenext\\catenext")).not.toThrow();
+      // Cross-drive comparisons must not count as "inside".
+      expect(() => check("D:\\etc\\repo")).not.toThrow();
+    });
+
+    it("blocks drive roots, home, OS and credential directories case-insensitively", () => {
+      denied(() => check("C:\\"), /filesystem root/);
+      denied(() => check("d:\\"), /filesystem root/);
+      denied(() => check(home), /home/);
+      denied(() => check("C:\\Users"), /home/);
+      denied(() => check("C:\\Users\\RUNNER~1"), /home/);
+      denied(() => check("c:\\windows\\System32"), /system/);
+      denied(() => check("C:\\PROGRAM FILES\\tool"), /system/);
+      denied(() => check("C:\\Program Files (x86)\\tool"), /system/);
+      denied(() => check("C:\\ProgramData\\x"), /system/);
+      denied(() => check(`${home}\\.ssh\\repo`), /sensitive/);
+      denied(() => check("C:\\Users\\RUNNER~1\\.aws"), /sensitive/);
+      denied(() => check(`${home}\\AppData\\Roaming\\Microsoft\\Credentials`), /sensitive/);
+      denied(() => check(`${home}\\appdata\\roaming\\microsoft\\protect\\S-1`), /sensitive/);
+      denied(() => check("E:\\backup\\.ssh\\repo"), /sensitive/);
+    });
+
+    it("uses %SystemRoot% when Windows lives on another drive", () => {
+      const opts = { platform: "win32" as const, home, env: { SystemRoot: "E:\\WINNT" }, realpath };
+      denied(() => assertRootPathPolicy("E:\\WINNT\\x", opts), /system/);
+      expect(() => assertRootPathPolicy("E:\\work\\repo", opts)).not.toThrow();
+    });
+  });
+
+  describe("posix", () => {
+    const home = "/home/dev";
+    const check = (p: string, platform: NodeJS.Platform = "linux") =>
+      assertRootPathPolicy(p, { platform, home, env: {}, realpath: (x) => x });
+
+    it("keeps POSIX rules and case sensitivity on linux", () => {
+      denied(() => check("/"), /filesystem root/);
+      denied(() => check("/home"), /home/);
+      denied(() => check("/etc/app"), /system/);
+      denied(() => check("/home/dev/.ssh/repo"), /sensitive/);
+      denied(() => check("/home/dev/.config/tool"), /sensitive/);
+      expect(() => check("/tmp/catenext-x")).not.toThrow();
+      expect(() => check("/home/dev/code/app")).not.toThrow();
+      expect(() => check("/home/dev/code/ETC")).not.toThrow();
+      expect(() => check("/ETC/app")).not.toThrow();
+      denied(() => check("/ETC/app", "darwin"), /system/);
+    });
   });
 });

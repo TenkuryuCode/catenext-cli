@@ -29,23 +29,43 @@ export interface GcProjectResult {
   before_bytes: number | null;
   after_bytes: number | null;
   reclaimed_bytes: number | null;
+  /**
+   * Dry-run: estimate of bytes a real run would free (freelist pages + payload bytes of rows
+   * that would be cleared/deleted). Real run: equals `reclaimed_bytes`.
+   */
+  estimated_reclaimed_bytes: number | null;
   vacuumed: boolean;
 }
 
+/**
+ * Size of the main database file only. WAL/SHM sidecars are excluded on purpose: stale WAL
+ * frames inflate the figure without representing reclaimable database content. Callers
+ * checkpoint (TRUNCATE) first so the main file reflects all committed pages.
+ */
 function measureDbFileBytes(dbFilePath?: string): number | null {
   if (!dbFilePath) return null;
   try {
-    let total = statSync(dbFilePath).size;
-    for (const suffix of ["-wal", "-shm"]) {
-      try {
-        total += statSync(`${dbFilePath}${suffix}`).size;
-      } catch {
-        /* sidecar missing */
-      }
-    }
-    return total;
+    return statSync(dbFilePath).size;
   } catch {
     return null;
+  }
+}
+
+function checkpointQuietly(db: DatabaseSync): void {
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+    /* read-only / busy connection: fall back to measuring the main file as-is */
+  }
+}
+
+function pragmaInt(db: DatabaseSync, name: string): number {
+  try {
+    const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, number> | undefined;
+    const v = row ? Object.values(row)[0] : 0;
+    return typeof v === "number" ? v : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -84,54 +104,73 @@ export function compactHistoryInProject(
   db: DatabaseSync,
   projectId: string,
   options: { dry_run?: boolean } = {},
-): { compacted_task_count: number; deleted_task_events_count: number } {
+): { compacted_task_count: number; deleted_task_events_count: number; payload_bytes: number } {
   const dryRun = Boolean(options.dry_run);
   const milestonePlaceholders = MILESTONE_TASK_EVENTS.map(() => "?").join(", ");
 
-  const taskCountRow = db
-    .prepare(
-      `SELECT COUNT(*) AS n
-       FROM tasks t
-       JOIN epics e ON e.project_id = t.project_id AND e.id = t.epic_id
-       WHERE t.project_id = ?
-         AND e.archived_at IS NOT NULL
-         AND t.archived_at IS NOT NULL
-         AND t.status = 'DONE'
-         AND e.summary_json IS NOT NULL
-         AND (
-           t.instruction != ''
-           OR t.handoff_json IS NOT NULL
-           OR t.review_json IS NOT NULL
-           OR t.feedback IS NOT NULL
-           OR t.scope_files_json IS NOT NULL
-         )`,
-    )
-    .get(projectId) as { n: number };
+  const TASK_HAS_PAYLOAD = `(
+    t.instruction != ''
+    OR t.handoff_json IS NOT NULL
+    OR t.review_json IS NOT NULL
+    OR t.feedback IS NOT NULL
+    OR t.scope_files_json IS NOT NULL
+  )`;
 
-  const eventCountRow = db
-    .prepare(
-      `SELECT COUNT(*) AS n
-       FROM task_events
-       WHERE project_id = ?
-         AND task_id IN (${COMPACTABLE_TASK_SUBQUERY})
-         AND event NOT IN (${milestonePlaceholders})`,
-    )
-    .get(projectId, projectId, ...MILESTONE_TASK_EVENTS) as { n: number };
+  const tasksWhere = `
+    FROM tasks t
+    JOIN epics e ON e.project_id = t.project_id AND e.id = t.epic_id
+    WHERE t.project_id = ?
+      AND e.archived_at IS NOT NULL
+      AND t.archived_at IS NOT NULL
+      AND t.status = 'DONE'
+      AND e.summary_json IS NOT NULL
+      AND ${TASK_HAS_PAYLOAD}`;
 
-  const compactedTaskCount = taskCountRow.n;
-  const deletedEventsCount = eventCountRow.n;
+  const eventsWhere = `
+    FROM task_events
+    WHERE project_id = ?
+      AND task_id IN (${COMPACTABLE_TASK_SUBQUERY})
+      AND event NOT IN (${milestonePlaceholders})`;
 
-  if (dryRun || (compactedTaskCount === 0 && deletedEventsCount === 0)) {
+  const countAndBytes = () => {
+    const t = db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                COALESCE(SUM(length(t.instruction) + COALESCE(length(t.handoff_json), 0)
+                  + COALESCE(length(t.review_json), 0) + COALESCE(length(t.feedback), 0)
+                  + COALESCE(length(t.scope_files_json), 0)), 0) AS bytes
+         ${tasksWhere}`,
+      )
+      .get(projectId) as { n: number; bytes: number };
+    const ev = db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                COALESCE(SUM(length(event) + length(actor) + COALESCE(length(note), 0)
+                  + COALESCE(length(detail_json), 0) + length(created_at)), 0) AS bytes
+         ${eventsWhere}`,
+      )
+      .get(projectId, projectId, ...MILESTONE_TASK_EVENTS) as { n: number; bytes: number };
+    return { tasks: t, events: ev };
+  };
+
+  if (dryRun) {
+    const { tasks, events } = countAndBytes();
     return {
-      compacted_task_count: compactedTaskCount,
-      deleted_task_events_count: deletedEventsCount,
+      compacted_task_count: tasks.n,
+      deleted_task_events_count: events.n,
+      payload_bytes: tasks.bytes + events.bytes,
     };
   }
 
+  // Counts come from the statements' own `.changes` inside one write transaction, so they
+  // always match what was actually modified (no pre-count / UPDATE filter drift).
   db.exec("BEGIN IMMEDIATE");
   try {
-    if (compactedTaskCount > 0) {
-      db.prepare(
+    const events = db
+      .prepare(`DELETE FROM task_events WHERE rowid IN (SELECT rowid ${eventsWhere})`)
+      .run(projectId, projectId, ...MILESTONE_TASK_EVENTS);
+    const tasks = db
+      .prepare(
         `UPDATE tasks
          SET instruction = '',
              handoff_json = NULL,
@@ -139,27 +178,19 @@ export function compactHistoryInProject(
              feedback = NULL,
              scope_files_json = NULL
          WHERE project_id = ?
-           AND id IN (${COMPACTABLE_TASK_SUBQUERY})`,
-      ).run(projectId, projectId);
-    }
-    if (deletedEventsCount > 0) {
-      db.prepare(
-        `DELETE FROM task_events
-         WHERE project_id = ?
-           AND task_id IN (${COMPACTABLE_TASK_SUBQUERY})
-           AND event NOT IN (${milestonePlaceholders})`,
-      ).run(projectId, projectId, ...MILESTONE_TASK_EVENTS);
-    }
+           AND id IN (SELECT t.id ${tasksWhere})`,
+      )
+      .run(projectId, projectId);
     db.exec("COMMIT");
+    return {
+      compacted_task_count: Number(tasks.changes),
+      deleted_task_events_count: Number(events.changes),
+      payload_bytes: 0,
+    };
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-
-  return {
-    compacted_task_count: compactedTaskCount,
-    deleted_task_events_count: deletedEventsCount,
-  };
 }
 
 /**
@@ -176,11 +207,16 @@ export function gcProject(
   const dryRun = Boolean(options.dry_run);
   const compactHistory = Boolean(options.compact_history);
 
+  // Fold committed WAL frames into the main file first so before_bytes is not inflated by
+  // stale WAL pages (in dry-run too: a checkpoint changes no logical data).
+  checkpointQuietly(db);
   const beforeBytes = measureDbFileBytes(options.db_file_path) ?? measurePragmaBytes(db);
+  const pageSize = pragmaInt(db, "page_size");
+  const freelistBytes = pragmaInt(db, "freelist_count") * pageSize;
 
   const compacted = compactHistory
     ? compactHistoryInProject(db, projectId, { dry_run: dryRun })
-    : { compacted_task_count: 0, deleted_task_events_count: 0 };
+    : { compacted_task_count: 0, deleted_task_events_count: 0, payload_bytes: 0 };
 
   const purgedEmbeddings = purgeOrphanEmbeddingChunks(db, projectId, {
     activeModel: options.active_embedding_model,
@@ -192,6 +228,9 @@ export function gcProject(
     db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     db.exec("VACUUM;");
     db.exec("PRAGMA optimize;");
+    // In WAL mode VACUUM writes the rebuilt database into the -wal sidecar; checkpoint it back
+    // into the main file before measuring, or after_bytes double-counts the whole database.
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     vacuumed = true;
   }
 
@@ -202,6 +241,10 @@ export function gcProject(
   const reclaimedBytes =
     beforeBytes !== null && afterBytes !== null ? Math.max(0, beforeBytes - afterBytes) : null;
 
+  // Dry-run estimate: pages already on the freelist plus raw payload bytes of rows that would be
+  // cleared (excludes embedding vectors and B-tree/page overhead, so it is a lower-bound-ish hint).
+  const estimatedReclaimedBytes = dryRun ? freelistBytes + compacted.payload_bytes : reclaimedBytes;
+
   return {
     dry_run: dryRun,
     compact_history: compactHistory,
@@ -211,6 +254,7 @@ export function gcProject(
     before_bytes: beforeBytes,
     after_bytes: afterBytes,
     reclaimed_bytes: reclaimedBytes,
+    estimated_reclaimed_bytes: estimatedReclaimedBytes,
     vacuumed,
   };
 }

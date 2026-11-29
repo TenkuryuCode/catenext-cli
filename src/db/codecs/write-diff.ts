@@ -1,7 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LocalPermission, LocalProject } from "../../core/state.js";
 import { syncEpicSummaryFts } from "./fts.js";
-import { sameStringSet, serializePlatformModels, tableColumnNames } from "./schema.js";
+import {
+  sameStringSet,
+  serializePlatformDisplayNames,
+  serializePlatformModels,
+  tableColumnNames,
+} from "./schema.js";
 import { diffTasks } from "./write-tasks.js";
 
 /** Persist only modified rows/tables between `before` and `after` snapshots. */
@@ -106,7 +111,9 @@ export function saveProjectDiff(
   }
 
   // 3. personas + persona_repos
-  const hasPlatformModelsCol = tableColumnNames(db, "personas").has("platform_models_json");
+  const personaCols = tableColumnNames(db, "personas");
+  const hasPlatformModelsCol = personaCols.has("platform_models_json");
+  const hasDisplayNamesCol = personaCols.has("platform_display_names_json");
   const beforePersonas = new Map(before.personas.map((p) => [p.alias, p]));
   const afterPersonas = new Map(after.personas.map((p) => [p.alias, p]));
   let delPersona: ReturnType<DatabaseSync["prepare"]> | undefined;
@@ -124,8 +131,21 @@ export function saveProjectDiff(
     const prev = beforePersonas.get(persona.alias);
     const rulesJson = JSON.stringify(persona.rules);
     const platformModelsJson = serializePlatformModels(persona.platform_models);
+    const displayNamesJson = serializePlatformDisplayNames(persona.platform_display_names);
     if (!prev) {
-      if (hasPlatformModelsCol) {
+      if (hasDisplayNamesCol) {
+        insPersona ??= db.prepare(
+          "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json, platform_display_names_json) VALUES (?, ?, ?, ?, ?, ?)",
+        );
+        insPersona.run(
+          projectId,
+          persona.alias,
+          persona.role,
+          rulesJson,
+          platformModelsJson,
+          displayNamesJson,
+        );
+      } else if (hasPlatformModelsCol) {
         insPersona ??= db.prepare(
           "INSERT INTO personas (project_id, alias, role, rules_json, platform_models_json) VALUES (?, ?, ?, ?, ?)",
         );
@@ -147,9 +167,23 @@ export function saveProjectDiff(
       if (
         prev.role !== persona.role ||
         JSON.stringify(prev.rules) !== rulesJson ||
-        prevPlatformModelsJson !== platformModelsJson
+        prevPlatformModelsJson !== platformModelsJson ||
+        (hasDisplayNamesCol &&
+          serializePlatformDisplayNames(prev.platform_display_names) !== displayNamesJson)
       ) {
-        if (hasPlatformModelsCol) {
+        if (hasDisplayNamesCol) {
+          updPersona ??= db.prepare(
+            "UPDATE personas SET role = ?, rules_json = ?, platform_models_json = ?, platform_display_names_json = ? WHERE project_id = ? AND alias = ?",
+          );
+          updPersona.run(
+            persona.role,
+            rulesJson,
+            platformModelsJson,
+            displayNamesJson,
+            projectId,
+            persona.alias,
+          );
+        } else if (hasPlatformModelsCol) {
           updPersona ??= db.prepare(
             "UPDATE personas SET role = ?, rules_json = ?, platform_models_json = ? WHERE project_id = ? AND alias = ?",
           );

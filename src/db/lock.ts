@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, type Stats } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, type Stats } from "node:fs";
 import { link, lstat, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +16,86 @@ const CORRUPT_LOCK_GRACE_MS = 500;
 export interface LockMetadata {
   pid: number;
   startedAt: string;
+  /** Owner process start identity (Linux: /proc starttime ticks; else `ps lstart`); absent in legacy locks. */
+  procStart?: string;
+  /** Short hash of the owner process command line; absent in legacy locks / when unavailable. */
+  procCmd?: string;
+}
+
+/** OS-reported identity of a process. Unknown parts are null (best effort). */
+export interface ProcessInfo {
+  start: string | null;
+  cmd: string | null;
+}
+
+export type ProcessInfoFn = (pid: number) => ProcessInfo | null;
+
+const UNKNOWN_INFO: ProcessInfo = { start: null, cmd: null };
+
+function hashCmd(cmd: string): string {
+  return createHash("sha256").update(cmd).digest("hex").slice(0, 16);
+}
+
+/**
+ * Parse /proc/<pid>/stat and return field 22 (starttime, clock ticks since boot). The comm field
+ * (2) is parenthesised and may contain spaces or parens, so split after the LAST ')'.
+ */
+export function parseProcStatStartTicks(stat: string): string | null {
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return null;
+  const rest = stat
+    .slice(close + 1)
+    .trim()
+    .split(/\s+/);
+  // rest[0] is field 3 (state), so field 22 is rest[19].
+  const ticks = rest[19];
+  return ticks && /^\d+$/.test(ticks) ? ticks : null;
+}
+
+function psField(field: string, pid: number): string | null {
+  try {
+    const out = execFileSync("ps", ["-o", `${field}=`, "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out.length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+export const defaultProcessInfo: ProcessInfoFn = (pid) => {
+  if (process.platform === "win32") return null;
+  if (process.platform === "linux") {
+    try {
+      const ticks = parseProcStatStartTicks(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      if (ticks) {
+        let cmd: string | null = null;
+        try {
+          const raw = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+          cmd = raw.length > 0 ? hashCmd(raw) : null;
+        } catch {
+          /* cmdline unreadable: start ticks alone still identify the process */
+        }
+        return { start: `ticks:${ticks}`, cmd };
+      }
+    } catch {
+      /* fall through to ps */
+    }
+  }
+  // macOS / other POSIX: lstart has 1s resolution, so also bind the command line.
+  const start = psField("lstart", pid);
+  const command = psField("command", pid);
+  if (start === null && command === null) return null;
+  return { start, cmd: command === null ? null : hashCmd(command) };
+};
+
+let ownInfo: ProcessInfo | null | undefined;
+function currentProcInfo(fn: ProcessInfoFn): ProcessInfo {
+  if (fn !== defaultProcessInfo) return fn(process.pid) ?? UNKNOWN_INFO;
+  if (ownInfo === undefined) ownInfo = fn(process.pid);
+  return ownInfo ?? UNKNOWN_INFO;
 }
 
 function hasCode(error: unknown, code: string): boolean {
@@ -34,7 +115,12 @@ function parseLockMetadata(raw: string): LockMetadata | null {
   try {
     const val = JSON.parse(raw) as unknown;
     if (!val || typeof val !== "object" || Array.isArray(val)) return null;
-    const candidate = val as { pid?: unknown; startedAt?: unknown };
+    const candidate = val as {
+      pid?: unknown;
+      startedAt?: unknown;
+      procStart?: unknown;
+      procCmd?: unknown;
+    };
     if (
       typeof candidate.pid === "number" &&
       Number.isInteger(candidate.pid) &&
@@ -42,7 +128,16 @@ function parseLockMetadata(raw: string): LockMetadata | null {
       typeof candidate.startedAt === "string" &&
       candidate.startedAt.length > 0
     ) {
-      return { pid: candidate.pid, startedAt: candidate.startedAt };
+      return {
+        pid: candidate.pid,
+        startedAt: candidate.startedAt,
+        ...(typeof candidate.procStart === "string" && candidate.procStart.length > 0
+          ? { procStart: candidate.procStart }
+          : {}),
+        ...(typeof candidate.procCmd === "string" && candidate.procCmd.length > 0
+          ? { procCmd: candidate.procCmd }
+          : {}),
+      };
     }
     return null;
   } catch {
@@ -50,16 +145,33 @@ function parseLockMetadata(raw: string): LockMetadata | null {
   }
 }
 
-function isLockContentStale(raw: string, fileMtimeMs: number, staleLockMs: number): boolean {
+function isLockContentStale(
+  raw: string,
+  fileMtimeMs: number,
+  staleLockMs: number,
+  processInfo: ProcessInfoFn,
+): boolean {
   const now = Date.now();
   const parsed = parseLockMetadata(raw);
   if (!parsed) {
     return now - fileMtimeMs >= Math.min(staleLockMs, CORRUPT_LOCK_GRACE_MS);
   }
+  // A lock with a live owner is never stolen, however old: nothing refreshes it while held, so
+  // age says nothing about liveness. Only a dead owner PID makes a well-formed lock stale.
   if (!isPidAlive(parsed.pid)) return true;
-  const startedMs = Date.parse(parsed.startedAt);
-  const ageMs = Number.isFinite(startedMs) ? now - startedMs : now - fileMtimeMs;
-  return ageMs >= staleLockMs;
+  // PID reuse: a live PID whose start time or command differs from the recorded owner is a
+  // different process (the command check covers same-second reuse where lstart ties). Legacy locks
+  // (no identity fields) and unknown current values keep the PID-only rule.
+  if (parsed.procStart || parsed.procCmd) {
+    const current = processInfo(parsed.pid);
+    if (current) {
+      if (parsed.procStart && current.start !== null && current.start !== parsed.procStart) {
+        return true;
+      }
+      if (parsed.procCmd && current.cmd !== null && current.cmd !== parsed.procCmd) return true;
+    }
+  }
+  return false;
 }
 
 async function tryCreateLockFile(lockPath: string, payload: string): Promise<boolean> {
@@ -72,7 +184,11 @@ async function tryCreateLockFile(lockPath: string, payload: string): Promise<boo
   }
 }
 
-async function tryRecoverStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
+async function tryRecoverStaleLock(
+  lockPath: string,
+  staleLockMs: number,
+  processInfo: ProcessInfoFn,
+): Promise<boolean> {
   let st: Stats;
   try {
     st = await lstat(lockPath);
@@ -112,7 +228,7 @@ async function tryRecoverStaleLock(lockPath: string, staleLockMs: number): Promi
     throw error;
   }
 
-  if (!isLockContentStale(raw, st.mtimeMs, staleLockMs)) return false;
+  if (!isLockContentStale(raw, st.mtimeMs, staleLockMs, processInfo)) return false;
 
   const reapPath = `${lockPath}.reap.${process.pid}.${randomUUID()}`;
   try {
@@ -125,7 +241,7 @@ async function tryRecoverStaleLock(lockPath: string, staleLockMs: number): Promi
   try {
     const reapedRaw = await readFile(reapPath, "utf8");
     const reapedStat = await lstat(reapPath);
-    if (isLockContentStale(reapedRaw, reapedStat.mtimeMs, staleLockMs)) {
+    if (isLockContentStale(reapedRaw, reapedStat.mtimeMs, staleLockMs, processInfo)) {
       await rm(reapPath, { force: true });
       return true;
     }
@@ -148,14 +264,21 @@ export async function acquireLock(
   lockPath: string,
   lockTimeoutMs: number,
   staleLockMs: number,
+  processInfo: ProcessInfoFn = defaultProcessInfo,
 ): Promise<LockMetadata> {
   const start = performance.now();
+  const info = currentProcInfo(processInfo);
   while (true) {
-    const meta: LockMetadata = { pid: process.pid, startedAt: new Date().toISOString() };
+    const meta: LockMetadata = {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      ...(info.start ? { procStart: info.start } : {}),
+      ...(info.cmd ? { procCmd: info.cmd } : {}),
+    };
     const created = await tryCreateLockFile(lockPath, JSON.stringify(meta));
     if (created) return meta;
 
-    const recovered = await tryRecoverStaleLock(lockPath, staleLockMs);
+    const recovered = await tryRecoverStaleLock(lockPath, staleLockMs, processInfo);
     if (recovered) continue;
 
     if (performance.now() - start >= lockTimeoutMs) {
@@ -216,8 +339,9 @@ export async function withFileLock<T>(
   lockTimeoutMs: number,
   staleLockMs: number,
   run: () => Promise<T>,
+  processInfo: ProcessInfoFn = defaultProcessInfo,
 ): Promise<T> {
-  const owner = await acquireLock(lockPath, lockTimeoutMs, staleLockMs);
+  const owner = await acquireLock(lockPath, lockTimeoutMs, staleLockMs, processInfo);
   try {
     return await run();
   } finally {
@@ -233,6 +357,26 @@ export function runSqlTransaction(db: DatabaseSync, run: () => void): void {
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
+  }
+}
+
+/**
+ * Run reads inside one deferred transaction so every SELECT sees the same WAL snapshot
+ * (no lock needed; a concurrent writer commit cannot land between two SELECTs).
+ */
+export async function runReadSnapshot<T>(
+  db: DatabaseSync,
+  run: (db: DatabaseSync) => Promise<T> | T,
+): Promise<T> {
+  db.exec("BEGIN DEFERRED");
+  try {
+    return await run(db);
+  } finally {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      /* transaction already closed */
+    }
   }
 }
 
@@ -270,7 +414,7 @@ export async function queryReadOnlyFile<T>(
     } catch (error) {
       wrapOpenError(error);
     }
-    if (!needsUpgrade) return { ok: true, value: await run(db) };
+    if (!needsUpgrade) return { ok: true, value: await runReadSnapshot(db, run) };
     return { ok: false };
   } finally {
     try {

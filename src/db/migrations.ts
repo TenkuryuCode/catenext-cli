@@ -217,6 +217,44 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       }
     },
   },
+  {
+    version: 14,
+    description:
+      "Index graph FK columns (symbols/edges) and drop redundant task_deps/files indexes",
+    up(db) {
+      const specs: Array<[string, string, string[]]> = [
+        ["idx_symbols_file", "symbols(project_id, file_id)", ["project_id", "file_id"]],
+        ["idx_edges_from_file", "edges(project_id, from_file_id)", ["project_id", "from_file_id"]],
+        ["idx_edges_to_file", "edges(project_id, to_file_id)", ["project_id", "to_file_id"]],
+        ["idx_edges_from_symbol", "edges(from_symbol_id)", ["from_symbol_id"]],
+        ["idx_edges_to_symbol", "edges(to_symbol_id)", ["to_symbol_id"]],
+      ];
+      for (const [name, target, cols] of specs) {
+        createIndexIfTableHasColumns(
+          db,
+          `CREATE INDEX IF NOT EXISTS ${name} ON ${target}`,
+          target.slice(0, target.indexOf("(")),
+          cols,
+        );
+      }
+      // Redundant: task_deps PK prefix (project_id, task_id) and files UNIQUE (project_id, path).
+      db.exec("DROP INDEX IF EXISTS idx_task_deps_project_task");
+      db.exec("DROP INDEX IF EXISTS idx_files_path");
+    },
+  },
+  {
+    version: 15,
+    description: "Add personas.platform_display_names_json for per-platform display names",
+    up(db) {
+      const columns = db.prepare("PRAGMA table_info(personas)").all() as { name: string }[];
+      if (
+        columns.length > 0 &&
+        !columns.some(({ name }) => name === "platform_display_names_json")
+      ) {
+        db.exec("ALTER TABLE personas ADD COLUMN platform_display_names_json TEXT");
+      }
+    },
+  },
 ];
 
 function tableColumnsSet(db: DatabaseSync, table: string): Set<string> {

@@ -20,6 +20,7 @@ import { type LocalService, LocalServiceError } from "../service/index.js";
 import { SkillError } from "../skills/index.js";
 import { TemplateBundleError } from "../skills/template-bundle.js";
 import { WorktreeError } from "../worktrees/index.js";
+import { detectAgentHost } from "./approval-host.js";
 
 /** Error yang ditulis untuk manusia: cetak tanpa stack trace. */
 export async function friendly(fn: () => Promise<void>) {
@@ -120,12 +121,15 @@ export interface ApprovalTty {
   readonly isTTY: boolean;
   /** Print `question` on stderr and resolve with the typed line ("" when input closes). */
   ask(question: string): Promise<string>;
+  /** Why this process looks agent-driven (see approval-host.ts), else undefined. */
+  agentHost?(): string | undefined;
 }
 
 const processApprovalTty: ApprovalTty = {
   get isTTY() {
     return process.stdin.isTTY === true;
   },
+  agentHost: () => detectAgentHost(),
   ask(question) {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     return new Promise((res) => {
@@ -146,7 +150,8 @@ let approvalTtyOverride: ApprovalTty | undefined;
 
 /**
  * In-process test seam for `approveWithHumanGate`. A child process cannot reach it, so there
- * is still no non-interactive way to approve from a shell. Pass `undefined` to restore stdin.
+ * is still no non-interactive way to approve from a shell. An injected tty without `agentHost`
+ * skips agent-host detection (tests may run under an agent). Pass `undefined` to restore stdin.
  */
 export function injectApprovalTty(tty: ApprovalTty | undefined): void {
   approvalTtyOverride = tty;
@@ -157,9 +162,14 @@ function gateError(code: string, message: string): never {
 }
 
 /**
- * ADR claude-permissions-adr v3 §4: validate → snapshot_changed (no prompt) →
- * stderr [y/N] on TTY (approval_declined) or proceed on non-TTY (e.g. Claude Code Bash
- * permission prompt) → write with the snapshot re-checked inside the transaction.
+ * ADR claude-permissions-adr v3 §4: validate → snapshot_changed (no prompt) → human gate →
+ * write with the snapshot re-checked inside the transaction. Human gate (no flag/env override):
+ * - agent host detected (env marker or agent process ancestry) → approval_requires_human, even
+ *   with a TTY and whatever the invocation spelling (`npx`, `pnpm exec`, `node dist/index.js`);
+ * - stdin not a TTY → approval_requires_human;
+ * - otherwise stderr [y/N] (approval_declined unless yes).
+ * Host permission prompts (`permissions.ask`) are not trusted as the gate: they match only one
+ * command spelling, and user-level settings / session bypass mode are invisible to this process.
  */
 export async function approveWithHumanGate(
   service: LocalService,
@@ -187,11 +197,20 @@ export async function approveWithHumanGate(
     if (card.status !== from)
       gateError("invalid_transition", `Aksi ${action} tidak berlaku untuk status ${card.status}.`);
     const tty = approvalTtyOverride ?? processApprovalTty;
-    if (tty.isTTY) {
-      const answer = await tty.ask(approvalPrompt({ action, ...card, snapshot }));
-      if (!/^(y|ya|yes)$/i.test(answer.trim()))
-        gateError("approval_declined", "Persetujuan dibatalkan; status task tidak berubah.");
-    }
+    const agent = tty.agentHost?.();
+    if (agent)
+      gateError(
+        "approval_requires_human",
+        `Persetujuan butuh manusia: perintah ini berjalan di bawah agent (${agent}), jadi tidak bisa menyetujui. Jalankan perintah approve yang sama di terminal Anda sendiri (bukan Bash/terminal panel Claude Code). Status task tidak berubah.`,
+      );
+    if (!tty.isTTY)
+      gateError(
+        "approval_requires_human",
+        "Persetujuan butuh manusia: stdin bukan terminal interaktif. Jalankan perintah approve yang sama di terminal Anda sendiri untuk prompt [y/N]. Status task tidak berubah.",
+      );
+    const answer = await tty.ask(approvalPrompt({ action, ...card, snapshot }));
+    if (!/^(y|ya|yes)$/i.test(answer.trim()))
+      gateError("approval_declined", "Persetujuan dibatalkan; status task tidak berubah.");
     await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
   } catch (err) {
     if (opts.json && err instanceof LocalServiceError) {

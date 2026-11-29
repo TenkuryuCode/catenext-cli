@@ -269,10 +269,15 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       .object({
         permissions: z.object({
           deny: z.array(z.string()),
+          ask: z.array(z.string()),
         }),
       })
       .parse(JSON.parse(await readFile(join(root, ".claude/settings.json"), "utf8")));
     expect(sharedSettings.permissions.deny).toEqual([...CLAUDE_DENY_RULES]);
+    expect(sharedSettings.permissions.ask).toEqual([
+      "Bash(catenext task approve *)",
+      "Bash(catenext review approve *)",
+    ]);
     for (const retired of CLAUDE_DENY_RULES_RETIRED) {
       expect(sharedSettings.permissions.deny).not.toContain(retired);
     }
@@ -374,15 +379,34 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
     expect(wrongPhase.status).toBe(1);
     expect(wrongPhase.stderr).toContain("[snapshot_changed]");
 
-    // 5. Non-TTY approve with fresh --if-snapshot succeeds (ADR v3), replay fails.
-    const okRes = runCli(["task", "approve", taskId, "--if-snapshot", snap2, "--json"]);
-    expect(okRes.status).toBe(0);
-    expect(JSON.parse(okRes.stdout)).toMatchObject({ task_id: taskId, status: "TODO" });
-    expect(getStatus()).toBe("TODO");
+    // 5. Non-TTY approve outside a host-gated Claude Code Bash never approves silently.
+    const silent = runCli(["task", "approve", taskId, "--if-snapshot", snap2, "--json"]);
+    expect(silent.status).toBe(1);
+    expect(JSON.parse(silent.stdout)).toMatchObject({ error: { code: "approval_requires_human" } });
+    expect(getStatus()).toBe("DRAFT");
 
-    const replayRes = runCli(["task", "approve", taskId, "--if-snapshot", snap2]);
-    expect(replayRes.status).toBe(1);
-    expect(replayRes.stderr).toContain("[snapshot_changed]");
+    // 5b. Under an agent host every invocation spelling is refused, even with permissions.ask
+    // present: `node dist/index.js` directly, and a node launcher in between (npx / pnpm exec).
+    const approveArgs = ["task", "approve", taskId, "--if-snapshot", snap2, "--json"];
+    const refused = (res: ReturnType<typeof spawnSync>) => {
+      expect(res.status).toBe(1);
+      expect(JSON.parse(String(res.stdout))).toMatchObject({
+        error: { code: "approval_requires_human" },
+      });
+    };
+    for (const marker of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT"]) {
+      refused(runCli(approveArgs, { [marker]: "1" }));
+    }
+    const launcher = `const r=require("node:child_process").spawnSync(process.execPath,process.argv.slice(1),{stdio:"inherit"});process.exit(r.status??1);`;
+    const viaNpx = spawnSync(process.execPath, ["-e", launcher, entry, ...approveArgs], {
+      cwd: root,
+      env: { ...env, CLAUDECODE: "1", npm_command: "exec", npm_lifecycle_event: "npx" },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    if (viaNpx.error) throw viaNpx.error;
+    refused(viaNpx);
+    expect(getStatus()).toBe("DRAFT");
 
     // 6. sync --fix prunes retired approve deny rules from .claude/settings.json.
     const settingsPath = join(root, ".claude/settings.json");

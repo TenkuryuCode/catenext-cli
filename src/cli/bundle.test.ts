@@ -42,16 +42,19 @@ describe("zero-runtime-dep CLI bundle", () => {
     });
 
     const distFiles = readdirSync(join(CLI_DIR, "dist"));
-    expect(distFiles).toEqual(["index.js"]);
-    expect(distFiles.some((f) => f.endsWith(".map"))).toBe(false);
+    // Entry plus lazy-loaded chunks (esbuild splitting); no sourcemaps anywhere.
+    expect(distFiles.sort()).toEqual(["chunks", "index.js"]);
+    const chunkFiles = readdirSync(join(CLI_DIR, "dist/chunks"));
+    expect(chunkFiles.length).toBeGreaterThan(0);
+    expect([...distFiles, ...chunkFiles].some((f) => f.endsWith(".map"))).toBe(false);
 
     const sizeBytes = statSync(join(CLI_DIR, "dist/index.js")).size;
     expect(sizeBytes).toBeLessThan(1_000_000);
 
     const isolated = mkdtempSync(join(tmpdir(), "catenext-bundle-isolated-"));
     try {
-      const bin = join(isolated, "catenext.js");
-      cpSync(join(CLI_DIR, "dist/index.js"), bin);
+      const bin = join(isolated, "dist", "index.js");
+      cpSync(join(CLI_DIR, "dist"), join(isolated, "dist"), { recursive: true });
 
       const version = execFileSync(process.execPath, [bin, "--version"], {
         cwd: isolated,

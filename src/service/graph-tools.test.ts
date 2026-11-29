@@ -359,6 +359,7 @@ describe("LocalService code graph tools", () => {
 
   it("retains claim graph hints without locations from a removed workspace root", async () => {
     const extRoot = await mkdtemp(join(tmpdir(), "catenext-claim-ext-"));
+    await mkdir(join(extRoot, ".git"));
     try {
       const paths = ["@external/entry.ts", "entry.ts"];
       await ctx.service.callTool("upsert_persona", { alias: "be", role: "backend" });

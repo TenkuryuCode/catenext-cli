@@ -153,6 +153,12 @@ export async function runIndexCommand(opts: IndexCommandOpts): Promise<void> {
       import("../../search/embeddings-client.js"),
     ]);
     const client = createEmbeddingClient(embConfig);
+    // Take the DB lock briefly so any pending schema migration / legacy import runs serialized
+    // with other writers. Embedding writes then re-take the lock per batch (provider calls stay
+    // outside it), so a slow provider never holds the lock and writers never interleave a batch.
+    const { LocalStore } = await import("../../db/store.js");
+    const store = new LocalStore(dbPath);
+    await store.writeRaw(() => undefined);
     const db = openDatabaseAt(dbPath);
     try {
       embeddingsResult = await indexCodeEmbeddings(root, {
@@ -160,6 +166,7 @@ export async function runIndexCommand(opts: IndexCommandOpts): Promise<void> {
         projectId: config.project_id,
         roots: rootsRes.roots.map((r) => ({ id: r.id, path: r.path, label: r.label })),
         client,
+        withWriteLock: (run) => store.writeRaw(async () => await run()),
       });
     } finally {
       checkpointWalAndClose(db);

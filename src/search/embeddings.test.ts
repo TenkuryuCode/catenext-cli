@@ -12,6 +12,7 @@ import {
   encodeEmbeddingVector,
   validateEmbeddingEndpoint,
 } from "./embeddings-client.js";
+import { syncCodeSearchIndex } from "./fts-index.js";
 import { indexCodeEmbeddings } from "./index.js";
 
 const BASE_CONFIG = `
@@ -19,6 +20,154 @@ schema_version: 1
 project_id: 6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f
 repo_name: catenext
 `;
+
+describe("indexCodeEmbeddings per-batch write lock", () => {
+  it("takes the lock per batch, keeps provider calls outside it, and never interleaves batches", async () => {
+    const root = await mkdtemp(join(tmpdir(), "catenext-embed-lock-"));
+    try {
+      for (let i = 0; i < 5; i++) {
+        await writeFile(join(root, `f${i}.ts`), `export const v${i} = ${i};\n`);
+      }
+      const db = openDatabaseAt(join(root, "state.sqlite"));
+      let held = false;
+      let embedWhileHeld = false;
+      let sections = 0;
+      const log: string[] = [];
+      // Simple async mutex standing in for the Catenext lock; a rival writer uses the same one.
+      let tail: Promise<unknown> = Promise.resolve();
+      const withWriteLock = <T>(run: () => Promise<T> | T): Promise<T> => {
+        const next = tail.then(async () => {
+          held = true;
+          sections += 1;
+          log.push("lock+");
+          try {
+            return await run();
+          } finally {
+            log.push("lock-");
+            held = false;
+          }
+        });
+        tail = next.catch(() => undefined);
+        return next;
+      };
+      const client = {
+        provider: "mock",
+        model: "mock-model",
+        embed: async (texts: string[]) => {
+          if (held) embedWhileHeld = true;
+          await new Promise((r) => setTimeout(r, 5));
+          // Rival writer tries to grab the lock between batches.
+          void withWriteLock(() => {
+            log.push("rival");
+          });
+          return texts.map(() => [1, 0, 0]);
+        },
+      } as unknown as Parameters<typeof indexCodeEmbeddings>[1]["client"];
+      try {
+        const res = await indexCodeEmbeddings(root, { db, client, batchSize: 2, withWriteLock });
+        expect(res.indexed).toBe(5);
+        const rows = db.prepare("SELECT COUNT(*) AS n FROM embedding_chunks").get() as {
+          n: number;
+        };
+        expect(rows.n).toBe(5);
+      } finally {
+        db.close();
+      }
+      await tail;
+      expect(embedWhileHeld).toBe(false);
+      expect(sections).toBeGreaterThanOrEqual(4);
+      // Every critical section is a clean lock+/lock- pair: nothing interleaves inside a batch.
+      const stack: string[] = [];
+      for (const e of log) {
+        if (e === "lock+") {
+          expect(stack.length).toBe(0);
+          stack.push(e);
+        } else if (e === "lock-") {
+          stack.pop();
+        } else {
+          expect(stack.length).toBe(1); // rival runs only inside its own section
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("syncCodeSearchIndex lock scope", () => {
+  it("walks and hashes with no lock held, then writes in short per-batch lock sections", async () => {
+    const root = await mkdtemp(join(tmpdir(), "catenext-fts-lock-"));
+    try {
+      for (let i = 0; i < 5; i++) {
+        await writeFile(join(root, `g${i}.ts`), `export const w${i} = ${i};\n`);
+      }
+      const db = openDatabaseAt(join(root, "state.sqlite"));
+      let held = false;
+      let sections = 0;
+      let walkWhileHeld = false;
+      let walks = 0;
+      const withWriteLock = async <T>(run: () => Promise<T> | T): Promise<T> => {
+        held = true;
+        sections += 1;
+        try {
+          return await run();
+        } finally {
+          held = false;
+        }
+      };
+      try {
+        const ok = await syncCodeSearchIndex(db, "p1", root, [], 1_000_000, true, {
+          withWriteLock,
+          batchSize: 2,
+          onWalk: () => {
+            walks += 1;
+            if (held) walkWhileHeld = true;
+          },
+        });
+        expect(typeof ok).toBe("boolean");
+        const n = db.prepare("SELECT COUNT(*) AS n FROM code_search_files").get() as { n: number };
+        expect(n.n).toBe(5);
+      } finally {
+        db.close();
+      }
+      expect(walks).toBeGreaterThan(0);
+      expect(walkWhileHeld).toBe(false);
+      // init section + ceil(5/2)=3 insert batches (+ optional fts backfill).
+      expect(sections).toBeGreaterThanOrEqual(4);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a planned update when a concurrent writer changed the row (freshness recheck)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "catenext-fts-fresh-"));
+    try {
+      await writeFile(join(root, "a.ts"), "export const a = 1;\n");
+      const db = openDatabaseAt(join(root, "state.sqlite"));
+      try {
+        await syncCodeSearchIndex(db, "p1", root, [], 1_000_000, true);
+        await writeFile(join(root, "a.ts"), "export const a = 2; // edited\n");
+        await syncCodeSearchIndex(db, "p1", root, [], 1_000_000, true, {
+          // A rival writer lands a newer row between the unlocked walk and the locked apply.
+          withWriteLock: async (run) => {
+            db.prepare("UPDATE code_search_files SET sha256 = 'rival' WHERE path = 'a.ts'").run();
+            return await run();
+          },
+        });
+        const row = db
+          .prepare("SELECT sha256 FROM code_search_files WHERE path = 'a.ts'")
+          .get() as {
+          sha256: string;
+        };
+        expect(row.sha256).toBe("rival");
+      } finally {
+        db.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("embeddings config schema", () => {
   it("accepts optional embeddings config for ollama, gemini, and openai", () => {

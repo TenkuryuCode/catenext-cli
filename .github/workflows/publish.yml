@@ -20,9 +20,8 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # Tanpa cache: rilis tidak boleh memulihkan store dari cache yang bisa ditulis workflow lain.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          cache: true
       - run: pnpm install --frozen-lockfile
       - name: Versi tag harus sama dengan package.json
         run: |
@@ -31,6 +30,17 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: npm publish --provenance --access public
+      # npm Trusted Publishing (OIDC) butuh npm CLI >= 11.5.1; npm bawaan Node 22 belum tentu
+      # memenuhi, jadi pasang versi eksak lalu verifikasi sebelum publish.
+      - name: Pasang npm >= 11.5.1 untuk Trusted Publishing (OIDC)
+        run: |
+          npm install --global --ignore-scripts npm@11.21.2
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);if(a<11||(a===11&&(b<5||(b===5&&c<1)))){console.error("npm "+process.argv[1]+" < 11.5.1");process.exit(1)}' "$(npm --version)"
+      # Build sudah dijalankan di atas; lifecycle script tidak dijalankan lagi saat publish.
+      # npm >= 11.5.1 memakai OIDC (id-token: write) bila Trusted Publishing aktif.
+      # FALLBACK SEMENTARA: NODE_AUTH_TOKEN hanya dipertahankan untuk rilis OIDC pertama
+      # (validasi Trusted Publishing). Hapus setelah npm menampilkan status "validated",
+      # lalu hapus secret NPM_TOKEN.
+      - run: npm publish --provenance --access public --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

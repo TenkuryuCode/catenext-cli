@@ -1,7 +1,6 @@
 import type { Command } from "commander";
 import { readConfig } from "../core/config.js";
 import { claudeTrustReminder, isClaudeSettingsPath } from "../init/claude-settings.js";
-import { applyInit, planInit, renderDiff } from "../init/index.js";
 import { summarize } from "../init/maintenance.js";
 import { formatInitDryRunPreview, planInitDryRunPreview } from "../init/preview.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
@@ -67,6 +66,7 @@ export function registerInitCommand(program: Command) {
             ? { command: custom[0], args: custom.slice(1) }
             : defaultMcpCommand();
           const platforms = opts.platform?.length ? opts.platform : answers.platforms;
+          const { applyInit, planInit, renderDiff } = await import("../init/index.js");
           const changes = await planInit({
             root,
             projectId: opts.project,

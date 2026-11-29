@@ -6,7 +6,13 @@ export {
   parseWorktreeListPorcelain,
   readGitWorktreeRegistrations,
 } from "./git-parsers.js";
-export { pruneWorktrees, readWorktreeInventory } from "./lifecycle.js";
+export {
+  countPrunableWorktrees,
+  type PruneOptions,
+  type PruneSkip,
+  pruneWorktrees,
+  readWorktreeInventory,
+} from "./lifecycle.js";
 export { snapshotWorktreeLeases, WORKTREE_HINT_TIMEOUT_MS } from "./overlap.js";
 export {
   formatWorktreeStatus,

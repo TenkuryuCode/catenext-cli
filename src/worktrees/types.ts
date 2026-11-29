@@ -38,7 +38,11 @@ export interface WorktreeEntry extends GitWorktreeRegistration {
   managed: boolean;
   status: WorktreeStatus;
   dirty: boolean | null;
+  /** Branch tip is an ancestor of the default branch; null when unknown (no branch/default ref). */
+  merged: boolean | null;
   eligible: boolean;
+  /** Why this linked worktree is not eligible for prune; null when eligible or primary. */
+  reason: string | null;
 }
 
 export interface WorktreeInventoryOptions {
@@ -46,6 +50,10 @@ export interface WorktreeInventoryOptions {
   root: string;
   config: Pick<CatenextConfig, "project_id" | "repo_name" | "state_file">;
   cwd?: string;
+  /** Also treat clean managed worktrees whose branch is merged into the default branch as eligible. */
+  merged?: boolean;
+  /** Aborting kills any in-flight Git child and stops the scan (best-effort hints must not leak processes). */
+  signal?: AbortSignal;
 }
 
 export interface WorktreeStatusLease {

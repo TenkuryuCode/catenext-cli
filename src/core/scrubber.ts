@@ -157,9 +157,37 @@ export interface ScrubResult<T> {
   total: number;
 }
 
-export function scrubText(text: string, counts: Record<string, number> = {}): string {
+/**
+ * Rules still applied to exempted (skip-key) fields: credentials embedded in a URL userinfo
+ * (`https://user:token@host`, `https://ghp_...@host`) are never legitimate identity metadata.
+ */
+const URL_USERINFO_TOKEN_KINDS = new Set([
+  "github_token",
+  "npm_token",
+  "gitlab_token",
+  "huggingface_token",
+  "pypi_token",
+  "catenext_key",
+]);
+
+const URL_USERINFO_RULE: Rule = {
+  kind: "url_password",
+  pattern: /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/@"[\]()<>'`{},;]+)(@)/gi,
+  replace: (m, scheme, userinfo, at) => {
+    if (userinfo.includes("[REDACTED:")) return m;
+    const colon = userinfo.indexOf(":");
+    if (colon >= 0) return `${scheme}${userinfo.slice(0, colon + 1)}${redact("url_password")}${at}`;
+    const tokenLike = RULES.some(
+      (rule) =>
+        URL_USERINFO_TOKEN_KINDS.has(rule.kind) && new RegExp(rule.pattern.source).test(userinfo),
+    );
+    return tokenLike ? `${scheme}${redact("url_password")}${at}` : m;
+  },
+};
+
+function applyRules(text: string, rules: readonly Rule[], counts: Record<string, number>): string {
   let out = text;
-  for (const rule of RULES) {
+  for (const rule of rules) {
     out = out.replace(rule.pattern, (...args: unknown[]) => {
       const match = args[0] as string;
       const groups = args.slice(1, -2) as string[];
@@ -171,11 +199,22 @@ export function scrubText(text: string, counts: Record<string, number> = {}): st
   return out;
 }
 
+export function scrubText(text: string, counts: Record<string, number> = {}): string {
+  return applyRules(text, RULES, counts);
+}
+
+/** Minimal scrub for exempted fields: only URL-embedded credentials are redacted. */
+export function scrubUrlCredentials(text: string, counts: Record<string, number> = {}): string {
+  return applyRules(text, [URL_USERINFO_RULE], counts);
+}
+
 /** Sensor semua string di dalam objek/array (rekursif). Kunci objek tidak diubah. */
 export function scrubDeep<T>(value: T, skipKeys: ReadonlySet<string> = new Set()): ScrubResult<T> {
   const counts: Record<string, number> = {};
   const walk = (v: unknown, key?: string): unknown => {
-    if (typeof v === "string") return key && skipKeys.has(key) ? v : scrubText(v, counts);
+    if (typeof v === "string") {
+      return key && skipKeys.has(key) ? scrubUrlCredentials(v, counts) : scrubText(v, counts);
+    }
     if (Array.isArray(v)) return v.map((item) => walk(item, key));
     if (v && typeof v === "object") {
       return Object.fromEntries(Object.entries(v).map(([k, inner]) => [k, walk(inner, k)]));
