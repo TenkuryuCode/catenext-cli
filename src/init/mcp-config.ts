@@ -1,44 +1,39 @@
 import { isAbsolute, resolve } from "node:path";
 import type { PlatformId } from "@catenext/shared";
-import { hasVersionedSegment, stableNodeCommand, stableScriptPath } from "../node-command.js";
+import { hasVersionedSegment, stableNodeCommand, stableScriptPath } from "../core/node-command.js";
+import { CURSOR_WORKSPACE_FOLDER } from "../platforms/cursor.js";
+import { PLATFORM_ADAPTERS } from "../platforms/index.js";
+import type { ClientAdapter } from "../platforms/types.js";
+import { WINDSURF_UNSUPPORTED } from "../platforms/windsurf.js";
 import {
   type EntryInspection,
+  MCP_SERVER_KEY,
   McpConfigError,
   type McpRole,
   type McpServerEntry,
+  type McpServerKey,
+  serverKeysFor,
   stdioEntry,
 } from "./mcp-entry.js";
 import { editJson, inspectJson } from "./mcp-json.js";
 import { editToml, inspectToml } from "./mcp-toml.js";
-import { readRepoFile } from "./repo-files.js";
 
+export type { ClientAdapter } from "../platforms/types.js";
 export {
   type EntryInspection,
   entryBase,
   entryPlatform,
   entryRole,
+  MCP_SERVER_KEY,
+  MCP_SERVER_KEYS,
   McpConfigError,
   type McpRole,
   type McpServerEntry,
+  type McpServerKey,
+  pinnedRole,
+  serverKeysFor,
 } from "./mcp-entry.js";
-export const CURSOR_WORKSPACE_FOLDER = "$" + "{workspaceFolder}";
-
-export interface ClientAdapter {
-  ids: PlatformId[];
-  label: string;
-  path: string;
-  kind: "json" | "toml" | "opencode";
-  workspaceToken?: string;
-  vscode?: boolean;
-}
-
-const CLAUDE = {
-  path: ".mcp.json",
-  kind: "json",
-  workspaceToken: "$" + "{CLAUDE_PROJECT_DIR}",
-} as const;
-export const WINDSURF_UNSUPPORTED =
-  "Windsurf lama hanya mendokumentasikan konfigurasi MCP global; Catenext tidak mengubahnya. Pasang manual bila diperlukan.";
+export { CURSOR_WORKSPACE_FOLDER, WINDSURF_UNSUPPORTED };
 
 /** Current workspace formats; no home paths or shell commands are generated. */
 export async function selectedAdapters(
@@ -47,83 +42,12 @@ export async function selectedAdapters(
 ): Promise<ClientAdapter[]> {
   const out: ClientAdapter[] = [];
   const selected = new Set(platforms);
-  if (selected.has("claude-code")) {
-    // https://code.claude.com/docs/en/mcp
-    out.push({ ...CLAUDE, ids: ["claude-code"], label: "Claude Code" });
-  }
-  if (selected.has("vscode")) {
-    // VS Code editor-managed workspace configuration (Local harness).
-    // https://code.visualstudio.com/docs/agents/reference/mcp-configuration
-    out.push({
-      ids: ["vscode"],
-      label: "VS Code",
-      path: ".vscode/mcp.json",
-      kind: "json",
-      vscode: true,
-    });
-  }
-  if (selected.has("cursor")) {
-    // https://cursor.com/docs/context/mcp
-    out.push({
-      ids: ["cursor"],
-      label: "Cursor",
-      path: ".cursor/mcp.json",
-      kind: "json",
-      workspaceToken: CURSOR_WORKSPACE_FOLDER,
-    });
-  }
-  if (selected.has("codex")) {
-    // https://developers.openai.com/codex/mcp
-    out.push({ ids: ["codex"], label: "Codex", path: ".codex/config.toml", kind: "toml" });
-  }
-  if (selected.has("antigravity")) {
-    // https://antigravity.google/docs/mcp
-    out.push({
-      ids: ["antigravity"],
-      label: "Antigravity",
-      path: ".agents/mcp_config.json",
-      kind: "json",
-    });
-  }
-  if (selected.has("opencode")) {
-    // https://opencode.ai/docs/config/ and https://opencode.ai/docs/mcp-servers/
-    const paths = [
-      ".opencode/opencode.jsonc",
-      ".opencode/opencode.json",
-      "opencode.jsonc",
-      "opencode.json",
-    ];
-    const existing: ClientAdapter[] = [];
-    const withEntry: ClientAdapter[] = [];
-    for (const path of paths) {
-      const source = await readRepoFile(root, path);
-      if (source === null) continue;
-      const adapter: ClientAdapter = {
-        ids: ["opencode"],
-        label: "OpenCode",
-        path,
-        kind: "opencode",
-      };
-      existing.push(adapter);
-      try {
-        if (inspectMcp(source, adapter).count) withEntry.push(adapter);
-      } catch (error) {
-        if (!(error instanceof McpConfigError)) throw error;
-        withEntry.push(adapter); // diagnostics must not silently skip malformed files
-      }
+  for (const platform of Object.keys(PLATFORM_ADAPTERS) as PlatformId[]) {
+    if (!selected.has(platform)) continue;
+    const adapter = PLATFORM_ADAPTERS[platform];
+    if (adapter.mcp) {
+      out.push(...(await adapter.mcp.resolveAdapters(root)));
     }
-    out.push(
-      ...(withEntry.length
-        ? withEntry
-        : [
-            existing[0] ?? {
-              ids: ["opencode"],
-              label: "OpenCode",
-              path: "opencode.jsonc",
-              kind: "opencode",
-            },
-          ]),
-    );
   }
   return out;
 }
@@ -173,16 +97,34 @@ export function entryMatchesRoot(
   );
 }
 
-export function inspectMcp(source: string | null, adapter: ClientAdapter): EntryInspection {
-  return adapter.kind === "toml" ? inspectToml(source, adapter.path) : inspectJson(source, adapter);
+/** Managed server keys for an adapter (primary first). */
+export function adapterServerKeys(adapter: ClientAdapter): readonly McpServerKey[] {
+  return serverKeysFor(adapter.ids[0]);
+}
+
+function tomlKey(adapter: ClientAdapter, serverKey: string): void {
+  if (serverKey !== MCP_SERVER_KEY) {
+    throw new McpConfigError(`${adapter.path}: entri ${serverKey} tidak didukung untuk TOML.`);
+  }
+}
+
+export function inspectMcp(
+  source: string | null,
+  adapter: ClientAdapter,
+  serverKey: string = MCP_SERVER_KEY,
+): EntryInspection {
+  if (adapter.kind !== "toml") return inspectJson(source, adapter, serverKey);
+  tomlKey(adapter, serverKey);
+  return inspectToml(source, adapter.path);
 }
 
 export function changeMcp(
   source: string | null,
   adapter: ClientAdapter,
   entry: McpServerEntry | null,
+  serverKey: string = MCP_SERVER_KEY,
 ): string | null {
-  return adapter.kind === "toml"
-    ? editToml(source, adapter.path, entry)
-    : editJson(source, adapter, entry);
+  if (adapter.kind !== "toml") return editJson(source, adapter, entry, serverKey);
+  tomlKey(adapter, serverKey);
+  return editToml(source, adapter.path, entry);
 }

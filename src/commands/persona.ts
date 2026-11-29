@@ -6,16 +6,14 @@ import {
   UpsertPersonaInput,
 } from "@catenext/shared";
 import type { Command } from "commander";
-import { configuredPlatforms, readConfig } from "../config.js";
+import { cliService, PlanningInputError, requireRoot } from "../cli/handlers/planning-context.js";
 import {
-  cliService,
-  PlanningInputError,
   personaList,
   personaRemove,
   personaSet,
   regenPersonaSubagents,
-  requireRoot,
-} from "../planning.js";
+} from "../cli/handlers/planning-persona.js";
+import { configuredPlatforms, readConfig } from "../core/config.js";
 import { friendly, PLATFORM_OPT, type PlatformOptions } from "./shared.js";
 
 type MatrixRow = {

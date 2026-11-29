@@ -11,6 +11,41 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.21.0] - 2026-11-29
+
+### BREAKING
+- **Gerbang approve (`catenext task approve` / `catenext review approve`):**
+  - `--if-snapshot <sha256>` (64 hex huruf kecil) kini wajib pada semua jalur (`--yes` dan override env dihapus).
+  - Kode error ketidakcocokan snapshot berubah dari `stale_approval` menjadi `snapshot_changed` (beserta `already_archived`, `invalid_transition`, dan `approval_declined`).
+  - Terminal interaktif (`isTTY`) meminta konfirmasi `[y/N]` di stderr; pemanggilan non-TTY melewati prompt `[y/N]` namun tetap memvalidasi `--if-snapshot` di dalam transaksi SQLite agar dialog `permissions.ask` Claude Code (**Allow**) berfungsi sebagai gerbang manusia.
+  - Orchestrator tidak lagi menjalankan `approve` tanpa snapshot/konfirmasi; di platform tanpa prompt izin Bash host, manusia menjalankan `catenext task|review approve <id> --if-snapshot <approval_snapshot>` di terminal sendiri.
+
+### Ditambahkan
+- **Prompt slash MCP ramah pemula & skill bawaan baru (`apps/cli/src/mcp/handlers/prompts.ts`, `apps/cli/src/seed-skills.ts`, `apps/cli/mirror/README.md`):**
+  - Menambahkan 5 prompt MCP baru (`quick-start`, `status`, `plan-epic`, `impact-check`, `board-tidy`) melengkapi 3 prompt sebelumnya (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) menjadi 8 prompt siap pakai lintas IDE/CLI.
+  - Menambahkan 4 skill bawaan baru (`quick-start`, `safe-edit-impact`, `human-approval-flow`, `board-tidy`) yang otomatis di-seed oleh `catenext init` / `sync` bersama `cross-agent-sync` dan `docs-hygiene`.
+  - Menyusun ulang `apps/cli/mirror/README.md` agar ramah pemula di bagian atas (penjelasan 30 detik, 3 langkah mulai cepat, tabel 8 prompt MCP & kompatibilitas IDE/CLI, cheat sheet approval `1 / 2 / 3`, 6 skill bawaan, dan ringkasan *Kalau Macet*) serta memindahkan referensi CLI/konfigurasi lanjutan ke bawah.
+- **Retensi DB dua tingkat, recall `epic_summary_fts`, & pemangkasan token CLI/MCP (schema v13):**
+  - **SQLite Schema v13 (`apps/cli/src/db/schema.ts`, `migrate.ts`):** menambahkan 5 composite index (`idx_epics_project_archived`, `idx_tasks_project_epic_archived`, `idx_tasks_project_archived_status`, `idx_task_deps_project_task`, `idx_embedding_chunks_project_model`) serta tabel virtual FTS5 `epic_summary_fts` dengan backfill otomatis dan sinkronisasi write-through.
+  - **Recall konteks tanpa kehilangan riwayat (`packages/shared/src/search.ts`):** `search_context` kini menyertakan `"epic_summary"` pada `sources` default (`["document", "skill", "task", "epic_summary"]`) dan mencari lewat `epic_summary_fts` (dengan fallback `summary_json`), sehingga keputusan dan hasil epic yang telah diarsipkan/dikompaksi tetap dapat ditemukan.
+  - **Retensi dua tingkat (`apps/cli/src/retention/`, `packages/shared/src/config.ts`, `commands/epic.ts`, `commands/ops.ts`):**
+    - *Tier 1 (soft-archive):* menambahkan `retention` (`keep_recent_done_epics`, `auto_archive_done`) pada `.catenext/config.yaml` dan `catenext epic archive --done [--keep <n>] [--dry-run] [--json] [--pretty]`.
+    - *Tier 2 (kompaksi fisik):* menambahkan `catenext gc [--dry-run] [--compact-history] [--json] [--pretty]` untuk membersihkan blob `instruction`/`handoff_json`/`review_json`/`feedback`/`scope_files_json` dan `task_events` non-milestone pada task `DONE` terarsip (sambil menjaga `epics.summary_json`, `epic_summary_fts`, `documents`, dan `integrated_commit_json`), menghapus `embedding_chunks` yatim, serta menjalankan `VACUUM`.
+  - **Default kompak CLI & MCP (`commands/inspect.ts`, `apps/cli/src/cli/`, `mcp/handlers/tools.ts`, `packages/shared/src/{mcp-tools,brief}.ts`):** `catenext board` kini menyembunyikan epic 100%-`DONE` secara default (`--all` untuk menampilkan semua, `--verbose` untuk payload penuh), `board --json` dan `brief --json` mencetak JSON satu baris (`--pretty` untuk indentasi), serta `get_project_board`, `session_brief`, `get_project_context`, `claim_task`, dan `search_context` memakai default kompak tanpa duplikasi payload `content[0].text` saat `structuredContent` aktif.
+- **Suite benchmark & evaluasi efektivitas MCP (`catenext benchmark` & `pnpm bench`, `docs/benchmark.md`):**
+  - Menambahkan hook telemetry opt-in tanpa bloat `onToolMetric` di `apps/cli/src/mcp/` serta perintah `catenext benchmark` (`--iterations`, `--json`, `--pretty`, `--save`, `--root`) untuk mengukur latency `p50`/`p95` dan penghematan token pada repo aktif sambil menjaga `dist/index.js < 1 MB`.
+  - Menambahkan `scripts/benchmark/` (`pnpm bench`) untuk fixture generator skala `small`/`medium`/`large`, cold-start `StdioClientTransport`, breakdown token skema per role, serta evaluasi A/B deterministik (`% Token Saved`, `Recall@5`, `Precision@5`, `MRR`, `Turns Saved`, `Drift Catch Rate`).
+- **Dua server MCP & writer pengaturan terkelola untuk Claude Code (PR #93, PR #96, ADR v3):**
+  - `.mcp.json` kini mengelola `catenext` (`--role orchestrator`) dan `catenext-worker` (`--role worker`), keduanya dengan `--root` absolut.
+  - Menambahkan `.claude/settings.local.json` (masuk `.gitignore`) untuk `enabledMcpjsonServers`, `permissions.allow`, dan `permissions.ask` (termasuk `Bash(catenext task approve *)` dan `Bash(catenext review approve *)`) serta `.claude/settings.json` untuk `permissions.deny` bersama (`Bash(catenext epic run start *)`, aturan `Edit(...)` pada `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, dan `Read(**/.env.*)` yang juga memblokir `.env.example`).
+  - Menambahkan pemeriksaan `verify` / `doctor` khusus Claude Code (`mcp.claude.worker`, `settings.claude.local`, `settings.claude.shared`, `settings.claude.conflicts`, `settings.claude.trust`, `stubs.claude.tools`) dengan perbaikan otomatis via `catenext sync --platform claude-code --fix` serta pratinjau stub pada `sync --dry-run`.
+
+### Diubah
+- **Stub `disallowedTools` persona Claude Code (PR #95):** setiap stub persona memblokir 20 tool `mcp__catenext__*` non-read-only; persona read-only (`architect`, `reviewer`, `scribe`) memblokir `Edit`, `Write`, `NotebookEdit` (menghapus `MultiEdit` usang; penulisan `Bash` menjadi *soft boundary* terdokumentasi), sementara stub orchestrator memblokir mutator `catenext-worker`.
+
+### Diperbaiki
+- **Path `--root` absolut pada `.mcp.json` Claude Code (PR #92):** `catenext init` / `sync` selalu menulis `--root` absolut pada entri MCP Claude Code.
+
 ## [0.20.2] - 2026-11-28
 
 ### Ditambahkan

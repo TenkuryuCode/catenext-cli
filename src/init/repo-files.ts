@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { ConfigError, isMissingFile } from "../config.js";
+import { ConfigError, isMissingFile } from "../core/config.js";
 
 export interface FileEdit {
   path: string;

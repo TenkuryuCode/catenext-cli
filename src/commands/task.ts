@@ -1,6 +1,5 @@
 import { BLOCKER_CATEGORIES, ReleaseTaskInput } from "@catenext/shared";
 import type { Command } from "commander";
-import { readConfig } from "../config.js";
 import {
   type ClaimOptions,
   taskBlock,
@@ -8,17 +7,11 @@ import {
   taskDone,
   taskManage,
   taskNext,
-} from "../fallback.js";
-import {
-  cliService,
-  prepare,
-  requireRoot,
-  taskCancel,
-  taskCreate,
-  taskDeps,
-  taskUpdate,
-} from "../planning.js";
-import { collect, friendly } from "./shared.js";
+} from "../cli/handlers/fallback-index.js";
+import { cliService, prepare, requireRoot } from "../cli/handlers/planning-context.js";
+import { taskCancel, taskCreate, taskDeps, taskUpdate } from "../cli/handlers/planning-task.js";
+import { readConfig } from "../core/config.js";
+import { approveWithHumanGate, collect, friendly } from "./shared.js";
 
 /** Register `task` subcommands and `unblock`. */
 export function registerTaskCommands(program: Command) {
@@ -102,19 +95,17 @@ export function registerTaskCommands(program: Command) {
 
   task
     .command("approve")
-    .description("Setujui rencana satu task lokal (DRAFT menjadi TODO)")
+    .description(
+      "Setujui rencana satu task lokal (DRAFT menjadi TODO); manusia, terminal interaktif, konfirmasi y/N",
+    )
     .argument("<task_id>")
-    .option("--if-snapshot <sha256>", "Tolak bila snapshot dari catenext brief sudah berubah")
+    .requiredOption(
+      "--if-snapshot <sha256>",
+      "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
+    )
     .option("--json", "Keluaran JSON")
-    .action((taskId: string, opts: { json?: boolean; ifSnapshot?: string }) =>
-      friendly(async () =>
-        taskManage(
-          await cliService(),
-          { action: "approve_plan", task_id: taskId },
-          Boolean(opts.json),
-          opts.ifSnapshot,
-        ),
-      ),
+    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string }) =>
+      friendly(async () => approveWithHumanGate(await cliService(), "approve_plan", taskId, opts)),
     );
 
   program

@@ -1,13 +1,17 @@
 import { z } from "zod";
 
 /** Sumber konteks lokal. */
-export const SEARCH_SOURCES = ["document", "skill", "task", "code"] as const;
+export const SEARCH_SOURCES = ["document", "skill", "task", "code", "epic_summary"] as const;
 export const SearchSourceSchema = z.enum(SEARCH_SOURCES);
 export type SearchSource = z.infer<typeof SearchSourceSchema>;
 
 export const SearchContextInput = z.object({
   query: z.string().trim().min(1).max(500),
-  sources: z.array(SearchSourceSchema).min(1).max(4).default(["document", "skill", "task"]),
+  sources: z
+    .array(SearchSourceSchema)
+    .min(1)
+    .max(5)
+    .default(["document", "skill", "task", "epic_summary"]),
   limit: z.number().int().min(1).max(20).default(8),
   /** Sertakan dokumen yang sudah diarsipkan; default hanya dokumen aktif. */
   include_archived: z.boolean().optional(),

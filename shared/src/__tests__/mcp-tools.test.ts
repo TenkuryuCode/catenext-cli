@@ -9,6 +9,9 @@ import {
   EpicRunOutput,
   findCycle,
   GetProjectBoardInput,
+  GetProjectBoardOutput,
+  GetProjectContextInput,
+  GetProjectContextOutput,
   GetReadyTasksInput,
   GraphImpactInput,
   GraphImpactOutput,
@@ -20,6 +23,7 @@ import {
   PersonaModelNameSchema,
   PlannedTaskSchema,
   SearchContextInput,
+  SessionBriefOutput,
   SymbolSearchOutput,
   UpsertPersonaInput,
   WorktreeStatusInput,
@@ -132,18 +136,19 @@ describe("registry tool MCP", () => {
     ).toBe(true);
   });
 
-  it("search_context defaults to document/skill/task and allows code source", () => {
+  it("search_context defaults to document/skill/task/epic_summary and allows code source", () => {
     expect(SearchContextInput.parse({ query: "auth" }).sources).toEqual([
       "document",
       "skill",
       "task",
+      "epic_summary",
     ]);
     expect(
       SearchContextInput.parse({
         query: "auth",
-        sources: ["document", "skill", "task", "code"],
+        sources: ["document", "skill", "task", "code", "epic_summary"],
       }).sources,
-    ).toEqual(["document", "skill", "task", "code"]);
+    ).toEqual(["document", "skill", "task", "code", "epic_summary"]);
   });
 
   it("graph_summary applies defaults and enforces depth (1..5), max_hubs, and include_tests", () => {
@@ -690,5 +695,57 @@ describe("EpicRunOutput", () => {
         unexpected_field: "not-allowed",
       }).success,
     ).toBe(false);
+  });
+
+  it("validates compact board, context sections, and brief optional fields", () => {
+    expect(GetProjectBoardInput.parse({ include_done_epics: true }).include_done_epics).toBe(true);
+    expect(
+      GetProjectBoardOutput.safeParse({
+        epics: [{ id: EPIC, title: "E1", counts: { TODO: 1 } }],
+        done_epic_count: 2,
+        repos: [],
+        personas: [],
+        tasks: [{ id: EXISTING, title: "T1", epic_id: EPIC, status: "TODO" }],
+        truncated: false,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      GetProjectContextInput.parse({ compact: true, sections: ["project", "epic_summary"] }),
+    ).toEqual({ compact: true, sections: ["project", "epic_summary"] });
+    expect(
+      GetProjectContextOutput.safeParse({
+        epic_summary: "Short summary",
+        recent_handoffs: [
+          {
+            task_id: EXISTING,
+            title: "Prev",
+            compact_handoff: {
+              files_modified: ["a.ts"],
+              key_decisions: ["k1"],
+              notes_for_next_agent: "done",
+            },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      SessionBriefOutput.safeParse({
+        lines: [],
+        ready_count: 0,
+        blocked_count: 0,
+        draft_count: 1,
+        pending_approvals: [
+          {
+            task_id: EXISTING,
+            title: "Plan",
+            status: "DRAFT",
+            summary: "Review plan",
+          },
+        ],
+        done_epics_unarchived_count: 3,
+      }).success,
+    ).toBe(true);
   });
 });

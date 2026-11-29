@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseConfig } from "../config.js";
+import { parseConfig } from "../core/config.js";
 import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
 
 describe("config-file optional commented options", () => {

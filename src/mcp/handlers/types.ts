@@ -1,6 +1,13 @@
-import type { PlatformId } from "@catenext/shared";
-import type { LocalService } from "../../local-service.js";
+import type { McpToolName, PlatformId } from "@catenext/shared";
+import type { LocalService } from "../../service/index.js";
 import type { McpRole } from "../catalog.js";
+
+export interface McpToolMetric {
+  tool: McpToolName;
+  durationMs: number;
+  responseBytes: number;
+  ok: boolean;
+}
 
 export type ServerContext =
   | { ok: true; service: Pick<LocalService, "callTool">; root: string }
@@ -19,6 +26,8 @@ export interface ServerOptions {
   platform?: PlatformId;
   /** Trusted local launch flag; never accepted as a tool argument. */
   allowCrud?: boolean;
+  /** Opt-in zero-bloat telemetry hook; never alters CallToolResult or logs arguments. */
+  onToolMetric?: (metric: McpToolMetric) => void;
 }
 
 export interface ResourceLinkContent {

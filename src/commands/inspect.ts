@@ -1,8 +1,9 @@
 import { type Command, InvalidArgumentError } from "commander";
-import { readConfig } from "../config.js";
-import { type TaskLogOptions, taskLog } from "../fallback.js";
-import { boardShow, cliService, requireRoot } from "../planning.js";
-import { runWatch } from "../watch.js";
+import { type TaskLogOptions, taskLog } from "../cli/handlers/fallback-index.js";
+import { boardShow } from "../cli/handlers/planning-board.js";
+import { cliService, requireRoot } from "../cli/handlers/planning-context.js";
+import { readConfig } from "../core/config.js";
+import { runWatch } from "../watch/index.js";
 import { friendly } from "./shared.js";
 
 /** Register `board`, `log`, `brief`, and `watch` commands. */
@@ -10,6 +11,8 @@ export function registerInspectCommands(program: Command) {
   program
     .command("board")
     .option("--include-archived")
+    .option("--all", "Sertakan epic yang sudah 100% DONE")
+    .option("--verbose", "Tampilkan payload/teks lengkap (non-compact)")
     .description("Orchestrator: papan proyek lintas repo (task, status, persona, repo)")
     .option("--epic <id>", "Batasi ke satu epic")
     .option("--task <id>", "Batasi ke satu task")
@@ -19,9 +22,19 @@ export function registerInspectCommands(program: Command) {
       (v: string, p: string[]) => [...p, v],
       [] as string[],
     )
-    .option("--json", "Keluaran JSON")
-    .action((opts: { epic?: string; task?: string; status: string[]; json?: boolean }) =>
-      friendly(async () => boardShow(await cliService(), opts)),
+    .option("--json", "Keluaran JSON (ringkas satu baris)")
+    .option("--pretty", "Format JSON dengan indentasi (bersama --json)")
+    .action(
+      (opts: {
+        epic?: string;
+        task?: string;
+        status: string[];
+        includeArchived?: boolean;
+        all?: boolean;
+        verbose?: boolean;
+        json?: boolean;
+        pretty?: boolean;
+      }) => friendly(async () => boardShow(await cliService(), opts)),
     );
 
   program
@@ -45,13 +58,16 @@ export function registerInspectCommands(program: Command) {
     .command("brief")
     .description("Orchestrator: ringkasan sesi hemat token (ready/blocked/next ask)")
     .option("--verbose", "Teks blocker lebih panjang")
-    .option("--json", "Keluaran JSON")
-    .action((opts: { verbose?: boolean; json?: boolean }) =>
+    .option("--json", "Keluaran JSON (ringkas satu baris)")
+    .option("--pretty", "Format JSON dengan indentasi (bersama --json)")
+    .action((opts: { verbose?: boolean; json?: boolean; pretty?: boolean }) =>
       friendly(async () => {
         const res = await (await cliService()).callTool("session_brief", {
           verbose: Boolean(opts.verbose),
         });
-        if (opts.json) return console.log(JSON.stringify(res, null, 2));
+        if (opts.json) {
+          return console.log(opts.pretty ? JSON.stringify(res, null, 2) : JSON.stringify(res));
+        }
         console.log(
           `ready=${res.ready_count} blocked=${res.blocked_count} draft=${res.draft_count}`,
         );

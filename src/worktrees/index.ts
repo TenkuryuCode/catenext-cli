@@ -1,0 +1,28 @@
+export { createClaimWorktree, readManagedWorktree } from "./create.js";
+export {
+  parseGitDiffNameOnly,
+  parseGitStatusPorcelain,
+  parseMergeTreeConflicts,
+  parseWorktreeListPorcelain,
+  readGitWorktreeRegistrations,
+} from "./git-parsers.js";
+export { pruneWorktrees, readWorktreeInventory } from "./lifecycle.js";
+export { snapshotWorktreeLeases, WORKTREE_HINT_TIMEOUT_MS } from "./overlap.js";
+export {
+  formatWorktreeStatus,
+  readWorktreeOverlapHint,
+  readWorktreeStatus,
+} from "./status.js";
+export {
+  type ActiveWorktreeLease,
+  type CreateWorktreeOptions,
+  type WorktreeEntry,
+  WorktreeError,
+  type WorktreeFileOverlap,
+  type WorktreeInventoryOptions,
+  type WorktreeMergeConflict,
+  type WorktreeStatus,
+  type WorktreeStatusEntry,
+  type WorktreeStatusLease,
+  type WorktreeStatusResult,
+} from "./types.js";

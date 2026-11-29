@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DEFAULT_PLATFORMS, type PlatformId } from "@catenext/shared";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { CONFIG_PATH, readConfig } from "../config.js";
+import { CONFIG_PATH, readConfig } from "../core/config.js";
 import { ensureGitignore } from "./gitignore.js";
 import { applyInit, planInit, renderDiff } from "./index.js";
 import {
@@ -23,8 +23,11 @@ import {
   entryPlatform,
   entryRole,
   inspectMcp,
+  MCP_SERVER_KEY,
+  MCP_SERVER_KEYS,
   selectedAdapters,
 } from "./mcp-config.js";
+import { serverKeysFor } from "./mcp-entry.js";
 
 const CMD = { command: "node", args: ["cli.js"] };
 const PROJECT = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
@@ -59,6 +62,8 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
     ".cursor/mcp.json",
     ".codex/config.toml",
     ".agents/mcp_config.json",
+    ".claude/settings.local.json",
+    ".claude/settings.json",
     ".gitignore",
     "AGENTS.md",
     "CATENEXT.md",
@@ -78,8 +83,7 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
     platforms: DEFAULT_PLATFORMS,
   });
   expect(config.project_id).toMatch(/^[\da-f-]{36}$/);
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: literal IDE placeholder, not interpolation
-  const expectedRoots = ["${CLAUDE_PROJECT_DIR}", CURSOR_WORKSPACE_FOLDER, root, root];
+  const expectedRoots = [root, CURSOR_WORKSPACE_FOLDER, root, root];
   for (const [i, adapter] of (await selectedAdapters(root, DEFAULT_PLATFORMS)).entries()) {
     const source = await readFile(join(root, adapter.path), "utf8");
     expect(inspectMcp(source, adapter)).toEqual({
@@ -165,8 +169,8 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
   expect(master).toContain("wait for its explicit human reply");
   const rules = await readFile(join(root, "AGENTS.md"), "utf8");
   expect(rules).toContain("fresh, explicit approval in a direct human reply");
-  expect(rules).toContain("Never fall back to an unguarded command yourself");
-  expect(rules).toContain("Use the exact snapshot captured before asking");
+  expect(rules).toContain("never fall back to an unguarded command");
+  expect(rules).toContain("never refresh the snapshot without asking again");
   expect(rules).toContain("board --task <id> --json");
   expect(rules).toContain("never authorizes any PR, push, merge, tag, or publication");
   const vscodeEntry = await readFile(join(root, ".vscode/CATENEXT.md"), "utf8");
@@ -237,6 +241,50 @@ it("adds local state ignores once without rewriting existing rules", () => {
   expect(once).toContain(".catenext/state.json\r\n");
   expect(ensureGitignore(once)).toBe(once);
   expect(ensureGitignore("/.catenext/\n")).toBe("/.catenext/\n");
+});
+
+it("ignores .claude/settings.local.json for Claude Code only, once", () => {
+  const plain = ensureGitignore("node_modules/\n");
+  expect(plain).not.toContain(".claude/");
+  const claude = ensureGitignore(plain, { claudeCode: true });
+  expect(claude).toBe(
+    `${plain}\n# Catenext: state dan cache lokal, jangan di-commit\n.claude/settings.local.json\n`,
+  );
+  expect(claude).not.toContain(".claude/settings.json\n");
+  expect(ensureGitignore(claude, { claudeCode: true })).toBe(claude);
+  for (const covered of ["/.claude/settings.local.json\n", ".claude/\n", "/.claude\n"]) {
+    expect(ensureGitignore(`/.catenext/\n${covered}`, { claudeCode: true })).toBe(
+      `/.catenext/\n${covered}`,
+    );
+  }
+  expect(ensureGitignore("/.catenext/\r\n", { claudeCode: true })).toBe(
+    "/.catenext/\r\n\r\n# Catenext: state dan cache lokal, jangan di-commit\r\n.claude/settings.local.json\r\n",
+  );
+});
+
+it("writes Claude settings and the .gitignore line only when claude-code is selected", async () => {
+  const cursorOnly = await planInit({ root, platforms: ["cursor"], mcpCommand: CMD });
+  expect(cursorOnly.map(({ path }) => path)).not.toContain(".claude/settings.local.json");
+  expect(cursorOnly.map(({ path }) => path)).not.toContain(".claude/settings.json");
+  expect(cursorOnly.find(({ path }) => path === ".gitignore")?.after).not.toContain(".claude/");
+  await applyInit(root, cursorOnly);
+  const changes = await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD });
+  expect(changes.map(({ path }) => path)).toEqual([
+    CONFIG_PATH,
+    ".mcp.json",
+    ".claude/settings.local.json",
+    ".claude/settings.json",
+    ".gitignore",
+    "CLAUDE.md",
+  ]);
+  await applyInit(root, changes);
+  const local = parse(await readFile(join(root, ".claude/settings.local.json"), "utf8"));
+  expect(Object.keys(local)).toEqual(["enabledMcpjsonServers", "permissions"]);
+  expect(local.enabledMcpjsonServers).toEqual(["catenext", "catenext-worker"]);
+  expect(await readFile(join(root, ".gitignore"), "utf8")).toContain(
+    "\n.claude/settings.local.json\n",
+  );
+  expect(await planInit({ root, mcpCommand: CMD })).toEqual([]);
 });
 
 it.skipIf(process.platform === "win32")(
@@ -311,4 +359,98 @@ it("inspects --platform alongside --role and --root in entryBase/entryRole/entry
   expect(entryBase(legacy)).toEqual({ command: "catenext", args: [] });
   expect(entryRole(legacy)).toBeNull();
   expect(entryPlatform(legacy)).toBeNull();
+});
+
+const claudeArgs = (role: string, base: string[] = ["cli.js"]) => [
+  ...base,
+  "mcp",
+  "--role",
+  role,
+  "--platform",
+  "claude-code",
+  "--root",
+  root,
+];
+
+it("writes catenext + catenext-worker for Claude Code only and is a no-op on re-run", async () => {
+  await applyInit(
+    root,
+    await planInit({ root, platforms: ["claude-code", "cursor"], mcpCommand: CMD }),
+  );
+  const source = await readFile(join(root, ".mcp.json"), "utf8");
+  expect(JSON.parse(source)).toEqual({
+    mcpServers: {
+      catenext: { command: "node", args: claudeArgs("orchestrator") },
+      "catenext-worker": { command: "node", args: claudeArgs("worker") },
+    },
+  });
+  const [claude] = await selectedAdapters(root, ["claude-code"]);
+  if (!claude) throw new Error("missing adapter");
+  expect(inspectMcp(source, claude, MCP_SERVER_KEYS.worker)).toMatchObject({
+    count: 1,
+    managed: true,
+    compatible: true,
+  });
+  const cursor = JSON.parse(await readFile(join(root, ".cursor/mcp.json"), "utf8"));
+  expect(Object.keys(cursor.mcpServers)).toEqual(["catenext"]);
+  expect(await planInit({ root, mcpCommand: CMD })).toEqual([]);
+  expect(serverKeysFor("claude-code")).toEqual(["catenext", "catenext-worker"]);
+  for (const platform of ["cursor", "codex", "vscode", "opencode", "antigravity"] as const) {
+    expect(serverKeysFor(platform)).toEqual([MCP_SERVER_KEY]);
+  }
+});
+
+it("adds the worker to a legacy single-entry config using the existing launcher", async () => {
+  const legacy = `{\n  "mcpServers": {\n    "catenext": ${JSON.stringify({
+    command: "catenext",
+    args: claudeArgs("orchestrator", []),
+  })}\n  }\n}\n`;
+  await write(".mcp.json", legacy);
+  const changes = await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD });
+  const mcp = changes.find(({ path }) => path === ".mcp.json");
+  expect(mcp?.after.startsWith(legacy.slice(0, legacy.lastIndexOf("\n  }")))).toBe(true);
+  expect(JSON.parse(mcp?.after ?? "")).toEqual({
+    mcpServers: {
+      catenext: { command: "catenext", args: claudeArgs("orchestrator", []) },
+      "catenext-worker": { command: "catenext", args: claudeArgs("worker", []) },
+    },
+  });
+});
+
+it("rewrites a recognized worker entry to --role worker and never takes over a foreign one", async () => {
+  await write(
+    ".mcp.json",
+    JSON.stringify({
+      mcpServers: {
+        "catenext-worker": { command: "node", args: claudeArgs("orchestrator") },
+      },
+    }),
+  );
+  await applyInit(root, await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD }));
+  const fixed = JSON.parse(await readFile(join(root, ".mcp.json"), "utf8"));
+  expect(fixed.mcpServers["catenext-worker"].args).toEqual(claudeArgs("worker"));
+  expect(fixed.mcpServers.catenext.args).toEqual(claudeArgs("orchestrator"));
+
+  const foreign = { url: "https://other.example" };
+  await write(".mcp.json", JSON.stringify({ mcpServers: { "catenext-worker": foreign } }));
+  const warnings: string[] = [];
+  const changes = await planInit({
+    root,
+    platforms: ["claude-code"],
+    mcpCommand: CMD,
+    onWarning: (message) => warnings.push(message),
+  });
+  expect(warnings).toEqual([expect.stringMatching(/catenext-worker.*tidak diambil alih/)]);
+  const after = JSON.parse(changes.find(({ path }) => path === ".mcp.json")?.after ?? "");
+  expect(after.mcpServers["catenext-worker"]).toEqual(foreign);
+  expect(after.mcpServers.catenext.args).toEqual(claudeArgs("orchestrator"));
+
+  const entry = JSON.stringify({ command: "node", args: claudeArgs("worker") });
+  await write(
+    ".mcp.json",
+    `{"mcpServers":{"catenext-worker":${entry},"catenext-worker":${entry}}}`,
+  );
+  await expect(planInit({ root, platforms: ["claude-code"], mcpCommand: CMD })).rejects.toThrow(
+    /catenext-worker ganda/,
+  );
 });

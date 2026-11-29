@@ -15,12 +15,14 @@ import {
   configuredPlatforms,
   parseConfig,
   stateFilePath,
-} from "../config.js";
+} from "../core/config.js";
 import { AGENTS_MD, upsertAgentsBlock } from "./agents-md.js";
+import { planClaudeSettings } from "./claude-settings.js";
 import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { ensureGitignore } from "./gitignore.js";
 import {
+  adapterServerKeys,
   changeMcp,
   entryBase,
   entryMatchesRoot,
@@ -29,6 +31,7 @@ import {
   inspectMcp,
   McpConfigError,
   type McpServerEntry,
+  pinnedRole,
   scopedEntry,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
@@ -46,6 +49,8 @@ export interface InitOptions {
   /** Explicit `--mcp-command`; otherwise keep valid existing launchers. */
   replaceMcpCommand?: boolean;
   agentsMd?: boolean;
+  /** Non-fatal notices (e.g. an unmanaged `catenext-worker` entry left alone). */
+  onWarning?: (message: string) => void;
 }
 
 export interface FileChange extends FileEdit {
@@ -105,33 +110,63 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
           stack: fields.stack ?? (await detectStack(root)),
         });
   const changes: FileChange[] = [{ path: CONFIG_PATH, before: configBefore, after: configAfter }];
+  const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));
   for (const adapter of await selectedAdapters(root, opts.platforms ?? platforms)) {
     const before = await readRepoFile(root, adapter.path);
-    const current = inspectMcp(before, adapter);
-    if (current.count > 1) {
-      throw new McpConfigError(
-        `${adapter.path}: entri catenext ganda. Jalankan \`catenext sync --fix\`.`,
-      );
+    let text = before;
+    // Launcher of the primary entry; a missing secondary entry reuses it.
+    let primaryBase: McpServerEntry | null = null;
+    for (const key of adapterServerKeys(adapter)) {
+      const pinned = pinnedRole(key);
+      const current = inspectMcp(text, adapter, key);
+      if (pinned && current.count && !current.managed) {
+        warn(
+          `${adapter.path}: entri ${key} bukan peluncur Catenext yang dikelola; tidak diambil alih.`,
+        );
+        continue;
+      }
+      if (current.count > 1) {
+        throw new McpConfigError(
+          `${adapter.path}: entri ${key} ganda. Jalankan \`catenext sync --fix\`.`,
+        );
+      }
+      const existing =
+        current.entry && current.managed && !opts.replaceMcpCommand
+          ? entryBase(current.entry)
+          : null;
+      const base: McpServerEntry = existing ?? primaryBase ?? opts.mcpCommand;
+      primaryBase ??= base;
+      if (
+        current.entry &&
+        existing &&
+        current.compatible &&
+        entryMatchesRoot(current.entry, root, adapter) &&
+        (!pinned || entryRole(current.entry) === pinned)
+      )
+        continue;
+      const role =
+        pinned ??
+        (current.entry && existing ? (entryRole(current.entry) ?? "orchestrator") : "orchestrator");
+      const platform =
+        current.entry && existing
+          ? (entryPlatform(current.entry) ?? adapter.ids[0])
+          : adapter.ids[0];
+      text = changeMcp(text, adapter, scopedEntry(root, adapter, base, role, platform), key);
     }
-    const existing =
-      current.entry && current.managed && !opts.replaceMcpCommand ? entryBase(current.entry) : null;
-    if (
-      current.entry &&
-      existing &&
-      current.compatible &&
-      entryMatchesRoot(current.entry, root, adapter)
-    )
-      continue;
-    const role =
-      current.entry && existing ? (entryRole(current.entry) ?? "orchestrator") : "orchestrator";
-    const platform =
-      current.entry && existing ? (entryPlatform(current.entry) ?? adapter.ids[0]) : adapter.ids[0];
-    const entry = scopedEntry(root, adapter, existing ?? opts.mcpCommand, role, platform);
-    const after = changeMcp(before, adapter, entry);
-    if (after !== null) changes.push({ path: adapter.path, before, after });
+    if (text !== null) changes.push({ path: adapter.path, before, after: text });
+  }
+  if ((opts.platforms ?? platforms).includes("claude-code")) {
+    // `init` always prunes stale namespace values (ADR claude-permissions-adr §2).
+    const settings = await planClaudeSettings(root, { prune: true });
+    for (const message of settings.warnings) warn(message);
+    changes.push(...settings.edits);
   }
   const gitignore = await readRepoFile(root, ".gitignore");
-  changes.push({ path: ".gitignore", before: gitignore, after: ensureGitignore(gitignore) });
+  changes.push({
+    path: ".gitignore",
+    before: gitignore,
+    after: ensureGitignore(gitignore, { claudeCode: platforms.includes("claude-code") }),
+  });
   if (opts.agentsMd !== false) {
     const before = await readRepoFile(root, AGENTS_MD);
     changes.push({ path: AGENTS_MD, before, after: upsertAgentsBlock(before) });
@@ -149,14 +184,14 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
   });
 }
 
-export function renderDiff(changes: FileChange[]): string {
+export function renderDiff(changes: readonly FileEdit[]): string {
   return changes
     .map(({ path, before, after }) =>
       createTwoFilesPatch(
         before === null ? "/dev/null" : `a/${path}`,
-        `b/${path}`,
+        after === null ? "/dev/null" : `b/${path}`,
         before ?? "",
-        after,
+        after ?? "",
       ),
     )
     .join("\n");

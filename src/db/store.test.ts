@@ -17,13 +17,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LocalServiceError } from "../errors.js";
-import type { LocalTask } from "../local-state.js";
+import { LocalServiceError } from "../core/errors.js";
+import type { LocalTask } from "../core/state.js";
 import { legacyStateJsonPath } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
 import { loadDocument, loadTask, saveDocumentRow, saveTask } from "./project-codec.js";
 import { LocalStore } from "./store.js";
-import { insertTaskEvents } from "./task-events.js";
+import { insertTaskEvents, latestTaskEventIds } from "./task-events.js";
 
 let dir: string;
 let dbPath: string;
@@ -656,5 +656,229 @@ describe("LocalStore read-only queries & partial diff persistence", () => {
   it("handles LocalServiceError cleanly when DB path is invalid", () => {
     expect(() => new DatabaseSync(":memory:")).not.toThrow();
     expect(new LocalServiceError("state_busy", "busy").code).toBe("state_busy");
+  });
+
+  it("syncs epic_summary_fts on summary_json write and epic deletion", async () => {
+    const store = new LocalStore(dbPath);
+    const epicId = randomUUID();
+    await store.transaction(projectId, "catenext", (project, dirty) => {
+      project.epics.push({
+        id: epicId,
+        title: "Retention Epic",
+        description: null,
+        summary: {
+          version: 1,
+          updated_at: "2026-11-29T00:00:00.000Z",
+          source_task_count: 1,
+          done_task_count: 1,
+          overview: "Added physical compaction and FTS indexing",
+          key_decisions: ["Keep archived summaries searchable"],
+          task_refs: [],
+          outcomes: ["Fast historical lookup"],
+          unresolved_risks: [],
+          byte_length: 256,
+        },
+      });
+      dirty();
+    });
+
+    await store.query((db) => {
+      const hits = db
+        .prepare("SELECT epic_id FROM epic_summary_fts WHERE epic_summary_fts MATCH ?")
+        .all("compaction") as Array<{ epic_id: string }>;
+      expect(hits).toEqual([{ epic_id: epicId }]);
+    });
+
+    await store.transaction(projectId, "catenext", (project, dirty) => {
+      project.epics = project.epics.filter((e) => e.id !== epicId);
+      dirty();
+    });
+
+    await store.query((db) => {
+      const hits = db
+        .prepare("SELECT epic_id FROM epic_summary_fts WHERE epic_summary_fts MATCH ?")
+        .all("compaction") as Array<{ epic_id: string }>;
+      expect(hits).toEqual([]);
+    });
+  });
+
+  it("reads narrow epic summaries, board slices, session brief slices, and batched task event ids", async () => {
+    const store = new LocalStore(dbPath);
+    const activeEpicId = randomUUID();
+    const doneEpicId = randomUUID();
+    const archivedEpicId = randomUUID();
+    const tDone = randomUUID();
+    const tReady = randomUUID();
+    const tBlocked = randomUUID();
+    const tDoneEpic = randomUUID();
+    const tArchived = randomUUID();
+
+    await store.transaction(projectId, "catenext", (project, dirty) => {
+      project.epics.push(
+        { id: activeEpicId, title: "Active Epic", description: "Active" },
+        { id: doneEpicId, title: "Done Epic", description: null },
+        {
+          id: archivedEpicId,
+          title: "Archived Epic",
+          description: null,
+          archived_at: "2026-11-28T00:00:00.000Z",
+        },
+      );
+      project.personas.push({
+        alias: "be",
+        role: "backend",
+        rules: ["Write tests"],
+        repos: ["catenext"],
+      });
+      project.tasks.push(
+        {
+          id: tDone,
+          epicId: activeEpicId,
+          title: "Done dep",
+          instruction: "Done dep",
+          status: "DONE",
+          dependencies: [],
+          target: "catenext",
+          role: "backend",
+          persona: "be",
+          position: 0,
+          requiresApproval: true,
+          revision: 0,
+          stale: false,
+          handoff: {
+            git_branch: "main",
+            last_commit_hash: "abcdef1",
+            files_modified: [],
+            key_decisions: [],
+            verification_command: "vitest",
+            notes_for_next_agent: "done",
+          },
+        },
+        {
+          id: tReady,
+          epicId: activeEpicId,
+          title: "Ready task",
+          instruction: "Ready task",
+          status: "TODO",
+          dependencies: [tDone],
+          target: "catenext",
+          role: "backend",
+          persona: "be",
+          position: 1,
+          requiresApproval: true,
+          revision: 0,
+          stale: false,
+        },
+        {
+          id: tBlocked,
+          epicId: activeEpicId,
+          title: "Blocked task",
+          instruction: "Blocked task",
+          status: "TODO",
+          dependencies: [tReady],
+          target: "catenext",
+          role: "backend",
+          persona: "be",
+          position: 2,
+          requiresApproval: true,
+          revision: 0,
+          stale: false,
+        },
+        {
+          id: tDoneEpic,
+          epicId: doneEpicId,
+          title: "Completed epic task",
+          instruction: "Completed",
+          status: "DONE",
+          dependencies: [],
+          target: "catenext",
+          role: "backend",
+          persona: "be",
+          position: 3,
+          requiresApproval: true,
+          revision: 0,
+          stale: false,
+          handoff: {
+            git_branch: "main",
+            last_commit_hash: "abcdef2",
+            files_modified: [],
+            key_decisions: [],
+            verification_command: "vitest",
+            notes_for_next_agent: "done",
+          },
+        },
+        {
+          id: tArchived,
+          epicId: archivedEpicId,
+          title: "Archived task",
+          instruction: "Archived",
+          status: "DONE",
+          dependencies: [],
+          target: "catenext",
+          role: "backend",
+          persona: "be",
+          position: 4,
+          requiresApproval: true,
+          revision: 0,
+          stale: false,
+          archived_at: "2026-11-28T00:00:00.000Z",
+          handoff: {
+            git_branch: "main",
+            last_commit_hash: "abcdef3",
+            files_modified: [],
+            key_decisions: [],
+            verification_command: "vitest",
+            notes_for_next_agent: "archived",
+          },
+        },
+      );
+      dirty();
+    });
+
+    const activeEpics = await store.readEpicSummaries(projectId, false);
+    expect(activeEpics.map((e) => e.id)).toEqual([activeEpicId, doneEpicId]);
+    const allEpics = await store.readEpicSummaries(projectId, true);
+    expect(allEpics.map((e) => e.id)).toContain(archivedEpicId);
+
+    const compactBoard = await store.readBoardSlice(projectId, {
+      compact: true,
+      status: ["TODO"],
+    });
+    expect(compactBoard.repos).toEqual([]);
+    expect(compactBoard.personas).toEqual([]);
+    expect(compactBoard.tasks.map((t) => ({ id: t.id, isReady: t.isReady }))).toEqual([
+      { id: tReady, isReady: true },
+      { id: tBlocked, isReady: false },
+    ]);
+
+    const briefSlice = await store.readSessionBriefSlice(projectId);
+    expect(briefSlice.exists).toBe(true);
+    expect(briefSlice.tasks.map((t) => t.id)).not.toContain(tArchived);
+    expect(briefSlice.done_epics_unarchived_count).toBe(1);
+
+    const db = openDatabaseAt(dbPath);
+    try {
+      insertTaskEvents(db, projectId, [
+        {
+          task_id: tDone,
+          event: "created",
+          actor: "human",
+          created_at: "2026-11-29T00:00:00.000Z",
+        },
+        { task_id: tDone, event: "done", actor: "agent", created_at: "2026-11-29T00:01:00.000Z" },
+        {
+          task_id: tReady,
+          event: "created",
+          actor: "human",
+          created_at: "2026-11-29T00:02:00.000Z",
+        },
+      ]);
+      const latestMap = latestTaskEventIds(db, projectId, [tDone, tReady, tBlocked]);
+      expect(latestMap.get(tDone)).toBeGreaterThan(0);
+      expect(latestMap.get(tReady)).toBeGreaterThan(latestMap.get(tDone) ?? 0);
+      expect(latestMap.has(tBlocked)).toBe(false);
+    } finally {
+      db.close();
+    }
   });
 });

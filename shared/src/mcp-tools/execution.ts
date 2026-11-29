@@ -1,0 +1,203 @@
+import { z } from "zod";
+import { ClaimGraphFileSchema } from "../brief.js";
+import {
+  AgentAliasSchema,
+  IdSchema,
+  IsoDateTimeSchema,
+  RepoNameSchema,
+  RoleSchema,
+} from "../common.js";
+import { HandoffSummarySchema } from "../handoff.js";
+import { CommitShaSchema } from "../review.js";
+import {
+  BlockerCategorySchema,
+  TaskDocRefsSchema,
+  TaskScopeFilesSchema,
+  TaskStatusSchema,
+  TaskVerifyCommandSchema,
+} from "../task.js";
+import { PersonaSchema } from "./persona.js";
+import { CompactHandoffSummarySchema } from "./read.js";
+
+// --- claim_task -------------------------------------------------------------
+
+const BranchNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[a-zA-Z0-9_./-]+$/)
+  .refine((s) => s !== "HEAD" && !s.startsWith("-") && !s.includes(".."));
+
+/** Maximum serialized UTF-8 JSON bytes for the optional claim context, including its marker. */
+export const CLAIM_CONTEXT_PACK_MAX_BYTES = 4096;
+
+export const ClaimContextPackSchema = z.object({
+  epic_summary: z.string().optional(),
+  sync_board_excerpt: z.string().optional(),
+  skills_hint: z.array(z.string()).optional(),
+  graph_slice: z.array(ClaimGraphFileSchema).optional(),
+  test_files: z.array(z.string()).max(10).optional(),
+  /** Set when optional context was dropped or shortened to fit the byte budget. */
+  truncated: z.literal(true).optional(),
+});
+export type ClaimContextPack = z.infer<typeof ClaimContextPackSchema>;
+
+const ClaimDependencyHandoffSchema = z.object({
+  task_id: IdSchema,
+  title: z.string(),
+  handoff_summary: HandoffSummarySchema.optional(),
+  compact_handoff: CompactHandoffSummarySchema.optional(),
+  integrated_commit: z.object({ branch: z.string(), sha: CommitShaSchema }).optional(),
+});
+
+export const ClaimTaskInput = z.object({
+  worktree: z
+    .object({
+      session_id: IdSchema,
+      branch: BranchNameSchema,
+      worktree_path: z.string().min(1).max(1000).optional(),
+      base_branch: BranchNameSchema.optional(),
+    })
+    .optional(),
+  task_id: IdSchema,
+  /** Alias persona yang sedang dipakai agen. Task milik persona lain ditolak. */
+  agent_alias: AgentAliasSchema.optional(),
+  /** Kembalikan ringkasan delta handoff dependensi (key_decisions, files_modified, notes) alih-alih payload penuh. */
+  compact: z.boolean().optional(),
+  /** Sertakan context_pack 1-shot (epic_summary, sync_board_excerpt, skills_hint, graph_slice). */
+  include_context: z.boolean().optional(),
+});
+export const ClaimTaskOutput = z.object({
+  task: z.object({
+    id: IdSchema,
+    title: z.string(),
+    prompt_instruction: z.string(),
+    status: z.literal("IN_PROGRESS"),
+    role: RoleSchema.optional(),
+    target_repo: RepoNameSchema.optional(),
+    revision_count: z.number().int().min(0),
+    scope_files: TaskScopeFilesSchema.optional(),
+    verify_command: TaskVerifyCommandSchema.optional(),
+    doc_refs: TaskDocRefsSchema.optional(),
+  }),
+  /** Persona penanggung jawab task (atau persona agen): ikuti aturan dan batas wilayahnya. */
+  persona: PersonaSchema.optional(),
+  /** Token lease unik per claim. Wajib dikirim ulang untuk release, handoff, blocker, dan renewal. */
+  lease_id: IdSchema,
+  lease_expires_at: IsoDateTimeSchema,
+  dependencies: z.array(ClaimDependencyHandoffSchema),
+  /** Diisi bila task diambil dari REVISION_REQUESTED. */
+  revision: z
+    .object({
+      review_feedback: z.string(),
+      previous_handoff: HandoffSummarySchema.nullable(),
+    })
+    .optional(),
+  /** Peringatan bila branch lokal berbeda dari git_branch handoff dependensi. */
+  warnings: z.array(z.string()).default([]),
+  /** Konteks ringkas 1-shot bila include_context=true. */
+  context_pack: ClaimContextPackSchema.optional(),
+});
+
+// --- complete_handoff -------------------------------------------------------
+
+export const CompleteHandoffInput = z.object({
+  lease_id: IdSchema,
+  task_id: IdSchema,
+  handoff_summary: HandoffSummarySchema,
+});
+export const CompleteHandoffOutput = z.object({
+  task_id: IdSchema,
+  status: z.literal("NEEDS_REVIEW"),
+  unlocked_task_ids: z.array(IdSchema),
+  /** Mis. saran mereset sesi chat (1 Task = 1 Fresh Session). */
+  next_step_hint: z.string(),
+});
+
+// --- report_blocker ---------------------------------------------------------
+
+export const ReportBlockerInput = z.object({
+  lease_id: IdSchema,
+  task_id: IdSchema,
+  category: BlockerCategorySchema,
+  reason: z.string().min(10).max(1000),
+});
+export const ReportBlockerOutput = z.object({
+  task_id: IdSchema,
+  status: z.literal("BLOCKED"),
+});
+
+// --- manage_task (orchestrator) ---------------------------------------------
+
+/** Actions agents may request via MCP `manage_task` (approvals stay human CLI-only). */
+export const MANAGE_TASK_AGENT_ACTIONS = [
+  "request_revision",
+  "assign",
+  "return_to_draft",
+  "unblock",
+] as const;
+
+export const MANAGE_TASK_ACTIONS = [
+  ...MANAGE_TASK_AGENT_ACTIONS,
+  "approve_plan",
+  "approve",
+] as const;
+
+function validateManageTaskInput(
+  v: {
+    action: string;
+    feedback?: string;
+    agent_alias?: string | null;
+    role?: string | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (v.action === "request_revision" && !v.feedback) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["feedback"],
+      message: "request_revision butuh feedback: apa yang harus diperbaiki.",
+    });
+  }
+  if (v.action === "assign" && v.agent_alias === undefined && v.role === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["agent_alias"],
+      message: "assign butuh agent_alias atau role.",
+    });
+  }
+}
+
+export const ManageTaskInput = z
+  .object({
+    action: z.enum(MANAGE_TASK_ACTIONS),
+    task_id: IdSchema,
+    /** Wajib untuk request_revision: apa yang harus diperbaiki (feedback manusia/orchestrator). */
+    feedback: z.string().trim().min(5).max(2000).optional(),
+    /** Persona penanggung jawab baru. null = lepas persona (task diambil berdasarkan role). */
+    agent_alias: AgentAliasSchema.nullable().optional(),
+    /** Role task tanpa persona tertentu. Diabaikan bila agent_alias diisi (role ikut persona). */
+    role: RoleSchema.nullable().optional(),
+  })
+  .superRefine(validateManageTaskInput);
+
+/** MCP tools/list schema: hide human-only approve actions from agent-visible enums. */
+export const ManageTaskAgentInput = z
+  .object({
+    action: z.enum(MANAGE_TASK_AGENT_ACTIONS),
+    task_id: IdSchema,
+    feedback: z.string().trim().min(5).max(2000).optional(),
+    agent_alias: AgentAliasSchema.nullable().optional(),
+    role: RoleSchema.nullable().optional(),
+  })
+  .superRefine(validateManageTaskInput);
+
+export const ManageTaskOutput = z.object({
+  task_id: IdSchema,
+  status: TaskStatusSchema,
+  persona: AgentAliasSchema.nullable(),
+  role: RoleSchema.nullable(),
+  revision_count: z.number().int().min(0),
+  stale_task_ids: z.array(IdSchema),
+  unlocked_task_ids: z.array(IdSchema).optional(),
+});

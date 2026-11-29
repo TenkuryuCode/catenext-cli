@@ -1,8 +1,13 @@
 import type { Command } from "commander";
-import { readConfig } from "../config.js";
-import { requireRoot } from "../planning.js";
-import { formatWorktreeStatus, readWorktreeStatus } from "../worktree-status.js";
-import { pruneWorktrees, readWorktreeInventory, type WorktreeEntry } from "../worktrees.js";
+import { requireRoot } from "../cli/handlers/planning-context.js";
+import { readConfig } from "../core/config.js";
+import {
+  formatWorktreeStatus,
+  pruneWorktrees,
+  readWorktreeInventory,
+  readWorktreeStatus,
+  type WorktreeEntry,
+} from "../worktrees/index.js";
 import { friendly } from "./shared.js";
 
 function printWorktrees(entries: WorktreeEntry[]) {

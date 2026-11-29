@@ -152,6 +152,7 @@ export const SessionBriefLineSchema = z.object({
 export const ApprovalOptionSchema = z.object({
   id: z.enum(["approve", "revise", "next"]),
   label: z.string().max(80),
+  /** Approve option: exact human command incl. `--if-snapshot <approval_snapshot>`. */
   command_hint: z.string().max(160).optional(),
 });
 export const PendingApprovalSchema = z.object({
@@ -159,8 +160,8 @@ export const PendingApprovalSchema = z.object({
   title: z.string().max(BRIEF_LIMITS.title),
   status: TaskStatusSchema,
   summary: z.string().max(BRIEF_LIMITS.line),
-  options: z.array(ApprovalOptionSchema).max(5),
-  /** Freshness guard for conditional CLI dispatch; not an authorization credential. */
+  options: z.array(ApprovalOptionSchema).max(5).optional(),
+  /** Freshness guard for the human's `--if-snapshot` approve command; not an authorization credential. */
   approval_snapshot: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
@@ -205,6 +206,8 @@ export const SessionBriefOutput = z.object({
   runtime: RuntimeContextSchema.optional(),
   /** Optional concise next-step hints for the orchestrator. */
   hints: z.array(z.string().max(BRIEF_LIMITS.line)).max(BRIEF_LIMITS.hints).optional(),
+  /** Count of unarchived 100%-DONE epics eligible for soft-archiving. */
+  done_epics_unarchived_count: z.number().int().min(0).optional(),
 });
 
 export const ManageRootsInput = z.object({

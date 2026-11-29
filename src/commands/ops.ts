@@ -1,27 +1,33 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { type PlatformId, PlatformIdSchema, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import { type Command, InvalidArgumentError } from "commander";
-import { backupDatabase, restoreDatabase } from "../backup.js";
+import { planSubagents } from "../agents/subagents.js";
+import { formatBenchmarkReport, runBenchmark } from "../benchmark/index.js";
+import { cliService, requireRoot } from "../cli/handlers/planning-context.js";
 import {
   ConfigError,
   configuredPlatforms,
   findProjectRoot,
   readConfig,
   stateFilePath,
-} from "../config.js";
-import { formatDoctorReport, runDoctor } from "../doctor.js";
-import { applyFileEdits, planRemove, planSync, summarize } from "../maintenance.js";
+} from "../core/config.js";
+import { backupDatabase, restoreDatabase } from "../db/backup.js";
+import { formatDoctorReport, runDoctor } from "../doctor/index.js";
+import { isClaudeSettingsPath } from "../init/claude-settings.js";
+import { renderDiff } from "../init/index.js";
+import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
 import { runMcpServer } from "../mcp/run.js";
-import { cliService, requireRoot } from "../planning.js";
-import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skill-catalog.js";
-import { planSubagents } from "../subagents.js";
-import { formatChecks, verifySetup } from "../verify.js";
+import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
+import { formatChecks, verifySetup } from "../verify/index.js";
 import {
   confirm,
   defaultMcpCommand,
   friendly,
   PLATFORM_OPT,
   type PlatformOptions,
+  parseIntRange,
 } from "./shared.js";
 
 /** Register `verify`, `sync`, `remove`, `doctor`, `backup`, `restore`, `mcp`, and `config` commands. */
@@ -73,49 +79,56 @@ export function registerOpsCommands(program: Command, version: string) {
           for (const f of plan.findings)
             console.log(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
 
+          if (!opts.dryRun) {
+            const { ensureDefaultSkills } = await import("../skills/seed-skills.js");
+            await ensureDefaultSkills(root);
+          }
+
           const skillCatalog = await discoverSkillCatalog(root, {
             platforms,
             includeUserGlobal: Boolean(opts.userSkills),
           });
           for (const line of formatSkillCatalogSummary(skillCatalog)) console.log(line);
           for (const l of summarize(plan.edits)) console.log(l);
+          const service = await cliService(root);
+          const { personas } = await service.callTool("list_personas", {});
+          const sub = await planSubagents(
+            root,
+            personas,
+            platforms,
+            {
+              stack: config.stack ?? [],
+              repoName: config.repo_name,
+              layout: config.layout,
+            },
+            { force: Boolean(opts.force) },
+          );
+          const { planEntryPointers } = await import("../agents/entry-pointers.js");
+          const pointers = await planEntryPointers(root, platforms, {
+            force: Boolean(opts.force),
+          });
+          const agentEdits = [...sub.edits, ...pointers];
           if (opts.dryRun) {
-            console.log(
-              `(dry-run) ${plan.edits.length} file akan berubah. Tidak ada yang ditulis.`,
-            );
+            for (const l of summarize(agentEdits)) console.log(l);
+            for (const path of sub.skipped)
+              console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
+            const settingsEdits = plan.edits.filter((edit) => isClaudeSettingsPath(edit.path));
+            if (settingsEdits.length) console.log(renderDiff(settingsEdits));
+            const totalEdits = plan.edits.length + agentEdits.length;
+            console.log(`(dry-run) ${totalEdits} file akan berubah. Tidak ada yang ditulis.`);
             return;
           }
           await applyFileEdits(root, plan.edits);
           const fixable = plan.findings.some((f) => f.level === "fixable");
           if (plan.edits.length === 0 && !fixable) console.log("✓ File lokal sudah selaras.");
 
-          {
-            const service = await cliService(root);
-            const { personas } = await service.callTool("list_personas", {});
-            const sub = await planSubagents(
-              root,
-              personas,
-              platforms,
-              {
-                stack: config.stack ?? [],
-                repoName: config.repo_name,
-                layout: config.layout,
-              },
-              { force: Boolean(opts.force) },
-            );
-            const { planEntryPointers } = await import("../agents/entry-pointers.js");
-            const pointers = await planEntryPointers(root, platforms, {
-              force: Boolean(opts.force),
-            });
-            const agentEdits = [...sub.edits, ...pointers];
-            await applyFileEdits(root, agentEdits);
-            for (const l of summarize(agentEdits)) console.log(l);
-            for (const path of sub.skipped)
-              console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
-            console.log(
-              `✓ ${personas.length} persona(s) + orchestrator stubs for: ${platforms.join(", ") || "none"}. New session → CATENEXT.md then AGENTS.md.`,
-            );
-          }
+          await applyFileEdits(root, agentEdits);
+          for (const l of summarize(agentEdits)) console.log(l);
+          for (const path of sub.skipped)
+            console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
+          console.log(
+            `✓ ${personas.length} persona(s) + orchestrator stubs for: ${platforms.join(", ") || "none"}. New session → CATENEXT.md then AGENTS.md.`,
+          );
           const checks = await verifySetup(root, await readConfig(root), opts.platform);
           console.log(`\n${formatChecks(checks)}`);
           if (fixable || checks.some((check) => !check.ok)) process.exitCode = 1;
@@ -164,6 +177,41 @@ export function registerOpsCommands(program: Command, version: string) {
       console.log(opts.json ? JSON.stringify(report) : formatDoctorReport(report));
       if (!report.ok) process.exitCode = 1;
     });
+
+  program
+    .command("benchmark")
+    .description("Benchmark MCP tools")
+    .option("--iterations <n>", "Iterations (1..100)", parseIntRange("--iterations", 1, 100))
+    .option("--root <path>", "Project root")
+    .option("--json", "JSON output")
+    .option("--pretty", "Pretty JSON")
+    .option("--save [path]", "Save report")
+    .action(
+      (opts: {
+        iterations?: number;
+        root?: string;
+        json?: boolean;
+        pretty?: boolean;
+        save?: boolean | string;
+      }) =>
+        friendly(async () => {
+          const report = await runBenchmark({ root: opts.root, iterations: opts.iterations });
+          if (opts.save) {
+            const out =
+              typeof opts.save === "string"
+                ? resolve(opts.save)
+                : join(report.root, ".catenext", "benchmarks", "latest.json");
+            await mkdir(dirname(out), { recursive: true });
+            await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
+            if (!opts.json) console.log(`Saved ${out}`);
+          }
+          console.log(
+            opts.json
+              ? JSON.stringify(report, null, opts.pretty ? 2 : undefined)
+              : formatBenchmarkReport(report),
+          );
+        }),
+    );
 
   program
     .command("backup")
@@ -261,6 +309,44 @@ export function registerOpsCommands(program: Command, version: string) {
           platform: opts.platform,
           allowCrud: opts.allowCrud,
           version,
+        }),
+    );
+
+  program
+    .command("gc")
+    .description(
+      "Tier 2 DB compaction: compact archived DONE task history, purge orphan embeddings, and VACUUM",
+    )
+    .option("--dry-run", "Preview estimated changes without modifying the database")
+    .option(
+      "--compact-history",
+      "Clear instruction/handoff/review blobs and non-milestone events on archived DONE tasks",
+    )
+    .option("--json", "Print machine-readable JSON output")
+    .option("--pretty", "Format JSON output with indentation")
+    .action(
+      (opts: { dryRun?: boolean; compactHistory?: boolean; json?: boolean; pretty?: boolean }) =>
+        friendly(async () => {
+          const res = await (await cliService()).gc({
+            dry_run: Boolean(opts.dryRun),
+            compact_history: Boolean(opts.compactHistory),
+          });
+          if (opts.json) {
+            console.log(opts.pretty ? JSON.stringify(res, null, 2) : JSON.stringify(res));
+            return;
+          }
+          const prefix = res.dry_run ? "[dry-run] " : "✓ ";
+          console.log(
+            `${prefix}GC complete (compact_history=${res.compact_history}, vacuumed=${res.vacuumed})`,
+          );
+          console.log(
+            `  compacted_tasks=${res.compacted_task_count}, deleted_events=${res.deleted_task_events_count}, purged_embeddings=${res.purged_embedding_chunks_count}`,
+          );
+          if (res.before_bytes !== null && res.after_bytes !== null) {
+            console.log(
+              `  size: ${res.before_bytes} -> ${res.after_bytes} bytes (reclaimed ${res.reclaimed_bytes ?? 0} bytes)`,
+            );
+          }
         }),
     );
 

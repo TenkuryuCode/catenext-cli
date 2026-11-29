@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LocalServiceError } from "../errors.js";
+import { LocalServiceError } from "../core/errors.js";
 import {
   getSchemaVersion,
   hasCodeSearchFts,
@@ -241,7 +241,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -487,7 +487,7 @@ describe("SQLite schema migrations", () => {
       expect(res).toEqual({
         fromVersion: 6,
         toVersion: SCHEMA_VERSION,
-        applied: [7, 8, 9, 10, 11, 12],
+        applied: [7, 8, 9, 10, 11, 12, 13],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -727,7 +727,11 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(getSchemaVersion(db)).toBe(9);
 
     const toLatest = runSchemaMigrations(db);
-    expect(toLatest).toEqual({ fromVersion: 9, toVersion: SCHEMA_VERSION, applied: [10, 11, 12] });
+    expect(toLatest).toEqual({
+      fromVersion: 9,
+      toVersion: SCHEMA_VERSION,
+      applied: [10, 11, 12, 13],
+    });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const embeddingCols = (
@@ -776,7 +780,7 @@ it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", a
     expect(beforeCols).not.toContain("platform_models_json");
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11, 12] });
+    expect(res).toEqual({ fromVersion: 10, toVersion: SCHEMA_VERSION, applied: [11, 12, 13] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
@@ -818,7 +822,7 @@ it("migrates v11 DB missing retention columns to v12 idempotently", () => {
       "CREATE TABLE epics(id TEXT); INSERT INTO epics VALUES ('e1'); CREATE TABLE tasks(id TEXT); INSERT INTO tasks VALUES ('t1'); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); PRAGMA user_version=11",
     );
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12] });
+    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12, 13] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT id, summary_json, archived_at FROM epics").all()).toEqual([
       { id: "e1", summary_json: null, archived_at: null },
@@ -833,5 +837,80 @@ it("migrates v11 DB missing retention columns to v12 idempotently", () => {
     });
   } finally {
     db.close();
+  }
+});
+
+it("migrates v12 to v13 idempotently, creates composite indexes, and backfills epic_summary_fts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "catenext-v13-"));
+  const dbPath = join(dir, "state.sqlite");
+  const { projectId, epicId } = createV1Database(dbPath);
+  const db = new DatabaseSync(dbPath);
+  try {
+    runSchemaMigrations(db, { targetVersion: 12 });
+    expect(getSchemaVersion(db)).toBe(12);
+
+    const summary = {
+      version: 1,
+      updated_at: "2026-11-29T00:00:00.000Z",
+      source_task_count: 2,
+      done_task_count: 2,
+      overview: "Adopted Schema v13 composite indexes and FTS5 backfill",
+      key_decisions: ["Use FTS5 unicode61 for epic_summary_fts"],
+      task_refs: [
+        {
+          task_id: "00000000-0000-4000-8000-000000000001",
+          title: "Implement v13 migration",
+          status: "DONE",
+          commit_sha: "abc1234",
+          branch: "feat/v13",
+        },
+      ],
+      outcomes: ["Reduced query latency"],
+      unresolved_risks: ["Fallback when FTS5 is absent"],
+      byte_length: 320,
+    };
+    db.prepare("UPDATE epics SET summary_json = ? WHERE project_id = ? AND id = ?").run(
+      JSON.stringify(summary),
+      projectId,
+      epicId,
+    );
+
+    const res = runSchemaMigrations(db);
+    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13] });
+    expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
+
+    const indexes = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+    expect(indexes).toEqual(
+      expect.arrayContaining([
+        "idx_epics_project_archived",
+        "idx_tasks_project_epic_archived",
+        "idx_tasks_project_archived_status",
+        "idx_task_deps_project_task",
+        "idx_embedding_chunks_project_model",
+      ]),
+    );
+
+    const ftsHits = db
+      .prepare("SELECT epic_id, overview FROM epic_summary_fts WHERE epic_summary_fts MATCH ?")
+      .all("unicode61") as Array<{ epic_id: string; overview: string }>;
+    expect(ftsHits).toEqual([
+      {
+        epic_id: epicId,
+        overview: "Adopted Schema v13 composite indexes and FTS5 backfill",
+      },
+    ]);
+
+    expect(runSchemaMigrations(db)).toEqual({
+      fromVersion: SCHEMA_VERSION,
+      toVersion: SCHEMA_VERSION,
+      applied: [],
+    });
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

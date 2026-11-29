@@ -1,7 +1,7 @@
 import type { PlatformId } from "@catenext/shared";
+import type { FileEdit } from "../init/maintenance.js";
 import { readRepoFile } from "../init/repo-files.js";
-import type { FileEdit } from "../maintenance.js";
-import { SUBAGENT_DIRS } from "../subagents.js";
+import { PLATFORM_ADAPTERS, type PlatformEntryMeta } from "../platforms/index.js";
 
 export const ENTRY_MARKER = "<!-- catenext:entry -->";
 export const MASTER_MARKER = "<!-- catenext:master -->";
@@ -13,18 +13,11 @@ export const MASTER_PROMPT_FILE = "CATENEXT.md";
  * Thin platform stubs that only redirect to root CATENEXT.md
  * (Claude Code uses CLAUDE.md because that is what the IDE loads first).
  */
-export const PLATFORM_ENTRY_FILES: Partial<Record<PlatformId, string>> = {
-  "claude-code": "CLAUDE.md",
-  cursor: joinSafe(".cursor", "CATENEXT.md"),
-  codex: joinSafe(".codex", "CATENEXT.md"),
-  opencode: joinSafe(".opencode", "CATENEXT.md"),
-  antigravity: joinSafe(".agents", "CATENEXT.md"),
-  vscode: joinSafe(".vscode", "CATENEXT.md"),
-};
-
-function joinSafe(...parts: string[]): string {
-  return parts.join("/");
-}
+export const PLATFORM_ENTRY_FILES: Partial<Record<PlatformId, string>> = Object.fromEntries(
+  Object.values(PLATFORM_ADAPTERS)
+    .filter((adapter) => adapter.entryFile !== undefined)
+    .map((adapter) => [adapter.id, adapter.entryFile as string]),
+);
 
 /** Relative path from a nested entry file back to root CATENEXT.md. */
 function masterLinkFrom(entryPath: string): string {
@@ -64,71 +57,18 @@ export function renderMasterPrompt(): string {
   ].join("\n");
 }
 
-type PlatformEntryMeta = {
-  title: string;
-  agentsNote: string;
-  syncHint: string;
-};
-
 function platformMeta(platform: PlatformId, entryPath: string): PlatformEntryMeta {
-  const agentsDir = SUBAGENT_DIRS[platform];
+  const adapter = PLATFORM_ADAPTERS[platform];
+  const agentsDir = adapter?.subagentDir;
   const agentsHref = agentsDir ? agentsLinkFrom(entryPath, agentsDir) : null;
-  switch (platform) {
-    case "claude-code":
-      return {
-        title: "Claude Code · Catenext entry",
-        agentsNote: agentsHref
-          ? `Persona agents (Markdown): [\`.claude/agents/\`](${agentsHref}).`
-          : "Persona agents: `.claude/agents/`.",
-        syncHint: "`catenext sync --platform claude-code`",
-      };
-    case "cursor":
-      return {
-        title: "Cursor · Catenext entry",
-        agentsNote: agentsHref
-          ? `Subagents (Markdown, \`model: inherit\`): [\`.cursor/agents/\`](${agentsHref}).`
-          : "Subagents: `.cursor/agents/`.",
-        syncHint: "`catenext sync --platform cursor`",
-      };
-    case "codex":
-      return {
-        title: "Codex · Catenext entry",
-        agentsNote: agentsHref
-          ? `Custom agents (TOML): [\`.codex/agents/\`](${agentsHref}). Project instructions still come from root \`AGENTS.md\`.`
-          : "Custom agents: `.codex/agents/*.toml`.",
-        syncHint: "`catenext sync --platform codex`",
-      };
-    case "antigravity":
-      return {
-        title: "Antigravity · Catenext entry",
-        agentsNote: agentsHref
-          ? `Custom agents (Markdown under native discovery): [\`.agents/agents/\`](${agentsHref}).`
-          : "Custom agents: `.agents/agents/`.",
-        syncHint: "`catenext sync --platform antigravity`",
-      };
-    case "opencode":
-      return {
-        title: "OpenCode · Catenext entry",
-        agentsNote: agentsHref
-          ? `Persona agents: [\`.opencode/agents/\`](${agentsHref}).`
-          : "Persona agents: `.opencode/agents/`.",
-        syncHint: "`catenext sync --platform opencode`",
-      };
-    case "vscode":
-      return {
-        title: "VS Code · Catenext entry",
-        agentsNote: agentsHref
-          ? `Custom agents (Copilot harness): [\`.github/agents/\`](${agentsHref}). MCP: \`.vscode/mcp.json\`.`
-          : "Custom agents: `.github/agents/`. MCP: `.vscode/mcp.json`.",
-        syncHint: "`catenext sync --platform vscode`",
-      };
-    default:
-      return {
-        title: `${platform} · Catenext entry`,
-        agentsNote: "Follow root CATENEXT.md / AGENTS.md for orchestration.",
-        syncHint: "`catenext sync`",
-      };
+  if (adapter?.entryMeta) {
+    return adapter.entryMeta(agentsHref);
   }
+  return {
+    title: `${platform} · Catenext entry`,
+    agentsNote: "Follow root CATENEXT.md / AGENTS.md for orchestration.",
+    syncHint: "`catenext sync`",
+  };
 }
 
 /** Thin redirect so IDE-native entry files land on the master prompt. */

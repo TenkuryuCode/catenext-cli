@@ -1,6 +1,6 @@
-/** SQLite DDL for local Catenext orchestration (schema version 11). */
+/** SQLite DDL for local Catenext orchestration (schema version 13). */
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (
@@ -56,6 +56,37 @@ CREATE VIRTUAL TABLE IF NOT EXISTS code_search_fts USING fts5(
   tokens,
   tokenize = 'unicode61'
 );
+`;
+
+export const EPIC_SUMMARY_FTS_SQL = `
+CREATE VIRTUAL TABLE IF NOT EXISTS epic_summary_fts USING fts5(
+  project_id UNINDEXED,
+  epic_id UNINDEXED,
+  title,
+  overview,
+  decisions,
+  outcomes,
+  risks,
+  task_refs,
+  tokenize = 'unicode61'
+);
+`;
+
+export const V13_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_epics_project_archived
+  ON epics(project_id, archived_at);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_project_epic_archived
+  ON tasks(project_id, epic_id, archived_at);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_project_archived_status
+  ON tasks(project_id, archived_at, status);
+
+CREATE INDEX IF NOT EXISTS idx_task_deps_project_task
+  ON task_deps(project_id, task_id);
+
+CREATE INDEX IF NOT EXISTS idx_embedding_chunks_project_model
+  ON embedding_chunks(project_id, model);
 `;
 
 export const SCHEMA_SQL = `

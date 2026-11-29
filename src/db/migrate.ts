@@ -19,16 +19,21 @@ import {
   TaskSummarySchema,
 } from "@catenext/shared";
 import { z } from "zod";
-import { LocalServiceError } from "../errors.js";
-import { emptyExtendedProject, saveProject } from "./project-codec.js";
+import { LocalServiceError } from "../core/errors.js";
 import {
-  CODE_SEARCH_FILES_SQL,
-  CODE_SEARCH_FTS_SQL,
-  EMBEDDING_CHUNKS_SQL,
-  EPIC_RUNS_SQL,
-  SCHEMA_SQL,
-  SCHEMA_VERSION,
-} from "./schema.js";
+  hasCodeSearchFts,
+  hasEpicSummaryFts,
+  tableExists,
+  tryEnableCodeSearchFts,
+  tryEnableEpicSummaryFts,
+} from "./fts-migrate.js";
+import {
+  SCHEMA_MIGRATIONS,
+  type SchemaMigration,
+  type SchemaMigrationResult,
+} from "./migrations.js";
+import { emptyExtendedProject, saveProject } from "./project-codec.js";
+import { SCHEMA_SQL, SCHEMA_VERSION, V13_INDEXES_SQL } from "./schema.js";
 
 const LeaseTokenSchema = z.string().min(1).max(128);
 
@@ -116,209 +121,8 @@ const legacyState = z.strictObject({
   projects: z.record(IdSchema, legacyProject),
 });
 
-export interface SchemaMigration {
-  version: number;
-  description: string;
-  up: (db: DatabaseSync) => void;
-}
-
-export interface SchemaMigrationResult {
-  fromVersion: number;
-  toVersion: number;
-  applied: number[];
-}
-
-export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
-  {
-    version: 2,
-    description: "Ensure tasks.integrated_commit_json column and v2 schema indexes",
-    up(db) {
-      db.exec(SCHEMA_SQL);
-      const taskColumns = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
-      if (
-        taskColumns.length > 0 &&
-        !taskColumns.some((col) => col.name === "integrated_commit_json")
-      ) {
-        db.exec("ALTER TABLE tasks ADD COLUMN integrated_commit_json TEXT");
-      }
-    },
-  },
-  {
-    version: 3,
-    description: "Add task_events audit log table and index",
-    up(db) {
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS task_events (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-          task_id TEXT NOT NULL,
-          event TEXT NOT NULL,
-          actor TEXT NOT NULL,
-          note TEXT,
-          detail_json TEXT,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_task_events_project_task_created
-          ON task_events(project_id, task_id, created_at);
-      `);
-    },
-  },
-  {
-    version: 4,
-    description: "Preserve existing task order in explicit task positions",
-    up(db) {
-      const columns = db.prepare("PRAGMA table_info(tasks)").all();
-      if (!columns.some(({ name }) => name === "position")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN position REAL NOT NULL DEFAULT 0");
-      }
-      db.exec(`
-        WITH task_order AS MATERIALIZED (
-          SELECT rowid AS task_row, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY rowid) - 1 AS initial_position
-          FROM tasks
-        )
-        UPDATE tasks SET position = task_order.initial_position
-        FROM task_order WHERE tasks.rowid = task_order.task_row;
-      `);
-    },
-  },
-  {
-    version: 5,
-    description: "Add documents.archived_at for soft-archive metadata",
-    up(db) {
-      const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
-      if (!columns.some(({ name }) => name === "archived_at")) {
-        db.exec("ALTER TABLE documents ADD COLUMN archived_at TEXT");
-      }
-    },
-  },
-  {
-    version: 6,
-    description: "Add SQLite FTS5 code search tables (code_search_files and code_search_fts)",
-    up(db) {
-      db.exec(CODE_SEARCH_FILES_SQL);
-      tryEnableCodeSearchFts(db);
-    },
-  },
-  {
-    version: 7,
-    description:
-      "Add tasks.scope_files_json, tasks.verify_command, and tasks.doc_refs_json columns",
-    up(db) {
-      const columns = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
-      const names = new Set(columns.map((col) => col.name));
-      if (!names.has("scope_files_json")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN scope_files_json TEXT");
-      }
-      if (!names.has("verify_command")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN verify_command TEXT");
-      }
-      if (!names.has("doc_refs_json")) {
-        db.exec("ALTER TABLE tasks ADD COLUMN doc_refs_json TEXT");
-      }
-    },
-  },
-  {
-    version: 8,
-    description: "Add opt-in local epic runs",
-    up(db) {
-      db.exec(EPIC_RUNS_SQL);
-    },
-  },
-  {
-    version: 9,
-    description: "Add epic summary_json and epic/task archived_at retention metadata",
-    up(db) {
-      db.exec(EPIC_RUNS_SQL);
-      applyRetentionColumns(db);
-    },
-  },
-  {
-    version: 10,
-    description: "Add embedding_chunks table for opt-in semantic embeddings",
-    up(db) {
-      db.exec(EMBEDDING_CHUNKS_SQL);
-    },
-  },
-  {
-    version: 11,
-    description: "Add personas.platform_models_json for per-platform model overrides",
-    up(db) {
-      const columns = db.prepare("PRAGMA table_info(personas)").all() as { name: string }[];
-      if (columns.length > 0 && !columns.some(({ name }) => name === "platform_models_json")) {
-        db.exec("ALTER TABLE personas ADD COLUMN platform_models_json TEXT");
-      }
-    },
-  },
-  {
-    version: 12,
-    description: "Ensure epic summary_json and epic/task archived_at retention columns",
-    up(db) {
-      applyRetentionColumns(db);
-    },
-  },
-];
-
-function applyRetentionColumns(db: DatabaseSync): void {
-  const epicColumns = new Set(
-    (db.prepare("PRAGMA table_info(epics)").all() as { name: string }[]).map((col) => col.name),
-  );
-  if (epicColumns.size > 0) {
-    if (!epicColumns.has("summary_json")) {
-      db.exec("ALTER TABLE epics ADD COLUMN summary_json TEXT");
-    }
-    if (!epicColumns.has("archived_at")) {
-      db.exec("ALTER TABLE epics ADD COLUMN archived_at TEXT");
-    }
-  }
-  const taskColumns = new Set(
-    (db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((col) => col.name),
-  );
-  if (taskColumns.size > 0 && !taskColumns.has("archived_at")) {
-    db.exec("ALTER TABLE tasks ADD COLUMN archived_at TEXT");
-  }
-}
-
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
-}
-
-function tableExists(db: DatabaseSync, tableName: string): boolean {
-  const row = db
-    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(tableName) as { ok: number } | undefined;
-  return Boolean(row);
-}
-
-/** Check whether the `code_search_fts` virtual table is present in SQLite. */
-export function hasCodeSearchFts(db: DatabaseSync): boolean {
-  return tableExists(db, "code_search_fts");
-}
-
-/**
- * Best-effort initialization of `code_search_fts`. Returns `false` cleanly if SQLite
- * was built without FTS5 so callers can fall back to `code_search_files`.
- */
-export function tryEnableCodeSearchFts(
-  db: DatabaseSync,
-  ftsSql: string = CODE_SEARCH_FTS_SQL,
-): boolean {
-  if (ftsSql === CODE_SEARCH_FTS_SQL && hasCodeSearchFts(db)) return true;
-  const sp = "sp_fts5_init";
-  const inTx = db.isTransaction;
-  db.exec(inTx ? `SAVEPOINT ${sp}` : "BEGIN IMMEDIATE");
-  try {
-    db.exec(ftsSql);
-    db.exec(inTx ? `RELEASE SAVEPOINT ${sp}` : "COMMIT");
-    return true;
-  } catch (error) {
-    db.exec(inTx ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : "ROLLBACK");
-    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    if (msg.includes("fts5") || msg.includes("no such module")) {
-      return false;
-    }
-    throw error;
-  }
 }
 
 function readMetaSchemaVersion(db: DatabaseSync): number {
@@ -396,6 +200,10 @@ export function runSchemaMigrations(
       db.exec(SCHEMA_SQL);
       if (targetVersion >= 6) {
         tryEnableCodeSearchFts(db);
+      }
+      if (targetVersion >= 13) {
+        db.exec(V13_INDEXES_SQL);
+        tryEnableEpicSummaryFts(db);
       }
       setSchemaVersion(db, targetVersion);
     });
@@ -514,3 +322,13 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
   }
   return true;
 }
+
+export {
+  hasCodeSearchFts,
+  hasEpicSummaryFts,
+  SCHEMA_MIGRATIONS,
+  type SchemaMigration,
+  type SchemaMigrationResult,
+  tryEnableCodeSearchFts,
+  tryEnableEpicSummaryFts,
+};

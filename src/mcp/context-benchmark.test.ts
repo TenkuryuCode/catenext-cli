@@ -17,19 +17,19 @@ import {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
+import type { LocalProject, LocalReview, LocalTask } from "../core/state.js";
 import { indexProjectGraph, microReindexModifiedFiles } from "../db/graph-index.js";
 import { mapScopeFilesToTests } from "../db/graph-summary.js";
 import { openDatabaseAt } from "../db/open.js";
-import { boundClaimContextPack, snapshotClaimContext } from "../local-claim-context.js";
-import { enrichReviewResult, prepareReviewPullRequest } from "../local-review-workflow.js";
-import { LocalService } from "../local-service.js";
-import type { LocalProject, LocalReview, LocalTask } from "../local-state.js";
 import {
   buildReviewContextPackFromSnapshot,
   clearReviewContextCache,
   collectScopedDiffMetaAsync,
   snapshotReviewContext,
-} from "../review-context.js";
+} from "../review/index.js";
+import { enrichReviewResult, prepareReviewPullRequest } from "../review/workflow.js";
+import { boundClaimContextPack, snapshotClaimContext } from "../service/claim-context.js";
+import { LocalService } from "../service/index.js";
 import type { McpRole } from "./catalog.js";
 import { createCatenextMcpServer } from "./server.js";
 import type { McpTransport } from "./stdio.js";
@@ -137,8 +137,12 @@ async function callMcpTool(
 ): Promise<CallMeasurement> {
   const result = await client.callTool({ name, arguments: args });
   const first = (result.content as Array<{ type: string; text?: string }>)[0];
-  const text = first?.text ?? "";
-  expect(result.isError, `${name}: ${text}`).not.toBe(true);
+  const rawText = first?.text ?? "";
+  expect(result.isError, `${name}: ${rawText}`).not.toBe(true);
+  const text =
+    result.structuredContent !== undefined && (rawText === "ok" || rawText === "")
+      ? JSON.stringify(result.structuredContent)
+      : rawText;
   return {
     tool: name,
     responseBytes: Buffer.byteLength(text, "utf8"),
@@ -1290,5 +1294,267 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
 
     const wtStatus = await service.callTool("worktree_status", {});
     expect(wtStatus.worktrees.some((w) => w.branch === wtBranch)).toBe(true);
+  });
+
+  it("measures token/byte savings on board, brief, context, and claim, plus DONE-epic hiding and archived recall", async () => {
+    const repoRoot = await createTempGitRepo("catenext-bench-token-slim-");
+    const projectId = randomUUID();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: projectId,
+      repo_name: "catenext",
+      retention: { keep_recent_done_epics: 1, auto_archive_done: false },
+    });
+    const service = new LocalService(repoRoot, config, "human");
+    await service.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      rules: [
+        "Always validate inputs with Zod schemas at API boundaries",
+        "Keep database transactions short and deterministic",
+        "Never commit secrets or raw environment files",
+      ],
+    });
+    await service.callTool("save_document", {
+      slug: "sync-board",
+      title: "Sync Board",
+      kind: "decision",
+      updated_by: "orchestrator",
+      content: "DECISION-BENCH-SLIM: keep board, brief, context, and claim payloads compact",
+    });
+
+    // Create 4 completed DONE epics so board slimming has measurable impact.
+    const doneEpicIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { epic } = await service.callTool("create_epic", {
+        title: `Completed Epic ${i + 1}`,
+        description: `Historical epic ${i + 1} with architectural decisions`,
+      });
+      doneEpicIds.push(epic.id);
+      const created = await service.callTool("create_tasks", {
+        epic_id: epic.id,
+        tasks: [
+          {
+            ref: `done-${i}`,
+            title: `Completed task ${i + 1}`,
+            prompt_instruction: `Implement module ${i + 1} with full test coverage`,
+            requires_approval: true,
+          },
+        ],
+      });
+      const tid = requireValue(created.created[0]?.task_id, "missing done task_id");
+      await service.callTool("manage_task", { action: "approve_plan", task_id: tid });
+      const claimed = await service.callTool("claim_task", { task_id: tid });
+      await service.callTool("complete_handoff", {
+        task_id: tid,
+        lease_id: claimed.lease_id,
+        handoff_summary: {
+          files_modified: [`src/mod-${i}.ts`],
+          key_decisions: [`BENCH-ARCHIVE-DECISION-${i + 1}`],
+          notes_for_next_agent: `Completed module ${i + 1}`,
+          verification_command: "npx vitest run",
+          git_branch: `catenext/done-${i}`,
+          last_commit_hash: `deadbeef0${i}`,
+        },
+      });
+      await service.callTool("manage_task", { action: "approve", task_id: tid });
+    }
+
+    // Create 1 active epic with a completed dependency and two ready tasks for compact vs verbose claim.
+    const { epic: activeEpic } = await service.callTool("create_epic", {
+      title: "Active Token Optimization Epic",
+      description: "Active epic for benchmarking compact vs verbose payloads",
+    });
+    const activeCreated = await service.callTool("create_tasks", {
+      epic_id: activeEpic.id,
+      tasks: [
+        {
+          ref: "dep",
+          title: "Completed dependency task",
+          prompt_instruction: "Prepare shared contract for downstream tasks",
+          persona: "be",
+          requires_approval: true,
+        },
+        {
+          ref: "ready-compact",
+          title: "Ready task for compact claim",
+          prompt_instruction: "Consume shared contract in compact mode",
+          persona: "be",
+          depends_on: ["dep"],
+          requires_approval: true,
+        },
+        {
+          ref: "ready-verbose",
+          title: "Ready task for verbose claim",
+          prompt_instruction: "Consume shared contract in verbose mode",
+          persona: "be",
+          depends_on: ["dep"],
+          requires_approval: true,
+        },
+        {
+          ref: "draft-brief",
+          title: "Pending draft task for brief benchmark",
+          prompt_instruction:
+            "Implement full validation and telemetry pipeline with detailed audit logging across all endpoints",
+          persona: "be",
+          requires_approval: true,
+        },
+      ],
+    });
+    const depId = requireValue(activeCreated.created[0]?.task_id, "missing dep task_id");
+    const compactTaskId = requireValue(
+      activeCreated.created[1]?.task_id,
+      "missing compact task_id",
+    );
+    const verboseTaskId = requireValue(
+      activeCreated.created[2]?.task_id,
+      "missing verbose task_id",
+    );
+
+    for (const tid of [depId, compactTaskId, verboseTaskId]) {
+      await service.callTool("manage_task", { action: "approve_plan", task_id: tid });
+    }
+    const depClaim = await service.callTool("claim_task", { task_id: depId, agent_alias: "be" });
+    await service.callTool("complete_handoff", {
+      task_id: depId,
+      lease_id: depClaim.lease_id,
+      handoff_summary: {
+        files_modified: ["src/contract.ts", "src/contract.test.ts"],
+        key_decisions: [
+          "Use compact_handoff for downstream claims",
+          "Keep schema backward compatible",
+        ],
+        notes_for_next_agent: "Contract exported from src/contract.ts; run vitest after edits.",
+        verification_command: "npx vitest run src/contract.test.ts",
+        git_branch: "catenext/contract",
+        last_commit_hash: "cafe1234",
+        unresolved_risks: ["Watch payload size on large handoffs"],
+        next_steps: ["Wire consumer endpoints"],
+      },
+    });
+    await service.callTool("manage_task", { action: "approve", task_id: depId });
+
+    const client = await connectMcp(service, repoRoot, { role: "orchestrator" });
+
+    // 1) Board: default hides DONE epics, sets done_epic_count, and scopes epics[] under status/task_id.
+    const compactBoardCall = await callMcpTool(client, "get_project_board", {});
+    const verboseBoardCall = await callMcpTool(client, "get_project_board", {
+      compact: false,
+      include_done_epics: true,
+      verbose: true,
+    });
+    const compactBoard = JSON.parse(compactBoardCall.text) as {
+      epics: Array<{ id: string }>;
+      done_epic_count?: number;
+    };
+    const verboseBoard = JSON.parse(verboseBoardCall.text) as {
+      epics: Array<{ id: string }>;
+      done_epic_count?: number;
+    };
+    expect(compactBoard.done_epic_count).toBe(4);
+    expect(compactBoard.epics.map((e) => e.id)).toEqual([activeEpic.id]);
+    expect(verboseBoard.done_epic_count).toBeUndefined();
+    expect(verboseBoard.epics).toHaveLength(5);
+    expect(Buffer.byteLength(compactBoardCall.text, "utf8")).toBeLessThan(
+      Buffer.byteLength(verboseBoardCall.text, "utf8"),
+    );
+    expect(estimateTokens(compactBoardCall.text)).toBeLessThan(
+      estimateTokens(verboseBoardCall.text),
+    );
+
+    const scopedByStatus = JSON.parse(
+      (await callMcpTool(client, "get_project_board", { status: ["TODO"] })).text,
+    ) as { epics: Array<{ id: string }> };
+    expect(scopedByStatus.epics.map((e) => e.id)).toEqual([activeEpic.id]);
+
+    const firstDoneId = requireValue(doneEpicIds[0], "missing doneEpicIds[0]");
+    const scopedByTask = JSON.parse(
+      (await callMcpTool(client, "get_project_board", { task_id: compactTaskId })).text,
+    ) as { epics: Array<{ id: string }>; tasks: Array<{ id: string }> };
+    expect(scopedByTask.epics.map((e) => e.id)).toEqual([activeEpic.id]);
+    expect(scopedByTask.tasks.map((t) => t.id)).toEqual([compactTaskId]);
+
+    // 2) Brief: default (verbose: false) vs verbose: true byte/token reduction.
+    const compactBriefCall = await callMcpTool(client, "session_brief", {});
+    const verboseBriefCall = await callMcpTool(client, "session_brief", { verbose: true });
+    expect(Buffer.byteLength(compactBriefCall.text, "utf8")).toBeLessThan(
+      Buffer.byteLength(verboseBriefCall.text, "utf8"),
+    );
+    expect(estimateTokens(compactBriefCall.text)).toBeLessThan(
+      estimateTokens(verboseBriefCall.text),
+    );
+
+    // 3) Context: compact vs verbose byte/token reduction.
+    const compactCtxCall = await callMcpTool(client, "get_project_context", {
+      agent_alias: "be",
+      compact: true,
+    });
+    const verboseCtxCall = await callMcpTool(client, "get_project_context", {
+      agent_alias: "be",
+      compact: false,
+    });
+    expect(Buffer.byteLength(compactCtxCall.text, "utf8")).toBeLessThan(
+      Buffer.byteLength(verboseCtxCall.text, "utf8"),
+    );
+    expect(estimateTokens(compactCtxCall.text)).toBeLessThan(estimateTokens(verboseCtxCall.text));
+
+    // 4) Claim: compact vs verbose byte/token reduction + compact_handoff vs handoff_summary.
+    const workerClient = await connectMcp(service, repoRoot, { role: "worker" });
+    const compactClaimCall = await callMcpTool(workerClient, "claim_task", {
+      task_id: compactTaskId,
+      agent_alias: "be",
+      compact: true,
+    });
+    const compactClaim = JSON.parse(compactClaimCall.text) as {
+      lease_id: string;
+      persona?: { rules: string[] };
+      dependencies: Array<{ compact_handoff?: unknown; handoff_summary?: unknown }>;
+    };
+    await service.callTool("complete_handoff", {
+      task_id: compactTaskId,
+      lease_id: compactClaim.lease_id,
+      handoff_summary: {
+        files_modified: ["src/contract.ts"],
+        key_decisions: ["Compact claim verified"],
+        notes_for_next_agent: "Done",
+        verification_command: "npx vitest run",
+        git_branch: "catenext/compact",
+        last_commit_hash: "1234abc",
+      },
+    });
+    await service.callTool("manage_task", { action: "approve", task_id: compactTaskId });
+
+    const verboseClaimCall = await callMcpTool(workerClient, "claim_task", {
+      task_id: verboseTaskId,
+      agent_alias: "be",
+      compact: false,
+    });
+    const verboseClaim = JSON.parse(verboseClaimCall.text) as {
+      persona?: { rules: string[] };
+      dependencies: Array<{ compact_handoff?: unknown; handoff_summary?: unknown }>;
+    };
+    expect(compactClaim.persona?.rules).toEqual([]);
+    expect(compactClaim.dependencies[0]?.compact_handoff).toBeDefined();
+    expect(verboseClaim.persona?.rules.length).toBeGreaterThan(0);
+    expect(verboseClaim.dependencies[0]?.handoff_summary).toBeDefined();
+    expect(Buffer.byteLength(compactClaimCall.text, "utf8")).toBeLessThan(
+      Buffer.byteLength(verboseClaimCall.text, "utf8"),
+    );
+    expect(estimateTokens(compactClaimCall.text)).toBeLessThan(
+      estimateTokens(verboseClaimCall.text),
+    );
+
+    // 5) Archive DONE epics + GC, then verify MCP search_context still recalls archived epic context.
+    await service.archiveDoneEpics({ keep: 0 });
+    await service.gc({ compact_history: true });
+    const searchCall = await callMcpTool(client, "search_context", {
+      query: "BENCH-ARCHIVE-DECISION-1",
+    });
+    const searchOut = JSON.parse(searchCall.text) as {
+      hits: Array<{ source: string; ref: string }>;
+    };
+    expect(searchOut.hits.some((h) => h.source === "epic_summary" && h.ref === firstDoneId)).toBe(
+      true,
+    );
   });
 });

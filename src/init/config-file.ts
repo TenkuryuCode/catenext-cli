@@ -1,6 +1,6 @@
 import { type CatenextConfig, CONFIG_SCHEMA_VERSION } from "@catenext/shared";
 import { isNode, parseDocument } from "yaml";
-import { parseConfig } from "../config.js";
+import { parseConfig } from "../core/config.js";
 
 type ConfigFields = Pick<
   CatenextConfig,

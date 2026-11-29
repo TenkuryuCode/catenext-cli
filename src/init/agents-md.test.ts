@@ -40,6 +40,23 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("ACCESS NEEDED");
   });
 
+  it("orchestrator builds --if-snapshot command for host permission prompt or human terminal", () => {
+    const block = upsertAgentsBlock(null);
+    expect(block).toContain(
+      "`catenext task approve <id> --if-snapshot <approval_snapshot>` for a draft or `catenext review approve <id> --if-snapshot <approval_snapshot>` for a handoff",
+    );
+    expect(block).toContain("fixed command names, the validated task UUID");
+    expect(block).toContain("permissions.ask");
+    expect(block).toContain("Allow");
+    expect(block).toContain("snapshot_changed");
+    expect(block).toContain("catenext board --task <id> --json");
+    expect(block).toContain("MCP never approves");
+    expect(block).toContain("reviewer recommendation only");
+    expect(block).toContain("Ask separately for merge, tag, or publish");
+    expect(block).not.toContain("human_tty_required");
+    expect(block).not.toMatch(/approve <id> --if-snapshot <approval_snapshot> --json/);
+  });
+
   it("tidak menduplikasi template panjang di CATENEXT.md", () => {
     const master = renderMasterPrompt();
     const agents = upsertAgentsBlock(null);

@@ -1,15 +1,15 @@
 import type { PlatformId } from "@catenext/shared";
-import { CONFIG_PATH, parseConfig } from "../config.js";
-import { type FileEdit, summarize } from "../maintenance.js";
-import { type PersonaSeedMode, personasForSeed } from "../seed.js";
+import { planSubagents } from "../agents/subagents.js";
+import { CONFIG_PATH, parseConfig } from "../core/config.js";
 import {
   discoverSkillCatalog,
   formatSkillCatalogSummary,
   type SkillCatalogResult,
-} from "../skill-catalog.js";
-import { planSubagents } from "../subagents.js";
+} from "../skills/index.js";
 import { checkBadge, createStyler, type Styler } from "../ui/index.js";
 import type { FileChange } from "./index.js";
+import { type FileEdit, summarize } from "./maintenance.js";
+import { type PersonaSeedMode, personasForSeed } from "./seed.js";
 
 export type InitDryRunPreview = {
   personaSeed: PersonaSeedMode;

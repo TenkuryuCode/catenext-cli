@@ -118,3 +118,35 @@ export function queryTaskEvents(
     };
   });
 }
+
+/**
+ * Batch-load `MAX(id)` from `task_events` for a set of task IDs in one query per chunk.
+ */
+export function latestTaskEventIds(
+  db: DatabaseSync,
+  projectId: string,
+  taskIds: readonly string[],
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const uniqueIds = [...new Set(taskIds)];
+  if (uniqueIds.length === 0) return result;
+  const CHUNK = 400;
+  for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+    const slice = uniqueIds.slice(i, i + CHUNK);
+    const placeholders = slice.map(() => "?").join(", ");
+    const rows = db
+      .prepare(
+        `SELECT task_id, MAX(id) AS max_id
+         FROM task_events
+         WHERE project_id = ? AND task_id IN (${placeholders})
+         GROUP BY task_id`,
+      )
+      .all(projectId, ...slice) as Array<{ task_id: string; max_id: number | null }>;
+    for (const row of rows) {
+      if (row.max_id !== null && row.max_id !== undefined) {
+        result.set(row.task_id, Number(row.max_id));
+      }
+    }
+  }
+  return result;
+}

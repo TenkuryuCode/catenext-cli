@@ -1,11 +1,12 @@
 import type { Command } from "commander";
-import { readConfig } from "../config.js";
+import { readConfig } from "../core/config.js";
+import { claudeTrustReminder, isClaudeSettingsPath } from "../init/claude-settings.js";
 import { applyInit, planInit, renderDiff } from "../init/index.js";
+import { summarize } from "../init/maintenance.js";
 import { formatInitDryRunPreview, planInitDryRunPreview } from "../init/preview.js";
-import { summarize } from "../maintenance.js";
-import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skill-catalog.js";
+import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { checkBadge, createStyler, renderCatenextBanner } from "../ui/index.js";
-import { formatNextFixTips, verifySetup } from "../verify.js";
+import { formatNextFixTips, verifySetup } from "../verify/index.js";
 import { defaultMcpCommand, friendly, PLATFORM_OPT, type PlatformOptions } from "./shared.js";
 
 /** Register the `init` command. */
@@ -55,7 +56,7 @@ export function registerInitCommand(program: Command) {
           );
           console.log("");
 
-          const { runInitInterview } = await import("../interview.js");
+          const { runInitInterview } = await import("../init/interview.js");
           const answers = await runInitInterview(root, {
             yes: Boolean(opts.yes || opts.dryRun),
             platforms: opts.platform,
@@ -93,6 +94,8 @@ export function registerInitCommand(program: Command) {
               includeUserGlobalSkills: Boolean(opts.userSkills),
             });
             for (const line of formatInitDryRunPreview(preview, styler)) console.log(line);
+            if (changes.some((c) => isClaudeSettingsPath(c.path)))
+              console.log(`\n${styler.yellow("!")} ${claudeTrustReminder(root)}`);
             console.log("");
             console.log(
               styler.dim(`(dry-run) ${changes.length} file akan berubah. Tidak ada yang ditulis.`),
@@ -107,10 +110,12 @@ export function registerInitCommand(program: Command) {
                 c.before === null ? styler.green("+ dibuat ") : styler.yellow("~ diubah ");
               console.log(`  ${tag} ${c.path}`);
             }
+            if (changes.some((c) => isClaudeSettingsPath(c.path)))
+              console.log(`  ${styler.yellow("!")} ${claudeTrustReminder(root)}`);
           }
           if (opts.dryRun) return;
 
-          const { LocalService } = await import("../local-service.js");
+          const { LocalService } = await import("../service/index.js");
           const config = await readConfig(root);
           const service = new LocalService(root, config);
           await service.ensureSeed({
@@ -119,7 +124,7 @@ export function registerInitCommand(program: Command) {
             personaSeed: answers.personaSeed,
             stack: answers.stack.length ? answers.stack : (config.stack ?? []),
           });
-          const { planSubagents } = await import("../subagents.js");
+          const { planSubagents } = await import("../agents/subagents.js");
           const personas = (await service.callTool("list_personas", {})).personas;
           const sub = await planSubagents(root, personas, platforms, {
             stack: config.stack ?? [],
@@ -128,7 +133,7 @@ export function registerInitCommand(program: Command) {
           });
           const agentEdits = sub.edits;
           if (agentEdits.length) {
-            const { applyFileEdits } = await import("../maintenance.js");
+            const { applyFileEdits } = await import("../init/maintenance.js");
             await applyFileEdits(root, agentEdits);
             console.log("");
             console.log(styler.bold("Agent Stubs"));

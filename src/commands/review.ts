@@ -1,7 +1,7 @@
 import { type Command, Option } from "commander";
-import { taskManage, taskReview } from "../fallback.js";
-import { cliService } from "../planning.js";
-import { friendly } from "./shared.js";
+import { taskReview } from "../cli/handlers/fallback-index.js";
+import { cliService } from "../cli/handlers/planning-context.js";
+import { approveWithHumanGate, friendly } from "./shared.js";
 
 /** Register `review` subcommands. */
 export function registerReviewCommands(program: Command) {
@@ -12,20 +12,16 @@ export function registerReviewCommands(program: Command) {
   review
     .command("approve")
     .description(
-      "Catat persetujuan akhir lokal (NEEDS_REVIEW menjadi DONE); tidak memverifikasi merge PR",
+      "Catat persetujuan akhir lokal (NEEDS_REVIEW menjadi DONE); manusia, terminal interaktif, konfirmasi y/N; tidak memverifikasi merge PR",
     )
     .argument("<task_id>")
-    .option("--if-snapshot <sha256>", "Tolak bila snapshot dari catenext brief sudah berubah")
+    .requiredOption(
+      "--if-snapshot <sha256>",
+      "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
+    )
     .option("--json", "Keluaran JSON")
-    .action((taskId: string, opts: { json?: boolean; ifSnapshot?: string }) =>
-      friendly(async () =>
-        taskManage(
-          await cliService(),
-          { action: "approve", task_id: taskId },
-          Boolean(opts.json),
-          opts.ifSnapshot,
-        ),
-      ),
+    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string }) =>
+      friendly(async () => approveWithHumanGate(await cliService(), "approve", taskId, opts)),
     );
 
   review

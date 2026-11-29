@@ -1,0 +1,183 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { CatenextConfigSchema } from "@catenext/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { stringify as yamlStringify } from "yaml";
+import { indexProjectGraph } from "../db/graph-index.js";
+import { createToolInvoker } from "../mcp/handlers/tools.js";
+import type { McpToolMetric } from "../mcp/server.js";
+import { LocalService } from "../service/index.js";
+import { BENCHMARK_TOOLS, runBenchmark } from "./index.js";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function createTempRepo(): Promise<string> {
+  const root = await mkdtemp(joinPath(tmpdir(), "catenext-bench-"));
+  tempDirs.push(root);
+
+  const config = CatenextConfigSchema.parse({
+    schema_version: 1,
+    project_id: randomUUID(),
+    project_name: "BenchRepo",
+    repo_name: "bench-app",
+  });
+
+  await mkdir(joinPath(root, ".catenext"), { recursive: true });
+  await writeFile(joinPath(root, ".catenext", "config.yaml"), yamlStringify(config), "utf8");
+  await writeFile(
+    joinPath(root, "AGENTS.md"),
+    `# Agents\n${"Project guidelines and architecture notes.\n".repeat(12)}`,
+    "utf8",
+  );
+
+  await mkdir(joinPath(root, "src"), { recursive: true });
+  await writeFile(
+    joinPath(root, "src", "core.ts"),
+    `export function coreHelper(x: number): number {\n  return x + 1;\n}\n`,
+    "utf8",
+  );
+  await writeFile(
+    joinPath(root, "src", "feature.ts"),
+    `import { coreHelper } from "./core.js";\nexport function runFeature(): number {\n  return coreHelper(41);\n}\n`,
+    "utf8",
+  );
+
+  const human = new LocalService(root, config, "human");
+  await human.callTool("upsert_persona", { alias: "be", role: "backend", repos: ["bench-app"] });
+  await human.callTool("save_document", {
+    slug: "architecture",
+    title: "Architecture",
+    kind: "architecture",
+    content: "## Overview\nModular backend service with compact MCP responses.\n",
+  });
+  const { epic } = await human.callTool("create_epic", {
+    title: "Benchmark Epic",
+    description: "Verify MCP token and latency savings",
+  });
+  await human.callTool("create_tasks", {
+    epic_id: epic.id,
+    tasks: [
+      {
+        ref: "t1",
+        title: "Implement bench-app core",
+        prompt_instruction: "Implement coreHelper and runFeature in src/",
+        role: "backend",
+        persona: "be",
+        target_repo: "bench-app",
+        status: "TODO",
+      },
+    ],
+  });
+
+  await indexProjectGraph(human.stateFile, config.project_id, root);
+  return root;
+}
+
+function joinPath(...parts: string[]): string {
+  return path.join(...parts);
+}
+
+describe("MCP opt-in telemetry hook", () => {
+  it("emits { tool, durationMs, responseBytes, ok } without modifying CallToolResult or logging args", async () => {
+    const root = await createTempRepo();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: randomUUID(),
+      project_name: "BenchRepo",
+      repo_name: "bench-app",
+    });
+    const service = new LocalService(root, config, "agent");
+
+    const baseInvoke = createToolInvoker({
+      context: async () => ({ ok: true, service, root }),
+      log: () => {},
+      supportsResourceLinks: () => false,
+      supportsStructuredContent: () => true,
+    });
+
+    const metrics: McpToolMetric[] = [];
+    const meteredInvoke = createToolInvoker({
+      context: async () => ({ ok: true, service, root }),
+      log: () => {},
+      supportsResourceLinks: () => false,
+      supportsStructuredContent: () => true,
+      onToolMetric: (m) => metrics.push(m),
+    });
+
+    const secretArg = "sk-test-secret-do-not-log";
+    const plainRes = await baseInvoke("search_context", { query: secretArg });
+    const meteredRes = await meteredInvoke("search_context", { query: secretArg });
+
+    expect(meteredRes).toEqual(plainRes);
+    expect(metrics).toHaveLength(1);
+    const [metric] = metrics;
+    if (!metric) throw new Error("Expected a metric");
+    expect(Object.keys(metric).sort()).toEqual(["durationMs", "ok", "responseBytes", "tool"]);
+    expect(metric.tool).toBe("search_context");
+    expect(metric.ok).toBe(true);
+    expect(metric.durationMs).toBeGreaterThanOrEqual(0);
+    expect(metric.responseBytes).toBe(Buffer.byteLength(JSON.stringify(meteredRes), "utf8"));
+    expect(JSON.stringify(metric)).not.toContain(secretArg);
+
+    const errRes = await meteredInvoke("search_context", { query: "" });
+    expect(errRes.isError).toBe(true);
+    expect(metrics).toHaveLength(2);
+    expect(metrics[1]?.ok).toBe(false);
+  });
+
+  it("ignores errors thrown by onToolMetric callback", async () => {
+    const invoke = createToolInvoker({
+      context: async () => ({ ok: false, error: "not initialized" }),
+      log: () => {},
+      supportsResourceLinks: () => false,
+      supportsStructuredContent: () => false,
+      onToolMetric: () => {
+        throw new Error("metric sink failed");
+      },
+    });
+
+    const res = await invoke("session_brief", {});
+    expect(res.isError).toBe(true);
+  });
+});
+
+describe("runBenchmark", () => {
+  it("benchmarks the 5 core MCP tools on a temp Catenext repo", async () => {
+    const root = await createTempRepo();
+    const report = await runBenchmark({ root, iterations: 2 });
+
+    expect(report.root).toBe(root);
+    expect(report.repoName).toBe("bench-app");
+    expect(report.iterations).toBe(2);
+    expect(report.tools.map((t) => t.tool)).toEqual([...BENCHMARK_TOOLS]);
+
+    for (const toolReport of report.tools) {
+      expect(toolReport.calls).toBe(2);
+      expect(toolReport.okCalls).toBe(2);
+      expect(toolReport.p50Ms).toBeGreaterThanOrEqual(0);
+      expect(toolReport.p95Ms).toBeGreaterThanOrEqual(toolReport.p50Ms);
+      expect(toolReport.avgBytes).toBeGreaterThan(0);
+      expect(toolReport.avgTokens).toBeGreaterThan(0);
+      expect(toolReport.baselineTokens).toBeGreaterThan(0);
+    }
+
+    expect(report.totalMcpTokens).toBeGreaterThan(0);
+    expect(report.totalBaselineTokens).toBeGreaterThan(0);
+    expect(["strong", "moderate", "low"]).toContain(report.verdict);
+  });
+
+  it("throws a clear error when run outside a Catenext project", async () => {
+    const emptyDir = await mkdtemp(joinPath(tmpdir(), "catenext-no-init-"));
+    tempDirs.push(emptyDir);
+    await expect(runBenchmark({ root: emptyDir })).rejects.toThrow(/catenext init/i);
+  });
+});

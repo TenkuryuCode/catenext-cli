@@ -1,7 +1,7 @@
 import type { PlatformId } from "@catenext/shared";
-import { ConfigError, findProjectRoot, readConfig } from "../config.js";
+import { ConfigError, findProjectRoot, readConfig } from "../core/config.js";
 import { checkpointDatabaseFile } from "../db/open.js";
-import { LocalService } from "../local-service.js";
+import { LocalService } from "../service/index.js";
 import { type McpRole, mcpCrudEnabled } from "./catalog.js";
 import { createCatenextMcpServer, type ServerContext } from "./server.js";
 import { StdioServerTransport } from "./stdio.js";

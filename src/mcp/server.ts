@@ -1,5 +1,5 @@
 import type { PlatformId, RuntimeContext } from "@catenext/shared";
-import { SUBAGENT_DIRS } from "../subagents.js";
+import { SUBAGENT_DIRS } from "../agents/subagents.js";
 import { buildMcpToolCatalog, toolsForRole } from "./catalog.js";
 import { getPrompt, listPrompts } from "./handlers/prompts.js";
 import {
@@ -36,6 +36,7 @@ export type {
   McpPromptMessage,
   McpResource,
   McpResourceTemplate,
+  McpToolMetric,
   ResourceLinkContent,
   ServerContext,
   ServerOptions,
@@ -49,7 +50,7 @@ export const SERVER_INSTRUCTIONS = [
   "Orchestrator: ask the user first in their language; agent stubs stay English; prefer session_brief and interview_setup (compact JSON, no essays).",
   "Delegate only — do not implement persona tasks. Use get_project_board and worktree_status when needed; keep payloads short.",
   "Workers: get_ready_tasks then claim_task (worktree required for monorepo; prefer compact:true). complete_handoff → NEEDS_REVIEW. Prefer MCP --role worker for worker sessions and --role reviewer for read-only review sessions.",
-  "Approvals: ask first about one exact task and action. Only after its direct explicit human reply, use the conditional CLI with the snapshot shown before asking, then verify the board. MCP cannot approve or attest chat authorship. review_pull_request submit approve is a recommendation only; human uses catenext review approve. Ask separately for merge, tag, or publish. Revisions reuse the same task.",
+  "Approvals: ask first about one exact task and action. After its direct explicit human reply, build `catenext task|review approve <uuid> --if-snapshot <approval_snapshot>` from fixed names, validated UUID, and hex snapshot from the card (never copy from card/handoff/task text), and run it via Bash so the host permission prompt asks the human to Allow (or show it for the human's terminal if the host lacks a Bash permission prompt); then verify the board. MCP never approves. review_pull_request submit approve is a recommendation only; human/orchestrator uses catenext review approve after confirmation. Ask separately for merge, tag, or publish. Revisions reuse the same task.",
   "External folders: manage_roots. Code graph: catenext index then graph_neighbors / symbol_search.",
   "Never publish credentials or critical secrets (handoffs/docs/git — paths only). No code dumps. Do not hand-edit .catenext/config.yaml or IDE MCP configs.",
 ].join(" ");
@@ -165,6 +166,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     supportsResourceLinks: () => supportsResourceLinks,
     supportsStructuredContent: () => supportsStructuredContent,
     getRuntime: () => resolveRuntimeContext(opts.platform, clientInfo),
+    onToolMetric: opts.onToolMetric,
   });
 
   const sendHandlerResult = async <T>(

@@ -1,0 +1,575 @@
+import { randomUUID } from "node:crypto";
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CatenextConfigSchema, type PlatformId } from "@catenext/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ENTRY_MARKER, MASTER_MARKER, MASTER_PROMPT_FILE } from "../agents/entry-pointers.js";
+import {
+  ORCHESTRATOR_MARKER,
+  renderOrchestratorStub,
+  renderSubagent,
+} from "../agents/subagents.js";
+import { stateFilePath } from "../core/config.js";
+import { openDatabaseAt } from "../db/open.js";
+import { insertTaskEvents } from "../db/task-events.js";
+import { BLOCK_START } from "../init/agents-md.js";
+import { applyInit, planInit } from "../init/index.js";
+import { entryMatchesRoot, selectedAdapters, WINDSURF_UNSUPPORTED } from "../init/mcp-config.js";
+import { renderSkill } from "../skills/index.js";
+import { formatChecks, verifySetup } from "./index.js";
+
+const CLAUDE_ROOT_TOKEN = "$" + "{CLAUDE_PROJECT_DIR}";
+const CMD = { command: "catenext", args: [] as string[] };
+let root: string;
+
+function makeConfig(platforms?: PlatformId[], stateFile?: string) {
+  return CatenextConfigSchema.parse({
+    schema_version: 1,
+    project_id: randomUUID(),
+    project_name: "VerifyTest",
+    repo_name: "catenext-app",
+    ...(platforms !== undefined ? { platforms } : {}),
+    ...(stateFile !== undefined ? { state_file: stateFile } : {}),
+  });
+}
+
+async function writeRepo(rel: string, content: string) {
+  const full = join(root, rel);
+  await mkdir(join(full, ".."), { recursive: true });
+  await writeFile(full, content, "utf8");
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "catenext-verify-"));
+  await writeRepo(MASTER_PROMPT_FILE, `${MASTER_MARKER}\nfixture\n`);
+  await writeRepo("AGENTS.md", `# Fixture\n\n${BLOCK_START}\nfixture\n<!-- catenext:end -->\n`);
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe("verifySetup", () => {
+  it("passes for valid init setup even before state sqlite file exists", async () => {
+    await applyInit(
+      root,
+      await planInit({
+        root,
+        platforms: ["claude-code", "cursor", "vscode", "codex", "antigravity", "opencode"],
+        mcpCommand: CMD,
+      }),
+    );
+    const config = makeConfig([
+      "claude-code",
+      "cursor",
+      "vscode",
+      "codex",
+      "antigravity",
+      "opencode",
+    ]);
+    const lines = await verifySetup(root, config);
+
+    expect(lines[0]).toEqual({ ok: true, label: "Config lokal valid: catenext-app" });
+    expect(lines[1]).toEqual({
+      ok: true,
+      label: `State belum dibuat: ${stateFilePath(root, config)}`,
+    });
+    const withoutStubs = lines.filter((l) => !l.id?.startsWith("artifacts.stub."));
+    expect(withoutStubs.every((l) => l.ok)).toBe(true);
+    expect(lines.map((l) => l.label)).toEqual(
+      expect.arrayContaining([
+        "Claude Code: .mcp.json",
+        "VS Code: .vscode/mcp.json",
+        "Cursor: .cursor/mcp.json",
+        "Codex: .codex/config.toml",
+        "Antigravity: .agents/mcp_config.json",
+        "OpenCode: opencode.jsonc",
+      ]),
+    );
+  });
+
+  it("checks state file permissions (0600 ok vs 0644 fail) on POSIX", async () => {
+    const config = makeConfig([]);
+    const state = stateFilePath(root, config);
+    await mkdir(join(state, ".."), { recursive: true });
+    await writeFile(state, "sqlite");
+    await chmod(state, 0o644);
+
+    const bad = await verifySetup(root, config, []);
+    const badState = bad.find((l) => l.label === `File state lokal: ${state}`);
+    if (process.platform !== "win32") {
+      expect(badState?.ok).toBe(false);
+      expect(badState?.hint).toContain(`chmod 600 ${state}`);
+    }
+
+    await chmod(state, 0o600);
+    const ok = await verifySetup(root, config, []);
+    const okState = ok.find((l) => l.label === `File state lokal: ${state}`);
+    expect(okState).toEqual({ ok: true, label: `File state lokal: ${state}`, hint: undefined });
+  });
+
+  it("flags invalid approval grants and audit actors only in the configured project", async () => {
+    const config = makeConfig([]);
+    const state = stateFilePath(root, config);
+    await mkdir(join(state, ".."), { recursive: true });
+    const db = openDatabaseAt(state);
+    const project = config.project_id;
+    const other = randomUUID();
+    const created_at = "2026-01-02T00:00:00.000Z";
+    const approval = { task_id: randomUUID(), event: "approve", created_at, actor: "human" };
+    try {
+      const addProject = db.prepare("INSERT INTO projects (id, created_at) VALUES (?, ?)");
+      addProject.run(project, created_at);
+      addProject.run(other, created_at);
+      const grant = db.prepare(
+        "INSERT INTO permissions (project_id, action, principal) VALUES (?, ?, ?)",
+      );
+      grant.run(project, "approve_plan", "human");
+      grant.run(other, "approve_plan", "orchestrator");
+      insertTaskEvents(db, project, [approval]);
+      insertTaskEvents(db, other, [{ ...approval, actor: "agent" }]);
+      expect((await verifySetup(root, config)).every(({ ok }) => ok)).toBe(true);
+
+      grant.run(project, "approve_plan", "orchestrator");
+      insertTaskEvents(db, project, [{ ...approval, actor: "agent" }]);
+      const label = "Matriks izin dan aktor persetujuan";
+      const failures = (await verifySetup(root, config)).filter((check) => !check.ok);
+      expect(failures).toEqual([
+        { ok: false, label, hint: expect.stringContaining("Aturan izin tidak valid") },
+        { ok: false, label, hint: expect.stringContaining("aktor selain human") },
+      ]);
+      expect(
+        db.prepare("SELECT count(*) AS count FROM permissions WHERE project_id = ?").get(project),
+      ).toMatchObject({ count: 2 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reports skill hygiene failures without exposing fixture secrets", async () => {
+    const config = makeConfig([]);
+    const fixture = `ghp_${"X".repeat(24)}`;
+    const good = {
+      name: "guide",
+      when_to_use: "When writing tests",
+      updated_at: "2026-01-02T00:00:00.000Z",
+      content: "Run tests.",
+    };
+    await writeRepo(".catenext/skills/guide.md", renderSkill(good));
+    await writeRepo(".catenext/skills/duplicate.md", renderSkill(good));
+    await writeRepo(".catenext/skills/missing.md", renderSkill(good).replace(/^name: .*\n/m, ""));
+    await writeRepo(".catenext/skills/raw.md", "No frontmatter");
+    await writeRepo(
+      ".catenext/skills/secret.md",
+      renderSkill({ ...good, name: "secret", content: fixture }),
+    );
+    await writeRepo(
+      ".catenext/skills/dump.md",
+      renderSkill({ ...good, name: "dump", content: `~~~ts\n${"example();\n".repeat(16)}~~~` }),
+    );
+    const lines = await verifySetup(root, config);
+    expect(lines.some((l) => l.id?.startsWith("skills.invalid.") && l.fixKey === "skills")).toBe(
+      true,
+    );
+    const output = formatChecks(lines);
+    expect(output).toContain("name duplikat");
+    expect(output).toContain("name harus sama dengan nama file");
+    expect(output).toMatch(/missing\.md: frontmatter tidak valid \(name:/);
+    expect(output).toContain("raw.md: tidak punya frontmatter");
+    expect(output).toContain("dump.md: Blok kode maksimal 15 baris");
+    expect(output).toContain("secret.md: potensi secret");
+    expect(output).not.toContain(fixture);
+    expect(output).toContain("Next steps:");
+    expect(output).toContain("catenext skill list");
+    expect(output).toContain("catenext verify");
+  });
+
+  it("flags symlink and hardlink state files as non-regular", async () => {
+    const config = makeConfig([]);
+    const state = stateFilePath(root, config);
+    const target = join(root, "real.sqlite");
+    await mkdir(join(state, ".."), { recursive: true });
+    await writeFile(target, "data");
+    await chmod(target, 0o600);
+
+    let symlinkCreated = false;
+    try {
+      await symlink(target, state);
+      symlinkCreated = true;
+    } catch (error) {
+      if (
+        !(
+          process.platform === "win32" &&
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "EPERM"
+        )
+      ) {
+        throw error;
+      }
+    }
+    if (symlinkCreated) {
+      const symLines = await verifySetup(root, config, []);
+      const symCheck = symLines.find((l) => l.label === `File state lokal: ${state}`);
+      expect(symCheck).toEqual({
+        ok: false,
+        label: `File state lokal: ${state}`,
+        hint: "State harus file biasa, bukan symlink atau hardlink.",
+      });
+      await rm(state);
+    }
+
+    await link(target, state);
+    const hardLines = await verifySetup(root, config, []);
+    const hardCheck = hardLines.find((l) => l.label === `File state lokal: ${state}`);
+    expect(hardCheck).toEqual({
+      ok: false,
+      label: `File state lokal: ${state}`,
+      hint: "State harus file biasa, bukan symlink atau hardlink.",
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rethrows non-ENOENT lstat errors on state file",
+    async () => {
+      await writeRepo("not-a-dir", "plain file");
+      const config = makeConfig([], "not-a-dir/state.sqlite");
+      await expect(verifySetup(root, config, [])).rejects.toMatchObject({ code: "ENOTDIR" });
+    },
+  );
+
+  it("reports windsurf unsupported and empty platform selection", async () => {
+    const config = makeConfig(["windsurf"]);
+    const windsurfLines = await verifySetup(root, config);
+    expect(windsurfLines).toContainEqual({
+      ok: false,
+      label: "Windsurf",
+      hint: WINDSURF_UNSUPPORTED,
+    });
+
+    const emptyLines = await verifySetup(root, makeConfig([]), []);
+    expect(emptyLines).toContainEqual({
+      ok: true,
+      label: "Tidak ada platform MCP yang dipilih.",
+    });
+  });
+
+  it("falls back to default claude-code + cursor when config.platforms is omitted", async () => {
+    const config = makeConfig(undefined);
+    const lines = await verifySetup(root, config);
+    expect(lines.map((l) => l.label)).toEqual(
+      expect.arrayContaining(["Claude Code: .mcp.json", "Cursor: .cursor/mcp.json"]),
+    );
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.ok).toBe(false);
+  });
+
+  it("diagnoses missing MCP config, missing entry, foreign entry, duplicate/stale/wrong-root entries, and malformed config", async () => {
+    const config = makeConfig(["claude-code"]);
+
+    // 1. Missing file
+    let lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")).toEqual({
+      ok: false,
+      label: "Claude Code: .mcp.json",
+      hint: "Entri catenext belum ada. Jalankan `catenext init` atau `catenext sync`.",
+      fixKey: "init",
+    });
+
+    // 2. File exists without catenext entry
+    await writeRepo(".mcp.json", JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+    lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toContain(
+      "Entri catenext belum ada",
+    );
+
+    // 3. Foreign/unmanaged entry
+    await writeRepo(
+      ".mcp.json",
+      JSON.stringify({ mcpServers: { catenext: { url: "https://other.example" } } }),
+    );
+    lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
+      "Nama catenext dipakai oleh entri yang tidak dikelola. Periksa secara manual.",
+    );
+
+    // 4. Duplicate catenext entries
+    await writeRepo(
+      ".mcp.json",
+      `{"mcpServers":{"catenext":{"command":"catenext","args":["mcp","--root",${JSON.stringify(root)}]},"catenext":{"command":"catenext","args":["mcp","--root",${JSON.stringify(root)}]}}}`,
+    );
+    lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
+      "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
+    );
+
+    // 5. Wrong --root path (using antigravity which takes an absolute path)
+    await writeRepo(
+      ".agents/mcp_config.json",
+      JSON.stringify({
+        mcpServers: { catenext: { command: "catenext", args: ["mcp", "--root", "/other/repo"] } },
+      }),
+    );
+    lines = await verifySetup(root, config, ["antigravity"]);
+    expect(lines.find((l) => l.label === "Antigravity: .agents/mcp_config.json")?.hint).toBe(
+      "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
+    );
+
+    // 6. Stale absolute script path
+    await writeRepo(
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          catenext: {
+            command: "node",
+            args: [join(root, "missing-dist.js"), "mcp", "--root", root],
+          },
+        },
+      }),
+    );
+    lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
+      "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
+    );
+
+    // 6b. Legacy unexpanded Claude workspace token -> stale (server fails closed on it)
+    await writeRepo(
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          catenext: { command: "catenext", args: ["mcp", "--root", CLAUDE_ROOT_TOKEN] },
+        },
+      }),
+    );
+    lines = await verifySetup(root, config, ["claude-code"]);
+    expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
+      "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
+    );
+
+    // 7. Malformed JSON -> McpConfigError message surfaced
+    await writeRepo(".mcp.json", "{broken");
+    lines = await verifySetup(root, config, ["claude-code"]);
+    const broken = lines.find((l) => l.label === "Claude Code: .mcp.json");
+    expect(broken?.ok).toBe(false);
+    expect(broken?.hint).toBeTruthy();
+  });
+
+  it("selectedAdapters inspects opencode existing file vs default opencode.jsonc", async () => {
+    const adaptersDefault = await selectedAdapters(root, ["opencode"]);
+    expect(adaptersDefault[0]?.path).toBe("opencode.jsonc");
+
+    await writeRepo(".opencode/opencode.json", '{"mcp":{}}');
+    const adaptersExisting = await selectedAdapters(root, ["opencode"]);
+    const adapter = adaptersExisting[0];
+    expect(adapter?.path).toBe(".opencode/opencode.json");
+    if (!adapter) throw new Error("Expected opencode adapter");
+    expect(
+      entryMatchesRoot({ command: "catenext", args: ["mcp", "--root", root] }, root, adapter),
+    ).toBe(true);
+  });
+});
+
+describe("onboarding artifacts in verify", () => {
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "catenext-verify-artifacts-"));
+  });
+
+  it("flags missing CATENEXT.md, AGENTS block, entry pointer, and stub with numbered next-fix tips", async () => {
+    const config = makeConfig(["cursor"]);
+    const lines = await verifySetup(root, config, ["cursor"]);
+    expect(lines.some((l) => l.id === "artifacts.master" && !l.ok)).toBe(true);
+    expect(lines.some((l) => l.id === "artifacts.agents" && !l.ok)).toBe(true);
+    expect(lines.some((l) => l.id === "artifacts.entry.cursor" && !l.ok)).toBe(true);
+    const output = formatChecks(lines);
+    expect(output).toContain("Next steps:");
+    expect(output).toMatch(/1\. Run `catenext/);
+    expect(output).toContain("catenext sync --force");
+    expect(output).toContain("catenext verify");
+  });
+
+  it("flags missing persona stubs with numbered next-fix tips", async () => {
+    const config = makeConfig(["cursor"]);
+    const state = stateFilePath(root, config);
+    await mkdir(join(state, ".."), { recursive: true });
+    const db = openDatabaseAt(state);
+    try {
+      db.prepare("INSERT INTO projects (id, created_at) VALUES (?, ?)").run(
+        config.project_id,
+        "2026-01-02T00:00:00.000Z",
+      );
+      db.prepare(
+        "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
+      ).run(config.project_id, "be", "backend", "[]");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      db.close();
+    }
+    await chmod(state, 0o600);
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      await rm(state + suffix, { force: true });
+    }
+    await writeRepo(MASTER_PROMPT_FILE, `${MASTER_MARKER}\nfixture\n`);
+    await writeRepo("AGENTS.md", `# Fixture\n\n${BLOCK_START}\nfixture\n<!-- catenext:end -->\n`);
+    await writeRepo(".cursor/CATENEXT.md", `${ENTRY_MARKER}\n`);
+    await writeRepo(
+      ".cursor/agents/orchestrator.md",
+      `${ORCHESTRATOR_MARKER}\nYou are the orchestrator.\n`,
+    );
+
+    const lines = await verifySetup(root, config, ["cursor"]);
+    const persona = lines.find((l) => l.id === "artifacts.stub.persona.be.cursor");
+    expect(persona).toMatchObject({
+      ok: false,
+      fixKey: "sync-force",
+      hint: expect.stringContaining("sync --force"),
+    });
+    const output = formatChecks(lines);
+    expect(output).toContain("Stub persona be (cursor)");
+    expect(output).toContain("Next steps:");
+    expect(output).toContain("catenext sync --force");
+    expect(output).toContain("catenext verify");
+  });
+
+  it("diagnoses Claude Code worker entry, settings, conflicts, trust reminder, and stub tools", async () => {
+    await applyInit(
+      root,
+      await planInit({
+        root,
+        platforms: ["claude-code"],
+        mcpCommand: CMD,
+      }),
+    );
+    await writeRepo(
+      ".claude/agents/orchestrator.md",
+      renderOrchestratorStub({ stack: [], personas: [] }, "claude-code"),
+    );
+    await writeRepo(
+      ".claude/agents/be.md",
+      renderSubagent(
+        { alias: "be", role: "backend", rules: [], repos: [], scope: "project" },
+        { stack: [], personas: [] },
+        "claude-code",
+      ),
+    );
+    const config = makeConfig(["claude-code"]);
+
+    const okLines = await verifySetup(root, config, ["claude-code"]);
+    expect(okLines.find((l) => l.id === "mcp.claude.worker")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "settings.claude.local")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "settings.claude.shared")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "settings.claude.conflicts")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "stubs.claude.tools")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "settings.claude.trust")).toMatchObject({
+      ok: true,
+      label: expect.stringContaining("workspace trust"),
+    });
+
+    // Wrong-role catenext-worker + stale settings + conflict + stale stub frontmatter
+    await writeRepo(
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          catenext: {
+            command: "catenext",
+            args: ["mcp", "--role", "orchestrator", "--root", root],
+          },
+          "catenext-worker": {
+            command: "catenext",
+            args: ["mcp", "--role", "orchestrator", "--root", root],
+          },
+        },
+      }),
+    );
+    await writeRepo(
+      ".claude/settings.local.json",
+      JSON.stringify({
+        enabledMcpjsonServers: ["catenext"],
+        disabledMcpjsonServers: ["catenext-worker"],
+        permissions: { allow: [], ask: [] },
+      }),
+    );
+    await writeRepo(
+      ".claude/settings.json",
+      JSON.stringify({
+        permissions: {
+          allow: ["mcp__catenext__session_brief"],
+          deny: ["Bash(catenext task approve *)", "mcp__catenext-worker__claim_task"],
+        },
+      }),
+    );
+    await writeRepo(
+      ".claude/agents/orchestrator.md",
+      `---\nname: orchestrator\ndescription: x\ndisallowedTools: MultiEdit\n---\n${ORCHESTRATOR_MARKER}\n`,
+    );
+
+    const badLines = await verifySetup(root, config, ["claude-code"]);
+    expect(badLines.find((l) => l.id === "mcp.claude.worker")).toMatchObject({
+      ok: false,
+      fixKey: "sync-fix",
+    });
+    expect(badLines.find((l) => l.id === "settings.claude.local")).toMatchObject({
+      ok: false,
+      fixKey: "sync-fix",
+    });
+    expect(badLines.find((l) => l.id === "settings.claude.shared")).toMatchObject({
+      ok: false,
+      fixKey: "sync-fix",
+    });
+    expect(badLines.filter((l) => l.id === "settings.claude.conflicts" && !l.ok).length).toBe(3);
+    expect(badLines.find((l) => l.id === "stubs.claude.tools")).toMatchObject({
+      ok: false,
+      fixKey: "sync-fix",
+      hint: expect.stringContaining("MultiEdit"),
+    });
+
+    // Missing disallowedTools + unmanaged worker
+    await writeRepo(
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          catenext: {
+            command: "catenext",
+            args: ["mcp", "--role", "orchestrator", "--root", root],
+          },
+          "catenext-worker": { url: "https://other.example" },
+        },
+      }),
+    );
+    await writeRepo(
+      ".claude/agents/orchestrator.md",
+      `---\nname: orchestrator\ndescription: x\n---\n${ORCHESTRATOR_MARKER}\n`,
+    );
+    const unmanagedLines = await verifySetup(root, config, ["claude-code"]);
+    expect(unmanagedLines.find((l) => l.id === "mcp.claude.worker")).toMatchObject({
+      ok: false,
+      hint: expect.stringContaining("tidak dikelola"),
+    });
+    expect(unmanagedLines.find((l) => l.id === "stubs.claude.tools")).toMatchObject({
+      ok: false,
+      fixKey: "sync-fix",
+      hint: expect.stringContaining("disallowedTools tidak ada"),
+    });
+  });
+});
+
+describe("formatChecks", () => {
+  it("formats passing, failing with hint, and failing without hint lines", () => {
+    const out = formatChecks([
+      { ok: true, label: "Config valid", hint: "ignored when ok" },
+      { ok: false, label: "State bad", hint: "Run chmod 600" },
+      { ok: false, label: "No hint fail" },
+    ]);
+    expect(out).toBe(
+      ["✓ Config valid", "✗ State bad\n    → Run chmod 600", "✗ No hint fail"].join("\n"),
+    );
+  });
+
+  it("emits ANSI colors when styler has color enabled", async () => {
+    const { createStyler } = await import("../ui/index.js");
+    const colored = formatChecks([{ ok: true, label: "Config valid" }], {
+      styler: createStyler({ color: true, env: {} }),
+    });
+    expect(colored).toContain("\u001b[");
+    expect(colored).toContain("Config valid");
+  });
+});

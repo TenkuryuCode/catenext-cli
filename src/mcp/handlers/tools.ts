@@ -1,21 +1,21 @@
 import { MCP_TOOLS, type McpToolName, type RuntimeContext } from "@catenext/shared";
 import type { z } from "zod";
-import { requireHumanApproval, requireHumanEpicRunApproval } from "../../approval-policy.js";
-import { findProjectRoot, readConfig } from "../../config.js";
-import { LocalService } from "../../local-service.js";
+import { requireHumanApproval, requireHumanEpicRunApproval } from "../../core/approval-policy.js";
+import { findProjectRoot, readConfig } from "../../core/config.js";
 import {
   DEFAULT_SCRUB_SKIP_KEYS,
   describeRedactions,
   SCRUB_TOOL_FIELDS,
   scrubDeep,
-} from "../../scrubber.js";
-import { loadCatalogSkill } from "../../skill-catalog.js";
-import { saveSkill } from "../../skills.js";
+} from "../../core/scrubber.js";
+import { LocalService } from "../../service/index.js";
+import { loadCatalogSkill, saveSkill } from "../../skills/index.js";
 import { isPlainObject, JSONRPC_INVALID_PARAMS } from "./protocol.js";
 import { buildResourceLinksForToolResult } from "./resources.js";
 import type {
   CallToolResult,
   HandlerResult,
+  McpToolMetric,
   ReadyContext,
   ResourceLinkContent,
   ServerContext,
@@ -26,20 +26,40 @@ const text = (body: string): CallToolResult => ({
   isError: true,
 });
 
-/** Compact JSON (no pretty-print) to save tokens. */
+const COMPACT_DEFAULT_TOOLS = new Set<McpToolName>([
+  "get_project_board",
+  "session_brief",
+  "get_project_context",
+  "claim_task",
+  "search_context",
+]);
+
+function isCompactCall(name: McpToolName, payload: unknown): boolean {
+  if (!isPlainObject(payload)) return false;
+  if (payload.compact === false || payload.verbose === true) return false;
+  return payload.compact === true || COMPACT_DEFAULT_TOOLS.has(name);
+}
+
+/** Compact JSON (no pretty-print) to save tokens; avoids duplicating payload when structuredContent is active on compact calls. */
 const json = (
   data: unknown,
   notes: string[] = [],
   links: ResourceLinkContent[] = [],
   includeStructuredContent = false,
-): CallToolResult => ({
-  content: [
-    { type: "text", text: JSON.stringify(data) },
-    ...links,
-    ...notes.map((n) => ({ type: "text" as const, text: n })),
-  ],
-  ...(includeStructuredContent && isPlainObject(data) ? { structuredContent: data } : {}),
-});
+  omitTextPayload = false,
+): CallToolResult => {
+  const structured = includeStructuredContent && isPlainObject(data);
+  const textItems: Array<{ type: "text"; text: string }> =
+    structured && omitTextPayload
+      ? links.length === 0 && notes.length === 0
+        ? [{ type: "text", text: "ok" }]
+        : []
+      : [{ type: "text", text: JSON.stringify(data) }];
+  return {
+    content: [...textItems, ...links, ...notes.map((n) => ({ type: "text" as const, text: n }))],
+    ...(structured ? { structuredContent: data } : {}),
+  };
+};
 
 function zodIssues(error: z.ZodError): string {
   return error.issues.map((i) => `- ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n");
@@ -94,8 +114,9 @@ export function createToolInvoker(opts: {
   supportsResourceLinks: () => boolean;
   supportsStructuredContent: () => boolean;
   getRuntime?: () => RuntimeContext | undefined;
+  onToolMetric?: (metric: McpToolMetric) => void;
 }) {
-  return async (name: McpToolName, rawArgs: unknown): Promise<CallToolResult> => {
+  const execute = async (name: McpToolName, rawArgs: unknown): Promise<CallToolResult> => {
     try {
       const schema = MCP_TOOLS[name].input;
       const initial = schema.safeParse(rawArgs ?? {});
@@ -137,10 +158,35 @@ export function createToolInvoker(opts: {
         scrubbedOut.value,
         opts.supportsResourceLinks(),
       );
-      return json(linked.payload, notes, linked.links, opts.supportsStructuredContent());
+      return json(
+        linked.payload,
+        notes,
+        linked.links,
+        opts.supportsStructuredContent(),
+        isCompactCall(name, payload),
+      );
     } catch (err) {
       return text(`Catenext: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  if (!opts.onToolMetric) return execute;
+
+  const onMetric = opts.onToolMetric;
+  return async (name: McpToolName, rawArgs: unknown): Promise<CallToolResult> => {
+    const start = performance.now();
+    const result = await execute(name, rawArgs);
+    try {
+      onMetric({
+        tool: name,
+        durationMs: Math.max(0, performance.now() - start),
+        responseBytes: Buffer.byteLength(JSON.stringify(result), "utf8"),
+        ok: result.isError !== true,
+      });
+    } catch {
+      /* Telemetry failures must never affect tool responses. */
+    }
+    return result;
   };
 }
 

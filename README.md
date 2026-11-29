@@ -5,7 +5,7 @@
 <h1 align="center">Catenext CLI</h1>
 
 <p align="center">
-  Antrean lokal untuk agen AI coding — claim, handoff, task berikutnya. Tanpa Cloud.
+  Tim agen AI coding lokal untuk proyek Anda — terencana, terisolasi, dan selalu di bawah kendali Anda. Tanpa Cloud.
 </p>
 
 <p align="center">
@@ -14,108 +14,172 @@
   <a href="https://nodejs.org/"><img alt="node" src="https://img.shields.io/node/v/catenext?color=0D9488" /></a>
 </p>
 
-Catenext mengunci task agar dua agen tidak bentrok, meneruskan handoff ke agen berikutnya,
-dan membuka task baru hanya setelah dependensinya selesai. Semua state ada di komputer Anda
-(SQLite) — tanpa akun, tanpa login, tanpa dashboard.
-
-Paket ini berisi CLI `catenext` dan server MCP stdio untuk Claude Code, Cursor, Codex,
-Antigravity, OpenCode, dan agen lain.
-
 [npm](https://www.npmjs.com/package/catenext) ·
 [Changelog](CHANGELOG.md) ·
 [Laporkan masalah](https://github.com/TenkuryuCode/catenext-cli/issues)
 
 <p align="center">
-  <img src="docs/assets/catenext-agent-flow.jpg" alt="How Catenext MCP Works: Human, Orchestrator over MCP stdio, Persona subagents in isolated git worktrees, and Local SQLite + Code Graph" width="720" />
+  <img src="docs/assets/catenext-agent-flow.jpg" alt="Alur kerja Catenext: Manusia, Orchestrator melalui MCP stdio, Subagent persona di git worktree terisolasi, dan SQLite lokal + Code Graph" width="720" />
 </p>
 
-<p align="center"><em>Manusia → Orchestrator (MCP stdio) → Subagent persona di worktree terisolasi → SQLite lokal + Code Graph.</em></p>
+<p align="center"><em>Anda → Orchestrator (MCP stdio) → Subagent persona di git worktree terisolasi → SQLite lokal + Code Graph.</em></p>
 
-## Apa itu MCP Catenext & bagaimana cara kerjanya?
+---
 
-**Catenext** adalah CLI dan server **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)** lokal berbasis **stdio** (`catenext mcp`) yang membuat agen AI coding di IDE/terminal Anda bekerja layaknya satu tim terkoordinasi — **tanpa cloud, tanpa login, dan tanpa menyalin transkrip chat antar sesi**.
+## Apa itu Catenext dalam 30 detik?
 
-Semua rencana tugas, dependensi, dokumen koordinasi (`sync-board`), peta kode, dan catatan serah terima (*handoff*) disimpan di SQLite lokal proyek Anda (`.catenext/catenext.sqlite`, schema v12):
+Saat memakai beberapa agen AI sekaligus, masalahnya hampir selalu sama: dua agen mengedit file yang sama, lupa konteks sesi sebelumnya, atau langsung mengubah kode sebelum Anda setuju.
 
-1. **Manusia ↔ Orchestrator (`session_brief`):** Orchestrator membaca `CATENEXT.md` / `AGENTS.md`, memanggil `session_brief` untuk mendeteksi platform aktif (`runtime.platform`) dan tugas siap kerja, lalu menyusun rencana `DRAFT` (`scope_files`, `verify_command`, `depends_on`). Manusia menyetujui rencana (`DRAFT → TODO`) lewat CLI (`--if-snapshot`).
-2. **Kickoff Brainstorm (`sync-board`):** Sebelum coding paralel, persona terkait menyepakati kontrak API/schema di dokumen `sync-board`.
-3. **Claim 1-Shot + Worktree Terisolasi (`claim_task` / `catenext claim --create-worktree`):** Subagent mengambil tugas di **git worktree & branch terpisah** agar tidak saling menimpa, dan langsung menerima `scope_files`, `verify_command`, `doc_refs`, serta `context_pack` (maks. **4.096 B** berisi ringkasan epic, cuplikan `sync-board`, irisan graf kode, dan daftar file test).
-4. **Implementasi, Verifikasi & Handoff (`complete_handoff` / `catenext done`):** Subagent mengerjakan dan menguji kode di worktree-nya, lalu mengirim handoff ringkas (`NEEDS_REVIEW`).
-5. **Review & Persetujuan Akhir (`review_pull_request` → `catenext review approve`):** Reviewer memeriksa `review_context_pack` (termasuk `scope_drift` & `verification_command`), lalu manusia menyetujui `DONE` dan memutuskan PR atau merge ke `main`.
+**Catenext** merapikannya dengan membagi kerja ke **3 peran sederhana** — semuanya tersimpan lokal di `.catenext/catenext.sqlite` komputer Anda (tanpa cloud, tanpa login, tanpa salin-tempel transkrip):
 
-> **Hemat token & aman:** Konteks dikirim ringkas (`context_pack` ≤ 4.096 B, baca dokumen per `--outline`/`--section`), graf kode poliglot & FTS5 berjalan 100% offline, akses MCP dipisah per peran (`--role orchestrator | worker | reviewer`), dan secret otomatis disaring sebelum tersimpan ke SQLite/handoff.
+1. **Anda (Manusia):** Menjelaskan tujuan, menyetujui rencana & hasil (`1` / `2` / `3`), lalu memilih apakah perubahan siap dijadikan PR atau di-merge.
+2. **Orchestrator:** Agen utama di chat Anda. Ia memeriksa status repo, memecah tujuan menjadi task `DRAFT`, mengoordinasikan kontrak antar agen, dan melapor ke Anda — **tidak ikut mengedit kode sembarangan**.
+3. **Subagent (Persona):** Agen spesialis (`be`, `fe`, `tester`, `reviewer`, `scribe`, dll.) yang masing-masing bekerja di *git worktree* & branch terpisah agar tidak saling menimpa, lalu menyerahkan *handoff* beserta bukti verifikasi.
 
-## Mulai cepat
+---
 
-Butuh Node.js **22.12+**.
+## Mulai dalam 3 Langkah
+
+Butuh **Node.js 22.12+**.
 
 ```bash
+# 1. Pasang CLI secara global
 npm install -g catenext
+
+# 2. Inisialisasi di folder proyek Anda (ganti <platform> sesuai IDE/CLI Anda)
 cd ~/code/proyek-anda
-catenext init --platform cursor          # interaktif: banner logo + interview [1/3]-[3/3] + Next Steps
-# atau non-interaktif:
-catenext init --yes --platform cursor
-catenext verify --platform cursor
+catenext init
+# atau non-interaktif, misalnya:
+# catenext init --yes --platform antigravity
+catenext verify --platform antigravity
 ```
 
-Restart IDE/CLI, lalu percayai server MCP `catenext` jika diminta.
-`catenext mcp` berjalan sebagai proses **stdio** (bukan server HTTP). Konfigurasi MCP yang dihasilkan otomatis memakai `--role orchestrator`, `--platform <id>`, dan `stableScriptPath` agar path peluncur tetap stabil; `prompts/get` juga mendukung fallback interaktif bila `goal`/`task_id` tidak diisi. Output CLI menghormati `NO_COLOR`, non-TTY, dan `--json` (tanpa kode warna ANSI).
+**3. Restart IDE/terminal Anda**, percayai server MCP `catenext` bila diminta, lalu buka chat baru dan langsung mulai:
 
-Orchestrator mengikuti **bahasa Anda** di chat; stub persona dan nama tool tetap **Inggris**.
-Dokumen lokal (`sync-board`, blueprint): `catenext doc save|get` — baca ringkas dengan `--outline` / `--section`, arsip dengan `doc archive|restore` ([detail](#dokumen-dan-skill)). Riwayat perubahan lengkap ada di [CHANGELOG.md](CHANGELOG.md).
+- Jika IDE Anda mendukung slash command MCP, ketik `/mcp:catenext:quick-start` (lihat tabel sintaks di bawah).
+- Atau cukup tulis dalam bahasa sehari-hari: *"Cek status Catenext proyek ini dan bantu saya mulai."*
 
-| Klien | `--platform` | Konfigurasi |
+> Orchestrator otomatis mengikuti **bahasa Anda** di chat, sementara nama tool MCP, stub persona, dan perintah CLI tetap berbahasa Inggris.
+
+---
+
+## Slash Command MCP & Kompatibilitas IDE/CLI
+
+Catenext menyediakan **8 prompt MCP siap pakai** agar Anda tidak perlu menghafal nama tool:
+
+| Prompt | Argumen | Kapan dipakai |
 | --- | --- | --- |
-| Claude Code | `claude-code` | `.mcp.json` + `CLAUDE.md` |
-| Cursor | `cursor` | `.cursor/mcp.json` + `.cursor/CATENEXT.md` |
-| Codex | `codex` | `.codex/config.toml` + `.codex/CATENEXT.md` |
-| Antigravity | `antigravity` | `.agents/mcp_config.json` + `.agents/CATENEXT.md` |
-| OpenCode | `opencode` | setup OpenCode + `.opencode/CATENEXT.md` |
-| VS Code | `vscode` | `.vscode/mcp.json` + `.vscode/CATENEXT.md` + `.github/agents/` |
+| `quick-start` | `goal` (opsional) | Baru membuka proyek atau baru pasang Catenext; memeriksa `session_brief` & konteks lalu memberi langkah berikutnya |
+| `status` | `epic_id` (opsional) | Cek harian papan task, antrean approval, dan status worktree aktif |
+| `plan-epic` | `goal`, `personas` (opsional) | Memecah fitur baru menjadi epic + task `DRAFT`, lalu berhenti menunggu persetujuan Anda |
+| `kickoff-brainstorm` | `goal`, `personas`, `epic_id` (opsional) | Menyelaraskan kontrak API/schema antar persona di `sync-board` sebelum coding paralel |
+| `impact-check` | `target` (opsional) | Mengecek file/simbol mana saja yang terdampak sebelum melakukan edit besar |
+| `rc-review` | `task_id`, `focus` (opsional) | Meninjau handoff `NEEDS_REVIEW`, mengecek bukti test/lint, dan menyiapkan keputusan `APPROVAL NEEDED` |
+| `docs-hygiene` | `scope` (opsional) | Merapikan dokumen proyek (`sync-board`, `blueprint`, arsip dokumen usang) tanpa mencantumkan secret |
+| `board-tidy` | `keep_recent` (opsional) | Merapikan board DONE (arsip + GC dengan preview & persetujuan, tanpa hilang konteks) |
 
-`init` menulis config, entri MCP, `.gitignore`, **`CATENEXT.md`**, pointer platform, blok
-`AGENTS.md`, dan seed persona **yang cocok** dengan stack/repo. Tambah/hapus persona kapan saja:
-`catenext persona set|remove` — stub IDE di-regen otomatis (`--no-sync` untuk lewati;
-`--platform` untuk membatasi). Skill: `catenext skill list|create|set|remove|load`
-(tambah `--user-skills` untuk katalog global pengguna, read-only)
-([detail](#orchestrator-dan-persona) · [skill](#dokumen-dan-skill) · [template](#template-lintas-proyek)).
-`catenext remove` membersihkan setup (file SQLite tetap, kecuali Anda hapus sendiri).
+### Cara memanggil di tiap IDE / CLI
 
-## Memperbarui Catenext
+| Klien | `--platform` | Cara memanggil prompt MCP |
+| --- | --- | --- |
+| **Antigravity** | `antigravity` | Slash command: `/mcp:catenext:quick-start`, `/mcp:catenext:status`, `/mcp:catenext:plan-epic`, dst. |
+| **Claude Code** | `claude-code` | Slash command: `/mcp__catenext__quick-start`, `/mcp__catenext__status`, `/mcp__catenext__plan-epic`, dst. |
+| **VS Code** | `vscode` | Slash command: `/mcp.catenext.quick-start`, `/mcp.catenext.status`, `/mcp.catenext.plan-epic`, dst. |
+| **Cursor** | `cursor` | Gunakan bahasa natural di chat (mis. *"Jalankan alur `quick-start` Catenext"* atau *"Cek `impact-check` untuk file auth"*) |
+| **OpenCode** | `opencode` | Gunakan bahasa natural di chat; prompt/tool MCP tetap aktif lewat konfigurasi OpenCode |
+| **Windsurf** | `windsurf` | Gunakan bahasa natural di chat sesuai aturan di `CATENEXT.md` / `AGENTS.md` |
+| **Codex CLI** | `codex` | Gunakan bahasa natural di chat melalui server MCP `catenext` |
 
-**1. Paket CLI**
+---
 
-```bash
-catenext --version
-npm install -g catenext@latest
+## Cheat Sheet Interaksi Sehari-hari & Approval
+
+Anda cukup mengobrol dengan Orchestrator seperti ke tech lead:
+
+- **Mulai sesi:** `/mcp:catenext:status` (atau *"Ada pending approval atau task apa hari ini?"*)
+- **Minta fitur baru:** `/mcp:catenext:plan-epic` (atau *"Buatkan rencana epic untuk fitur ekspor CSV"*)
+- **Cek dampak sebelum edit:** `/mcp:catenext:impact-check` (atau *"Cek dampak kalau saya ubah fungsi login"*)
+- **Review hasil subagent:** `/mcp:catenext:rc-review` (atau *"Tolong review task yang statusnya NEEDS_REVIEW"*)
+
+### Gerbang Approval Manusia (`1 / 2 / 3`)
+
+Setiap kali ada rencana baru (`DRAFT → TODO`) atau hasil kerja selesai (`NEEDS_REVIEW → DONE`), Orchestrator akan berhenti dan menampilkan kartu **`APPROVAL NEEDED`**:
+
+```text
+APPROVAL NEEDED
+task: <uuid> · <judul task> · <DRAFT to TODO | NEEDS_REVIEW to DONE>
+summary: <ringkasan singkat>
+verify: <perintah verifikasi, jika ada>
+Options:
+  1) approve   — setujui transisi task ini
+  2) revise    — kirim masukan untuk direvisi di task yang sama
+  3) next      — lewati dulu, lanjut cek item lain
 ```
 
-**2. Setup di setiap repo** (setelah CLI baru)
+Cukup balas **`1`**, **`2`** (disertai catatan revisi), atau **`3`**.
 
-```bash
-catenext sync --platform cursor --force
-catenext verify --platform cursor
-```
+> **Penting:** Tool MCP tidak pernah bisa menyetujui task secara diam-diam. Di Claude Code, balasan Anda memicu dialog izin **Allow** untuk menjalankan `catenext task|review approve --if-snapshot <hash>`. Di klien tanpa dialog izin Bash terkelola, cukup jalankan perintah approve yang ditampilkan Orchestrator di terminal Anda.
 
-Lalu **restart IDE**. Lihat [CHANGELOG.md](CHANGELOG.md).
+Setelah semua worktree selesai, Orchestrator menampilkan **`INTEGRATE READY`** agar Anda memilih: **`A` (PR)** · **`B` (merge ke `main`)** · **`C` (revise)** · **`D` (next)**.
 
-| Ikut `sync` | Tidak disentuh |
+---
+
+## 6 Skill Bawaan
+
+`catenext init` otomatis menyiapkan 6 skill Markdown di `.catenext/skills/` agar agen mengikuti alur yang konsisten:
+
+| Skill | Fungsi singkat |
 | --- | --- |
-| MCP, pointer, `AGENTS.md`/`CATENEXT.md` (bertanda Catenext), stub persona, skill bawaan baru | SQLite (task/docs), skill yang sudah Anda edit |
+| `quick-start` | Panduan onboarding awal agar agen memeriksa `session_brief`, menjelaskan kondisi repo, dan tidak langsung mengedit |
+| `cross-agent-sync` | Protokol *kickoff brainstorm* dan format `ASK:` untuk menyepakati kontrak di `sync-board` sebelum kerja paralel |
+| `safe-edit-impact` | Kebiasaan wajib cek `symbol_search`, `graph_neighbors`, dan `graph_impact` sebelum menyentuh kode berisiko |
+| `human-approval-flow` | Aturan gerbang persetujuan `1 / 2 / 3`, verifikasi `--if-snapshot`, dan pemisahan izin PR/merge |
+| `docs-hygiene` | Menjaga `sync-board` & dokumen proyek tetap ringkas, bebas secret, dan terarsip rapi |
+| `board-tidy` | Merapikan board `DONE` (arsip + GC dengan preview dan persetujuan manusia), sambil menjaga konteks di `epic_summary_fts` & `documents` |
 
-Tips: setelah 0.10/0.11 cek worktree, doctor, template, dan watch di changelog.
-Jangan commit `.catenext/catenext.sqlite` atau cache.
+---
 
-## Master prompt (salin ke chat)
+## Kalau Macet
 
-**Untuk Anda (manusia):**
+| Masalah | Solusi cepat |
+| --- | --- |
+| **Slash command atau tool MCP tidak muncul** | Restart IDE sepenuhnya, lalu jalankan `catenext sync --platform <id> --force && catenext verify --platform <id>` |
+| **Task tidak muncul saat `catenext next`** | Pastikan rencana sudah di-approve (`DRAFT → TODO`), seluruh `depends_on` berstatus `DONE`, dan `--as <persona>` cocok |
+| **Bentrok kerja paralel / `repo_busy`** | Gunakan `--create-worktree` (atau `--worktree`) agar tiap persona punya checkout terpisah, atau lepas lease macet dengan `catenext release <task_id> --lease <lease_id>` |
+| **Approve ditolak dari MCP** | Memang dibatasi demi keamanan; balas `1` bila IDE mendukung konfirmasi CLI, atau jalankan `catenext task|review approve <id> --if-snapshot <hash>` di terminal |
+| **Perilaku lama masih muncul setelah update** | Jalankan `npm install -g catenext@latest`, lalu `catenext sync --platform <id> --force`, kemudian restart IDE |
 
-1. Tempel blok di bawah sebagai **pesan pertama** di chat orchestrator (repo kosong, repo baru, maupun proyek yang sudah berjalan).
-2. Bila Catenext belum terpasang, izinkan agen memeriksa Node, memasang `catenext`, dan menjalankan `init` + `verify` — jawab dalam bahasa Anda.
-3. Setelah `verify`, **restart IDE** dan percayai server MCP `catenext`.
-4. Setiap kali agen berhenti di gerbang manusia, cukup balas `1` / `2` / `3` (`approve` · `revise` · `next`) atau pilih `PR` / `merge`.
+---
 
-Setelah `init`, root **`CATENEXT.md`** + **`AGENTS.md`** menjaga aturan yang sama di repo (diperbarui lewat `catenext sync --force`).
+## Panduan Lanjutan & Referensi
+
+Bagian di bawah ini untuk pengaturan lanjutan, multi-repo, CI/tooling, dan referensi lengkap CLI/konfigurasi.
+
+### Konfigurasi platform/IDE & izin Claude Code
+
+`catenext init` menulis konfigurasi proyek (`.catenext/config.yaml`), entri MCP, `.gitignore`, `CATENEXT.md`, `AGENTS.md`, serta stub persona yang sesuai dengan stack proyek Anda.
+
+| Klien | `--platform` | File yang dihasilkan |
+| --- | --- | --- |
+| Claude Code | `claude-code` | `.mcp.json` (`catenext` + `catenext-worker`), `.claude/settings.json`, `.claude/settings.local.json` (gitignored), `CLAUDE.md` → `CATENEXT.md` → `AGENTS.md`, `.claude/agents/` |
+| Cursor | `cursor` | `.cursor/mcp.json`, `.cursor/CATENEXT.md`, stub `.cursor/agents/` |
+| Codex | `codex` | `.codex/config.toml`, `.codex/CATENEXT.md` |
+| Antigravity | `antigravity` | `.agents/mcp_config.json`, `.agents/CATENEXT.md`, stub `.agents/` |
+| OpenCode | `opencode` | Konfigurasi OpenCode + `.opencode/CATENEXT.md` |
+| Windsurf | `windsurf` | Konfigurasi MCP Windsurf + `.windsurf/CATENEXT.md` |
+| VS Code | `vscode` | `.vscode/mcp.json`, `.vscode/CATENEXT.md`, `.github/agents/` |
+
+**Detail khusus Claude Code:**
+
+- **Dua server MCP di `.mcp.json`:** `catenext` (`--role orchestrator`) dan `catenext-worker` (`--role worker`), keduanya memakai `--root` absolut.
+- **Pengaturan lokal vs bersama:** `.claude/settings.local.json` (otomatis di-gitignore) mengelola `enabledMcpjsonServers`, `permissions.allow`, dan `permissions.ask` (termasuk `Bash(catenext task approve *)` dan `Bash(catenext review approve *)`). `.claude/settings.json` mengelola `permissions.deny` bersama (`Bash(catenext epic run start *)`, aturan `Edit(...)` pada `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, serta `Read(**/.env.*)`).
+- **Workspace trust:** Jalankan `claude` sekali di root proyek (terminal) atau buka foldernya (Desktop) lalu setujui *workspace trust* agar `enabledMcpjsonServers` aktif.
+- **Perbaikan otomatis:** Jalankan `catenext sync --platform claude-code --fix` lalu `catenext verify --platform claude-code`.
+- **Batas persona read-only (`architect`, `reviewer`, `scribe`):** Stub `.claude/agents/` memblokir `Edit`, `Write`, `NotebookEdit`, serta 20 tool `mcp__catenext__*` non-read-only.
+
+### Master prompt manual (fallback tanpa slash command)
+
+Jika Anda memakai klien yang belum mendukung slash command MCP atau ingin menempel instruksi awal secara manual di sesi baru, salin blok berikut:
 
 ```markdown
 # Catenext · Orchestrator Master Prompt
@@ -129,238 +193,128 @@ You are the **Catenext Orchestrator** for this repository. Never act as a worker
 
 ## 2. Bootstrap & Session Start
 - If `CATENEXT.md` and `AGENTS.md` exist, read both first — they are the local source of truth.
-- If `.catenext/config.yaml` is missing:
-  1. Verify `node -v` (`>= 22.12`) and `catenext --version` (if missing, ask before `npm install -g catenext`).
-  2. Ask `--platform` (`cursor|claude-code|codex|antigravity|opencode|vscode`) and stack if unclear.
-  3. Run `catenext init --platform <id> --dry-run`, apply `init`, run `catenext verify --platform <id>`, then tell the human to restart their IDE and trust the `catenext` MCP server.
-- Run `session_brief` (`catenext brief`) first — avoid dumping the full board unnecessarily.
-- If `pending_approvals` exist, show one exact task UUID and transition (`DRAFT` to `TODO` or `NEEDS_REVIEW` to `DONE`) with evidence and options. Wait for an explicit direct human reply to that request. Then use the conditional CLI with the originally presented `approval_snapshot` and verify the exact task on the board. Follow `AGENTS.md`; if unavailable, ask the human to use the manual CLI. Never approve from MCP or infer authorization to merge, tag, or publish.
+- If `.catenext/config.yaml` is missing, verify `node -v` (`>= 22.12`) and `catenext --version`, ask `--platform` and stack, run `catenext init --platform <id>` + `catenext verify --platform <id>`, then tell the human to restart their IDE and trust the `catenext` MCP server.
+- Run `session_brief` (`catenext brief`) first — check `hints` and avoid dumping the full board unnecessarily.
+- If `pending_approvals` exist, show one exact task UUID and transition (`DRAFT` to `TODO` or `NEEDS_REVIEW` to `DONE`) with evidence and options (`1` approve, `2` revise, `3` next). Wait for an explicit direct human reply before running the conditional CLI with `--if-snapshot`, or ask the human to run the manual CLI. Never approve from MCP or infer authorization to merge, tag, or publish.
 
-## 3. Context & Codebase Discipline
-- Read project docs (`blueprint`, `orchestrator`, `permissions`, `sync-board`) with `get_document` (`outline_only` / `section`) or `catenext doc get --outline|--section` to save tokens.
-- Use `catenext index` + `graph_neighbors`, `symbol_search`, and `search_context` (`sources: ["code"]`) before guessing symbol or module boundaries.
-
-## 4. Plan, Sync & Parallel Worktrees
-- Clarify ambiguous or high-risk goals before creating tasks.
-- Plan `DRAFT` tasks with `target_repo`, `persona`/`role`, and `depends_on`; wait for human approval.
-- Before parallel coding, run a short kickoff brainstorm with involved personas and save contracts/decisions/open asks in `sync-board` (`cross-agent-sync`).
-- Delegate `is_ready` tasks to owning personas (`be`, `fe`, `tester`, `reviewer`, `scribe`, …) using brief format: `GOAL` / `SCOPE` / `CONTEXT` / `CONSTRAINTS` / `DONE WHEN`.
-- Every concurrent coding persona **must** work in an isolated git worktree & branch (`claim --create-worktree` or `--worktree`). Never share one dirty checkout or merge directly to `main`/`default`.
-- Monitor progress with `catenext watch --once` / `catenext worktree list`, verify handoff evidence, integrate across worktrees if needed, then ask the human: **A) PR · B) merge · C) revise · D) next**.
-- Keep docs clean (`docs-hygiene`, soft-archive stale docs) and diagnose state/MCP/worktree drift with `catenext doctor`.
-
-## 5. Non-Negotiable Guardrails
-- **No fabricated proof:** never invent test passes, file contents, command outputs, or merge/PR status.
-- **Missing access:** if blocked by missing web search, fetch, browser, login, or OS permissions, stop and ask the human (`ACCESS NEEDED`: `1) allow · 2) paste info · 3) skip · 4) other`).
-- **No secrets:** never store or print API keys, tokens, passwords, private keys, cookies, or `.env` values in handoffs, docs, `sync-board`, commits, PRs, or logs — cite file paths only.
+## 3. Context, Parallel Worktrees & Guardrails
+- Read project docs with `get_document` (`outline_only` / `section`) and inspect `graph_summary`, `graph_neighbors`, `symbol_search`, `graph_impact`, and `search_context` before guessing module boundaries.
+- Clarify ambiguous goals, create `DRAFT` tasks with `target_repo`, `persona`, `depends_on`, `scope_files`, and `verify_command`, and run a short kickoff brainstorm in `sync-board` before parallel work.
+- Every concurrent coding persona **must** work in an isolated git worktree & branch (`claim --create-worktree` or `--worktree`). Never share one dirty checkout or merge directly to `main`.
+- Monitor with `worktree_status` / `catenext watch --once`, verify handoff evidence, then ask the human: **A) PR · B) merge · C) revise · D) next**.
+- Never fabricate test results or publish credentials/secrets in handoffs, docs, `sync-board`, commits, or PRs.
 ```
 
-## Orchestrator dan persona
+### Kerja paralel (git worktree), revisi & epic
 
-- **Orchestrator** (agen utama): pecah tujuan, DRAFT, delegasi, tinjau worktree, tanya sebelum PR/merge.
-- **Persona** = subagent (alias + role + repo). Seed awal **matched** ke stack; catalog contoh:
-  `be`, `fe`, `tester`, `android`, `security`, `reviewer`, `scribe` — atau buat sendiri.
+Persona yang coding paralel **wajib** memakai worktree dan branch terpisah. Subagent tidak boleh merge ke `main` secara langsung.
 
 ```bash
-catenext persona list
-catenext persona matrix
-catenext persona set tester --role testing
-catenext persona set bambang --role backend --repo api
-catenext persona set be --platform cursor --model claude-3.7-sonnet
-catenext persona remove bambang   # gagal bila lease aktif atau punya workspace root
-# set/remove regen stub IDE otomatis; opsional:
-catenext persona set mira --role scribe --platform cursor
-catenext persona remove mira --no-sync
-catenext brief
-catenext board
-```
+# Ambil task berikutnya & buat worktree terisolasi
+catenext next --as be
+catenext claim <task_id> --as be --create-worktree
+cd ../<repo>-be-<task_id>
 
-`sync --platform …` tetap untuk MCP/pointer penuh; setelah `persona set|remove` biasanya
-cukup regen stub otomatis (kecuali `--no-sync`).
+# Serahkan handoff setelah verifikasi
+catenext done <task_id> --lease <lease_id> --notes "Endpoint siap" --verify "pnpm test"
 
-## Rencana, claim, handoff
-
-```bash
-catenext epic templates
-catenext epic create "Tambah ekspor billing"   # atau: --template fitur-login
-catenext task create --epic <epic_id> --file tasks.json
-catenext task approve <task_id>          # manusia: DRAFT → TODO
-catenext next --as bambang
-catenext claim <task_id> --as bambang --create-worktree   # buat worktree & tampilkan scope_files/context_pack
-cd ../<repo>-bambang-<task_id>
-catenext done <task_id> --lease <lease_id> --notes "Exporter siap" --verify "pnpm test"
-catenext review approve <task_id>        # manusia: NEEDS_REVIEW → DONE
-```
-
-MCP tidak bisa menyetujui. Orchestrator boleh menjalankan `task approve` / `review approve` dengan `--if-snapshot <approval_snapshot>` dari kartu awal hanya setelah konfirmasi manusia yang eksplisit untuk tugas dan aksi itu. Verifikasi dengan `catenext board --task <id> --json`. Perintah manual tanpa flag tetap tersedia bagi manusia. Snapshot memeriksa perubahan state, bukan identitas; host harus mengendalikan akses shell dan SQLite worker. Izin merge, tag, atau publikasi tetap terpisah.
-Buntu: `catenext block <task_id> --category missing_env --reason "…"`.
-Lepas lease: `catenext release <task_id> --lease <lease_id>`.
-
-## Kerja paralel (worktree)
-
-Persona paralel **wajib** worktree/branch terpisah. Orchestrator bertanya: **PR** · **merge** · **revise** · **next**.
-
-```bash
-catenext claim <task_id> --as bambang --create-worktree --branch feat/api --path ../api-lane
-catenext claim <task_id> --as bambang --worktree
+# Manajemen worktree
 catenext worktree list                 # inventori Git + lease (read-only)
-catenext worktree status [--json]      # status dirty, lease SQLite & deteksi overlap file lintas worktree (read-only)
-catenext worktree prune                # pratinjau (default)
+catenext worktree status [--json]      # status dirty, lease aktif & deteksi overlap file
+catenext worktree prune                # pratinjau pembersihan (default aman)
 catenext worktree prune --apply        # hapus checkout managed yang eligible; branch tetap
-```
 
-`prune` melindungi primary, aktif, kotor, dan unmanaged. `worktree status` melaporkan `dirty_count`, `modified_files` (maks. 50), metadata lease aktif, dan tumpang tindih file kotor antar worktree.
-
-## Template lintas proyek
-
-**Apa:** ekspor/impor personas + skill repo (termasuk skill custom) sebagai JSON bundle.
-**Kapan:** salin setup tim ke repo lain tanpa menyalin secret.
-
-```bash
-catenext template export -o team.json           # semua persona + skill (secret di-scrub)
-catenext template import team.json              # upsert keduanya
-catenext template import team.json --dry-run
-catenext template import team.json --personas-only
-catenext template import team.json --skills-only
-```
-
-Filter `--personas-only` / `--skills-only` hanya pada **import**. Jangan commit bundle yang
-masih berisi kredensial.
-
-## Watch (monitor board)
-
-**Apa:** ringkasan terminal board, lease/worktree, pending approval, dan `task_events`.
-**Kapan:** pantau sesi tanpa membuka SQLite dengan writer lock.
-
-```bash
-catenext watch --once                  # satu snapshot
-catenext watch --interval 2000         # polling (default 2000 ms, min 250)
-catenext watch --once --epic <epic_id>
-catenext watch --once --json
-```
-
-Read-only — tidak mengunci writer dan tidak mengubah state.
-
-## Doctor dan MCP CRUD
-
-```bash
-catenext doctor            # diagnostik read-only (SQLite, MCP, registrasi Git)
-catenext doctor --fix      # perbaikan aman mode/izin — tidak pernah prune
-catenext mcp               # CRUD disembunyikan + ditolak
-catenext mcp --allow-crud  # opt-in lokal (bukan untuk --role worker)
-```
-
-## Revisi tanpa task baru
-
-```bash
+# Revisi, blokir, lepas lease, & epic run berbatas
 catenext revise <task_id> --feedback "Validasi email belum menolak spasi."
-catenext revise <task_id> --feedback "Perlu tes E2E." --to mira
-catenext assign <task_id> --to mira
-```
-
-## Banyak repo / monorepo
-
-```bash
-# polyrepo
-cd ~/code/api && catenext init --platform cursor --repo api
-cd ~/code/web && catenext init --platform cursor --repo web
-
-# monorepo: layout=monorepo di .catenext/config.yaml; claim paralel wajib --worktree
-```
-
-State bersama di satu mesin: set `state_file` ke SQLite yang sama (filesystem lokal).
-
-## Dokumen dan skill
-
-**Dokumen** — Markdown proyek di SQLite (`sync-board`, `blueprint`, ERD, …) untuk koordinasi
-lintas persona atau artefak ringkas tanpa commit ke git.
-
-```bash
-catenext doc list
-catenext doc list --include-archived       # sertakan [arsip]
-catenext doc get blueprint
-catenext doc get blueprint --outline       # daftar heading saja (hemat token)
-catenext doc get blueprint --section Scope   # satu bagian (judul atau teks setelah #)
-catenext doc save erd --kind erd --file erd.md --expected-version 0
-catenext doc archive quota-draft             # soft-archive
-catenext doc restore quota-draft
-```
-
-**Skill** — file Markdown di `.catenext/skills/` (bisa di-commit). `create` gagal bila nama
-sudah ada; `set` membuat atau memperbarui (field yang tidak diisi dipertahankan).
-
-```bash
-catenext skill list
-catenext skill list --user-skills              # sertakan skill global pengguna (read-only)
-catenext skill create api-style --when-to-use "Saat menulis handler API" --file ./draft-api-style.md
-catenext skill set api-style --when-to-use "…"   # dan/atau --file
-catenext skill load cross-agent-sync
-catenext skill load api-style --revision <sha>   # isi dari commit Git
-catenext skill remove api-style
-```
-
-Katalog penemuan (`discoverSkillCatalog`) menyatukan `.catenext/skills`, skill native proyek,
-dan opsional skill global pengguna — tanpa menyalin, mengubah, atau mengeksekusi sumber.
-Portabilitas lintas repo: [template export/import](#template-lintas-proyek).
-
-**Epic run / arsip / review (v0.17.0):**
-
-```bash
+catenext assign <task_id> --to tester
+catenext block <task_id> --category missing_env --reason "Butuh API key staging"
+catenext release <task_id> --lease <lease_id>
 catenext epic run preview <epic_id>
 catenext epic run start <epic_id>
 catenext epic run resume <epic_id>
-catenext epic summary <epic_id> [--refresh]
-catenext epic archive <epic_id> [--dry-run]
-catenext epic restore <epic_id>
-catenext review claim <task_id> --include-context [--compact]
-catenext review refresh <task_id> --include-context [--compact]
 ```
 
-- Jangan gabungkan `--outline` dengan `--section` pada `doc get`.
-- Arsip hanya set `archived_at`; isi tetap ada. Indeks default (`doc list`, `search`, konteks MCP)
-  mengabaikan slug terarsip kecuali `--include-archived` / `include_archived`.
-- `save` kirim `--expected-version` dari baca terakhir (`0` = dokumen baru); bentrok versi ditolak.
-- MCP setara: `get_document` (`outline_only`, `section`), `save_document`, `archive_document`,
-  `restore_document`.
+### Monitor, diagnostik, benchmark, retensi & backup
 
-## Indeks kode lokal
+```bash
+# Monitor read-only tanpa writer lock SQLite
+catenext watch --once
+catenext watch --interval 2000 --epic <epic_id>
+
+# Diagnostik & perbaikan izin/konfigurasi aman
+catenext doctor
+catenext doctor --fix
+
+# Micro-benchmark latensi tool MCP & penghematan token
+catenext benchmark [--iterations 3] [--root <path>] [--json] [--pretty] [--save [path]]
+
+# Retensi dua tingkat untuk repo yang sudah lama berjalan
+catenext epic archive --done [--keep 3] [--dry-run]
+catenext gc [--dry-run] [--compact-history]
+
+# Backup & restore SQLite konsisten (VACUUM INTO, mode 0600)
+catenext backup ./catenext-backup.sqlite
+catenext restore ./catenext-backup.sqlite --force
+```
+
+### Indeks kode lokal, FTS5 & embedding opsional
+
+Catenext menyertakan graf kode poliglot (JS/TS + workspace monorepo & `tsconfig.json`, `.vue`/`.svelte`, Python, Go, Rust, PHP PSR-4, serta simbol `.java`/`.kt`) dan pencarian SQLite FTS5 yang berjalan **100% offline**:
 
 ```bash
 catenext index
-catenext index --summary --depth 2 --max-hubs 12 [--include-tests]
-catenext index --impact <path> [--depth 2] [--limit 20] [--include-tests]
-catenext index --write-doc architecture      # simpan peta arsitektur ke dokumen lokal (default: architecture)
-catenext index --embeddings                  # opsional: indeks vektor inkremental (perlu config.embeddings)
+catenext index --summary --depth 2 --max-hubs 12
+catenext index --impact src/auth/login.ts --depth 2 --limit 20
+catenext index --write-doc architecture
 catenext search "login handler" --code
 ```
 
-- **Graf poliglot:** mendukung JS/TS (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) dengan resolusi workspace monorepo (`package.json`/`pnpm-workspace.yaml`), `tsconfig.json` (`baseUrl`, `paths`, `extends` dalam batas `realRoot`), dan barrel re-export (`export *`, `export { ... } from`), `.vue`/`.svelte` (blok `<script>`), Python (impor lokal + relatif), Go (`go.mod`), Rust (`mod`, `crate::`, `super::`, `self::`), PHP (`composer.json` PSR-4 dalam batas `realRoot`), serta simbol `.java`/`.kt`.
-- **Peta arsitektur & analisis dampak hemat token:** tool MCP `graph_summary` (`depth` 1–5 default `2`, `max_hubs` 1–30 default `12`, `include_mermaid` default `true`, `include_tests` default `false`) dan `graph_impact` (`depth` 1–3 default `2`, `limit` 1–40 default `20`, `include_tests` default `false`) tersedia read-only untuk `orchestrator` dan `worker` (**31** tool MCP default; **35** dengan `--allow-crud`; `--role worker` **14** tool, `--role reviewer` **11** tool), bersama `graph_neighbors`, `symbol_search` (keempatnya menyertakan hint kesegaran `stale` / `stale_reason` yang dibatasi), dan `search_context` (`sources: ["code"]`).
-- **Pencarian FTS5 (default, offline):** SQLite FTS5 (`unicode61`, fallback `LIKE`) + graf kode tanpa konfigurasi tambahan, termasuk `.php`, `.vue`, `.svelte`, `.astro`, `.graphql`, `.proto`, dengan penelusuran `.gitignore`-aware, batas 256 KiB per file, guard symlink `lstat`/`realpath`, dan checkpoint WAL bersih saat koneksi ditutup.
-- **Embedding hibrida opt-in:** aktifkan lewat blok `embeddings` di `.catenext/config.yaml`:
+Tool MCP terkait tersedia read-only untuk `orchestrator` dan `worker`: `graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, dan `search_context`. Secara default MCP mengekspor **31** tool untuk `orchestrator` (**35** dengan `catenext mcp --allow-crud`), **14** tool untuk `--role worker`, dan **11** tool untuk `--role reviewer`.
 
-```yaml
-embeddings:
-  provider: ollama          # ollama | gemini | openai
-  # model: nomic-embed-text # opsional (default per provider)
-  # dimensions: 768         # opsional
-  # endpoint: http://127.0.0.1:11434 # opsional (default provider)
+**Embedding hibrida opt-in:** Jika ingin menggabungkan skor kosinus vektor dengan FTS5 BM25 (RRF `k=60`, fallback otomatis ke FTS5 bila tidak tersedia), tambahkan blok `embeddings` di `.catenext/config.yaml`, simpan API key cloud di environment variable (`GEMINI_API_KEY` atau `OPENAI_API_KEY`, jangan tulis di `config.yaml`; `ollama` lokal tanpa key), lalu jalankan `catenext index --embeddings`.
+
+### Persona, skill, dokumen & template lintas proyek
+
+```bash
+# Persona & model per platform
+catenext persona list
+catenext persona matrix
+catenext persona set be --role backend --platform cursor --model claude-3.7-sonnet
+catenext persona remove be
+
+# Skill Markdown (.catenext/skills/)
+catenext skill list [--user-skills]
+catenext skill create api-style --when-to-use "Saat menulis handler API" --file ./api-style.md
+catenext skill set api-style --when-to-use "…"
+catenext skill load cross-agent-sync
+catenext skill remove api-style
+
+# Dokumen proyek di SQLite (sync-board, blueprint, ERD, dll.)
+catenext doc list [--include-archived]
+catenext doc get blueprint --outline
+catenext doc get blueprint --section Scope
+catenext doc save erd --kind erd --file erd.md --expected-version 0
+catenext doc archive quota-draft
+catenext doc restore quota-draft
+
+# Ekspor/impor persona + skill lintas repo (secret otomatis di-scrub)
+catenext template export -o team.json
+catenext template import team.json [--dry-run] [--personas-only] [--skills-only]
 ```
 
-Untuk provider cloud (`gemini` / `openai`), simpan API key di environment variable `GEMINI_API_KEY` atau `OPENAI_API_KEY` (jangan tulis di `config.yaml`; `ollama` lokal tanpa key). Lalu jalankan `catenext index --embeddings` untuk menyimpan chunk vektor ber-hash `sha256` secara inkremental ke tabel `embedding_chunks` (**schema v10**). `search_context` menggabungkan skor kosinus vektor dan FTS5 BM25 lewat RRF (`k=60`), serta `claim_task` (`include_context: true`) mengurutkan ulang `graph_slice` dan `test_files` dalam batas `4.096 B` — dengan fallback otomatis ke FTS5 bila embedding belum diatur, belum diindeks, atau provider tidak terjangkau.
+Untuk **polyrepo**, jalankan `catenext init --platform <id> --repo <nama>` di tiap repo dan arahkan `state_file` di `.catenext/config.yaml` ke file SQLite yang sama bila berada di satu mesin. Untuk **monorepo**, set `layout: monorepo` agar klaim paralel mewajibkan `--worktree`.
 
-## Data lokal
+### Data lokal & referensi `.catenext/config.yaml`
 
 | Path | Isi |
 | --- | --- |
-| `.catenext/config.yaml` | Proyek, repo, layout, `state_file`, `embeddings` (opsional) |
-| `.catenext/catenext.sqlite` | Task, handoff, persona (`platform_models_json`), dokumen, graf, FTS5, `embedding_chunks`, `epic_runs`, ringkasan/arsip epic (**schema v12**; WAL bersih saat keluar) |
-| `.catenext/skills/` | Skill Markdown repo (+ katalog user-global opsional) |
-| `.catenext/cache/` | `cli-session-id` / indeks standalone (cache `*.json` lama dibersihkan otomatis) |
-| `CATENEXT.md` | Master prompt sesi baru |
-| `AGENTS.md` | Aturan orchestrator |
+| `.catenext/config.yaml` | Konfigurasi proyek, repo, layout, `state_file`, `embeddings`, dan `retention` |
+| `.catenext/catenext.sqlite` | Task, handoff, persona, dokumen, graf kode, FTS5, `epic_summary_fts`, `embedding_chunks`, dan `epic_runs` |
+| `.catenext/skills/` | Skill Markdown proyek |
+| `.catenext/cache/` | Cache sesi & indeks lokal |
+| `CATENEXT.md` / `AGENTS.md` | Aturan orchestrator dan pointer boot sesi baru |
 
-Jangan commit state/cache. Contoh lengkap `.catenext/config.yaml`:
+Jangan commit `.catenext/catenext.sqlite` atau `.catenext/cache/`. Contoh lengkap `.catenext/config.yaml`:
 
 ```yaml
 schema_version: 1
@@ -369,13 +323,16 @@ project_name: my-project
 repo_name: my-repo
 layout: polyrepo          # polyrepo | monorepo
 stack: [node, typescript]
-platforms: [cursor, claude-code, antigravity] # claude-code | cursor | codex | antigravity | opencode | windsurf | vscode
+platforms: [antigravity, claude-code, cursor] # claude-code | cursor | codex | antigravity | opencode | windsurf | vscode
 state_file: .catenext/catenext.sqlite         # opsional: path SQLite bersama untuk multi-repo
 embeddings:               # opsional
   provider: ollama        # ollama | gemini | openai
   model: nomic-embed-text # opsional
   dimensions: 768         # opsional
   endpoint: http://127.0.0.1:11434 # opsional (http/https tanpa kredensial di URL)
+retention:                # opsional
+  keep_recent_done_epics: 3 # default untuk `catenext epic archive --done`
+  auto_archive_done: false  # opt-in auto-archive untuk epic DONE
 overrides:                # opsional
   default_agent_alias: be
   default_role: backend
@@ -383,56 +340,48 @@ overrides:                # opsional
     - "Always run pnpm test before handoff."
 ```
 
-Buat snapshot dan pulihkan state SQLite dengan aman:
-
-```bash
-catenext backup ./catenext-backup.sqlite           # snapshot konsisten (VACUUM INTO, mode 0600)
-catenext restore ./catenext-backup.sqlite --force  # cek integritas & skema + simpan salinan aman
-```
-
-## Daftar perintah
+### Daftar lengkap perintah CLI & Tool MCP
 
 | CLI | Tool MCP | Fungsi |
 | --- | --- | --- |
-| `init` / `sync` / `verify` / `remove` | - | Setup MCP + stub |
-| `brief` | `session_brief` | Ringkasan sesi + pending approval |
-| `board` | `get_project_board` | Papan lintas repo |
+| `init` / `sync` / `verify` / `remove` | - | Setup, sinkronisasi, & pembersihan konfigurasi MCP + stub |
+| `brief` | `session_brief` | Ringkasan sesi + antrean pending approval (`--verbose`, `--pretty`) |
+| `board` | `get_project_board` | Papan task aktif-pertama (`--all`, `--verbose`, `--pretty`) |
 | `watch` | - | Monitor board/lease/approval/events (read-only) |
 | `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Ambil & serahkan task |
-| `worktree list\|status\|prune` | `worktree_status` | Inventori / status dirty, ahead, dry-run konflik & overlap / prune preview-first |
-| `template export\|import` | - | Bundle persona + skill (scrub secret) |
-| `block` / `release` | `report_blocker` / `release_task` | Blokir / lepas lease |
-| `task approve` / `review approve` | - (manusia) | Setujui rencana / handoff |
-| `revise` / `assign` | `manage_task` | Revisi / ganti penanggung jawab |
-| `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Persona proyek, matriks model per platform, & regen stub |
-| `skill list\|create\|set\|remove\|load` | - | Skill Markdown (+ `--user-skills` katalog global) |
-| `doc list\|get\|save\|archive\|restore` | `get_document` / `save_document` / `archive_document` / `restore_document` | Dokumen lokal (outline, section, arsip) |
-| `epic` / `epic run` / `epic summary\|archive\|restore` / `task …` | `epic_run`, planning tools (+ CRUD opt-in) | Rencana, epic run berbatas, arsip lokal |
-| `review claim\|refresh --include-context` | review tools | Context pack reviewer hemat-token |
-| `doctor` | - | Diagnostik read-only |
-| `backup` / `restore` | - | Snapshot SQLite konsisten (`0600`) & pulihkan dengan cek integritas |
-| `mcp` | - | Stdio MCP (`--role orchestrator\|worker\|reviewer`, `--allow-crud` opt-in) |
-| `index` / `search` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `search_context` | Graf poliglot, peta arsitektur (`--summary`, `--write-doc`), dampak (`--impact`), & pencarian FTS5 |
-| `log` / `permission …` / `root …` | - | Audit, izin, roots |
+| `worktree list\|status\|prune` | `worktree_status` | Inventori, status dirty/overlap, & pembersihan worktree |
+| `template export\|import` | - | Bundle persona + skill lintas repo (scrub secret) |
+| `block` / `release` | `report_blocker` / `release_task` | Tandai terblokir / lepas lease |
+| `task approve` / `review approve` | - (manusia) | Setujui rencana (`DRAFT → TODO`) / handoff (`NEEDS_REVIEW → DONE`) |
+| `revise` / `assign` | `manage_task` | Minta revisi / ganti penanggung jawab |
+| `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Kelola persona, matriks model per platform, & stub |
+| `skill list\|create\|set\|remove\|load` | - | Kelola skill Markdown (+ `--user-skills` katalog global) |
+| `doc list\|get\|save\|archive\|restore` | `get_document` / `save_document` / `archive_document` / `restore_document` | Kelola dokumen proyek lokal |
+| `epic` / `epic run` / `epic summary\|archive\|restore` / `gc` / `task …` | `epic_run`, planning tools (+ CRUD opt-in) | Rencana epic, eksekusi berbatas, & retensi dua tingkat |
+| `review claim\|refresh --include-context` | `review_pull_request` | Context pack reviewer hemat-token |
+| `doctor` | - | Diagnostik read-only (SQLite, MCP, Git) |
+| `benchmark` | - | Micro-benchmark latensi tool MCP & penghematan token |
+| `backup` / `restore` | - | Snapshot SQLite konsisten (`0600`) & pemulihan aman |
+| `mcp` | - | Server stdio MCP (`--role orchestrator\|worker\|reviewer`, `--allow-crud` opt-in) |
+| `index` / `search` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `search_context` | Graf kode poliglot, analisis dampak, & pencarian FTS5 |
+| `log` / `permission …` / `root …` | - | Audit log, izin, & roots eksternal |
 
-Semua perintah CLI menerima `--json`. `catenext --help` untuk opsi lengkap.
+Semua perintah CLI mendukung `--json` dan menghormati `NO_COLOR`. Jalankan `catenext --help` untuk opsi lengkap.
 
-## Kalau macet
+### Memperbarui Catenext
 
-| Gejala | Yang perlu dilakukan |
-| --- | --- |
-| Task tidak muncul di `next` | `task approve`, dependensi `DONE`, folder/`--as` cocok |
-| `repo_busy` / bentrok paralel | `release` atau wajib `--worktree` |
-| Approve ditolak dari MCP | Pakai CLI: `task approve` / `review approve` |
-| Tool MCP tidak terbaca | Restart IDE + `catenext sync --platform … --force` |
-| Perilaku lama setelah rilis | `npm install -g catenext@latest` → `sync --force` → restart |
-| `watch` kosong / filter aneh | Cek state SQLite; coba tanpa `--epic` |
-| Import template menolak secret | Bundle masih berisi kredensial — scrub/export ulang |
+```bash
+npm install -g catenext@latest
+cd ~/code/proyek-anda
+catenext sync --platform <id> --force
+catenext verify --platform <id>
+```
 
-## Build dari source
+Lalu **restart IDE**. `sync` memperbarui konfigurasi MCP, pointer, `AGENTS.md`/`CATENEXT.md`, stub persona, dan skill bawaan baru tanpa menyentuh database SQLite atau skill custom yang sudah Anda ubah.
 
-Repo ini adalah mirror publik CLI. Rilis npm memakai
-[npm provenance](https://docs.npmjs.com/generating-provenance-statements).
+### Build dari source
+
+Repo ini adalah mirror publik CLI. Rilis npm memakai [npm provenance](https://docs.npmjs.com/generating-provenance-statements).
 
 ```bash
 pnpm install --frozen-lockfile
@@ -440,6 +389,6 @@ pnpm typecheck && pnpm test && pnpm build
 node dist/index.js --help
 ```
 
-## Lisensi
+### Lisensi
 
 [MIT](LICENSE)

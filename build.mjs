@@ -36,6 +36,27 @@ const zodEnOnlyLocalesPlugin = {
   },
 };
 
+// esbuild cannot tree-shake `fromJSONSchema` on Zod's `z` namespace object,
+// which otherwise pulls ~12 KB of unused JSON-Schema-to-Zod conversion code into dist/index.js.
+const zodFromJsonSchemaStubPlugin = {
+  name: "zod-from-json-schema-stub",
+  setup(pluginBuild) {
+    pluginBuild.onLoad({ filter: /[/\\]zod[/\\]v4[/\\]classic[/\\]from-json-schema\.js$/ }, () => ({
+      contents:
+        'export function fromJSONSchema() { throw new Error("fromJSONSchema is stubbed in catenext bundle"); }\n',
+      loader: "js",
+    }));
+    pluginBuild.onLoad(
+      { filter: /[/\\]zod[/\\]v4[/\\]classic[/\\]from-json-schema\.cjs$/ },
+      () => ({
+        contents:
+          'exports.fromJSONSchema = function fromJSONSchema() { throw new Error("fromJSONSchema is stubbed in catenext bundle"); };\n',
+        loader: "js",
+      }),
+    );
+  },
+};
+
 const options = {
   entryPoints: [resolve(here, "src/index.ts")],
   outfile: resolve(here, "dist/index.js"),
@@ -46,7 +67,7 @@ const options = {
   target: "node22",
   minify: !watch,
   sourcemap,
-  plugins: [zodEnOnlyLocalesPlugin],
+  plugins: [zodEnOnlyLocalesPlugin, zodFromJsonSchemaStubPlugin],
   alias: { "@catenext/shared": shared },
   external: Object.keys(pkg.dependencies ?? {}),
   banner: {

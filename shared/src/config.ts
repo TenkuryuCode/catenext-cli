@@ -69,6 +69,15 @@ export const EmbeddingsConfigSchema = z
 
 export type EmbeddingsConfig = z.infer<typeof EmbeddingsConfigSchema>;
 
+export const RetentionConfigSchema = z
+  .object({
+    keep_recent_done_epics: z.number().int().min(0).max(1000).optional(),
+    auto_archive_done: z.boolean().optional(),
+  })
+  .strict();
+
+export type RetentionConfig = z.infer<typeof RetentionConfigSchema>;
+
 /**
  * Isi .catenext/config.yaml. File ini milik manusia: tidak ada tool MCP yang boleh
  * menulisnya. State orkestrator disimpan secara lokal di .catenext/catenext.sqlite.
@@ -84,6 +93,7 @@ export const CatenextConfigSchema = z.object({
   /** Path SQLite state bersama (opsional, untuk proyek multi-repo lintas folder). */
   state_file: z.string().min(1).max(300).optional(),
   embeddings: EmbeddingsConfigSchema.optional(),
+  retention: RetentionConfigSchema.optional(),
   overrides: z
     .object({
       default_agent_alias: AgentAliasSchema.optional(),

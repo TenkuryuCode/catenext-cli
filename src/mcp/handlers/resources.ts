@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { McpToolName } from "@catenext/shared";
-import { readConfig } from "../../config.js";
+import { readConfig } from "../../core/config.js";
+import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep, scrubText } from "../../core/scrubber.js";
 import { loadTask } from "../../db/project-codec.js";
 import { LocalStore } from "../../db/store.js";
-import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep, scrubText } from "../../scrubber.js";
 import {
   isPlainObject,
   JSONRPC_INTERNAL_ERROR,

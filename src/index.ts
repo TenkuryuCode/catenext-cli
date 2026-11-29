@@ -14,7 +14,7 @@ import {
   registerTaskCommands,
 } from "./commands/task.js";
 import { registerWorktreeCommands } from "./commands/worktree.js";
-import { findProjectRoot, readConfig, stateFilePath } from "./config.js";
+import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
 import { checkpointDatabaseFile } from "./db/open.js";
 
 /** Diisi build.mjs dari package.json; "dev" saat dijalankan lewat tsc/tsx. */

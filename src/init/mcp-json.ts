@@ -7,7 +7,7 @@ import {
   type ParseError,
   parseTree,
 } from "jsonc-parser";
-import type { ClientAdapter } from "./mcp-config.js";
+import type { ClientAdapter } from "../platforms/types.js";
 import {
   type EntryInspection,
   entryBase,
@@ -24,7 +24,7 @@ const COMMA_TOKEN = 5;
 const keyOf = (node: Node): unknown => node.children?.[0]?.value;
 const endOf = (node: Node): number => node.offset + node.length;
 
-function readTree(source: string, adapter: ClientAdapter) {
+function readTree(source: string, adapter: ClientAdapter, serverKey: string) {
   const errors: ParseError[] = [];
   const doc = parseTree(source, errors, { allowTrailingComma: true, allowEmptyContent: true });
   if (errors.length || (doc && doc.type !== "object")) {
@@ -40,7 +40,7 @@ function readTree(source: string, adapter: ClientAdapter) {
       `${adapter.path}: ${key} harus satu objek. Perbaiki manual; file tidak disentuh.`,
     );
   }
-  const entries = map?.children?.filter((node) => keyOf(node) === MCP_SERVER_KEY) ?? [];
+  const entries = map?.children?.filter((node) => keyOf(node) === serverKey) ?? [];
   return { doc, key, map, entries };
 }
 
@@ -62,8 +62,12 @@ function enabled(node: Node, adapter: ClientAdapter): boolean {
   return value?.enabled !== false && (!adapter.vscode || value?.type === "stdio");
 }
 
-export function inspectJson(source: string | null, adapter: ClientAdapter): EntryInspection {
-  const { entries } = readTree(source ?? "", adapter);
+export function inspectJson(
+  source: string | null,
+  adapter: ClientAdapter,
+  serverKey: string = MCP_SERVER_KEY,
+): EntryInspection {
+  const { entries } = readTree(source ?? "", adapter, serverKey);
   const values = entries.flatMap((property) => property.children?.[1] ?? []);
   const value = values.at(-1);
   const entry = value ? decode(value, adapter) : null;
@@ -139,20 +143,21 @@ export function editJson(
   source: string | null,
   adapter: ClientAdapter,
   entry: McpServerEntry | null,
+  serverKey: string = MCP_SERVER_KEY,
 ): string | null {
   const before = source ?? "";
   let text = before;
-  let { doc, key, map, entries } = readTree(text, adapter);
-  if (entries.length && !inspectJson(source, adapter).managed) {
+  let { doc, key, map, entries } = readTree(text, adapter, serverKey);
+  if (entries.length && !inspectJson(source, adapter, serverKey).managed) {
     throw new McpConfigError(
-      `${adapter.path}: entri ${MCP_SERVER_KEY} bukan peluncur Catenext yang dikelola. File tidak disentuh.`,
+      `${adapter.path}: entri ${serverKey} bukan peluncur Catenext yang dikelola. File tidak disentuh.`,
     );
   }
   while (map && entries.length > (entry ? 1 : 0)) {
     const property = entries[0];
     if (!property) break;
     text = eraseProperty(text, map, property);
-    ({ doc, key, map, entries } = readTree(text, adapter));
+    ({ doc, key, map, entries } = readTree(text, adapter, serverKey));
   }
   if (!entry) return source === null ? null : text;
   const old = entries[0]?.children?.[1];
@@ -161,8 +166,8 @@ export function editJson(
     if (JSON.stringify(getNodeValue(old)) === JSON.stringify(value)) return text;
     // Edit individual launch fields, not the whole entry (which may contain comments/env).
     for (const [name, item] of Object.entries(value)) {
-      const current = readTree(text, adapter).entries[0]?.children?.[1];
-      if (!current) throw new McpConfigError(`${adapter.path}: entri ${MCP_SERVER_KEY} hilang.`);
+      const current = readTree(text, adapter, serverKey).entries[0]?.children?.[1];
+      if (!current) throw new McpConfigError(`${adapter.path}: entri ${serverKey} hilang.`);
       const field = current.children?.find((property) => keyOf(property) === name)?.children?.[1];
       if (field && JSON.stringify(getNodeValue(field)) === JSON.stringify(item)) continue;
       text = field
@@ -173,7 +178,7 @@ export function editJson(
     }
     return text;
   }
-  if (map) return insertProperty(text, map, MCP_SERVER_KEY, value);
-  if (doc) return insertProperty(text, doc, key, { [MCP_SERVER_KEY]: value });
-  return `${text}${text && !text.endsWith("\n") ? "\n" : ""}${JSON.stringify({ [key]: { [MCP_SERVER_KEY]: value } }, null, 2)}\n`;
+  if (map) return insertProperty(text, map, serverKey, value);
+  if (doc) return insertProperty(text, doc, key, { [serverKey]: value });
+  return `${text}${text && !text.endsWith("\n") ? "\n" : ""}${JSON.stringify({ [key]: { [serverKey]: value } }, null, 2)}\n`;
 }

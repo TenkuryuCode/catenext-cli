@@ -5,7 +5,26 @@ export interface McpServerEntry {
   args: string[];
 }
 
+/** Single managed server key used by every platform except Claude Code. */
 export const MCP_SERVER_KEY = "catenext";
+
+/**
+ * Claude Code manages two `.mcp.json` servers (ADR claude-permissions-adr §1): the main session
+ * uses `catenext` (orchestrator) and subagents reach claim/handoff tools via `catenext-worker`.
+ */
+export const MCP_SERVER_KEYS = {
+  orchestrator: MCP_SERVER_KEY,
+  worker: "catenext-worker",
+} as const;
+
+export type McpServerKey = (typeof MCP_SERVER_KEYS)[keyof typeof MCP_SERVER_KEYS];
+
+/** Managed server keys for a platform, primary key first; other platforms keep one entry. */
+export function serverKeysFor(platform: PlatformId | undefined): readonly McpServerKey[] {
+  return platform === "claude-code"
+    ? [MCP_SERVER_KEYS.orchestrator, MCP_SERVER_KEYS.worker]
+    : [MCP_SERVER_KEY];
+}
 
 export class McpConfigError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -37,6 +56,14 @@ export function stdioEntry(command: unknown, args: unknown): McpServerEntry | nu
 }
 
 export type McpRole = "orchestrator" | "worker" | "reviewer";
+
+/**
+ * Role a managed key is pinned to. `catenext-worker` is always rewritten to `--role worker`;
+ * the primary key keeps an explicit `--role` override (default orchestrator).
+ */
+export function pinnedRole(key: string): McpRole | null {
+  return key === MCP_SERVER_KEYS.worker ? "worker" : null;
+}
 
 function isMcpRole(value: string | undefined): value is McpRole {
   return value === "orchestrator" || value === "worker" || value === "reviewer";

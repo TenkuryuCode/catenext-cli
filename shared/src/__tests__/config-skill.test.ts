@@ -35,6 +35,38 @@ describe("CatenextConfigSchema", () => {
       reason: "too_new",
     });
   });
+
+  it("menerima retention config opsional dan menolak nilai tidak valid", () => {
+    const cfg = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+      repo_name: "backend",
+      retention: {
+        keep_recent_done_epics: 5,
+        auto_archive_done: true,
+      },
+    });
+    expect(cfg.retention).toEqual({
+      keep_recent_done_epics: 5,
+      auto_archive_done: true,
+    });
+    expect(
+      CatenextConfigSchema.safeParse({
+        schema_version: 1,
+        project_id: "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+        repo_name: "backend",
+        retention: { keep_recent_done_epics: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      CatenextConfigSchema.safeParse({
+        schema_version: 1,
+        project_id: "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+        repo_name: "backend",
+        retention: { unknown_key: true },
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("skill", () => {

@@ -1,9 +1,14 @@
 import { type SkillSourceId, SkillSourceIdSchema } from "@catenext/shared";
 import { type Command, InvalidArgumentError } from "commander";
-import { findProjectRoot, readConfig } from "../config.js";
-import { cliService, requireRoot } from "../planning.js";
-import { loadCatalogSkill } from "../skill-catalog.js";
-import { skillCreate, skillList, skillRemove, skillSet } from "../skills.js";
+import { cliService, requireRoot } from "../cli/handlers/planning-context.js";
+import { findProjectRoot, readConfig } from "../core/config.js";
+import {
+  loadCatalogSkill,
+  skillCreate,
+  skillList,
+  skillRemove,
+  skillSet,
+} from "../skills/index.js";
 import {
   buildTemplateBundle,
   formatImportSummary,
@@ -12,7 +17,7 @@ import {
   TemplateBundleError,
   warnRedactions,
   writeTemplateBundle,
-} from "../template-bundle.js";
+} from "../skills/template-bundle.js";
 import { friendly, PLATFORM_OPT, type PlatformOptions } from "./shared.js";
 
 /** Register `skill` and `template` subcommands. */
