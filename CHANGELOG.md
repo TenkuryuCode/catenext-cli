@@ -11,6 +11,11 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.21.1] - 2026-11-29
+
+### Diperbaiki
+- **Kompatibilitas client MCP (`apps/cli/src/mcp/handlers/tools.ts`):** mengembalikan JSON ringkas di `content[0].text` bersama `structuredContent` pada pemanggilan tool kompak (tidak lagi mengganti `content[0].text` dengan `"ok"`), sehingga client MCP yang hanya membaca `content` (termasuk Antigravity) tetap menerima payload lengkap.
+
 ## [0.21.0] - 2026-11-29
 
 ### BREAKING

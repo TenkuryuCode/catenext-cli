@@ -26,37 +26,20 @@ const text = (body: string): CallToolResult => ({
   isError: true,
 });
 
-const COMPACT_DEFAULT_TOOLS = new Set<McpToolName>([
-  "get_project_board",
-  "session_brief",
-  "get_project_context",
-  "claim_task",
-  "search_context",
-]);
-
-function isCompactCall(name: McpToolName, payload: unknown): boolean {
-  if (!isPlainObject(payload)) return false;
-  if (payload.compact === false || payload.verbose === true) return false;
-  return payload.compact === true || COMPACT_DEFAULT_TOOLS.has(name);
-}
-
-/** Compact JSON (no pretty-print) to save tokens; avoids duplicating payload when structuredContent is active on compact calls. */
+/** Compact JSON (no pretty-print) to save tokens while keeping text content readable by all MCP clients. */
 const json = (
   data: unknown,
   notes: string[] = [],
   links: ResourceLinkContent[] = [],
   includeStructuredContent = false,
-  omitTextPayload = false,
 ): CallToolResult => {
   const structured = includeStructuredContent && isPlainObject(data);
-  const textItems: Array<{ type: "text"; text: string }> =
-    structured && omitTextPayload
-      ? links.length === 0 && notes.length === 0
-        ? [{ type: "text", text: "ok" }]
-        : []
-      : [{ type: "text", text: JSON.stringify(data) }];
   return {
-    content: [...textItems, ...links, ...notes.map((n) => ({ type: "text" as const, text: n }))],
+    content: [
+      { type: "text", text: JSON.stringify(data) },
+      ...links,
+      ...notes.map((n) => ({ type: "text" as const, text: n })),
+    ],
     ...(structured ? { structuredContent: data } : {}),
   };
 };
@@ -158,13 +141,7 @@ export function createToolInvoker(opts: {
         scrubbedOut.value,
         opts.supportsResourceLinks(),
       );
-      return json(
-        linked.payload,
-        notes,
-        linked.links,
-        opts.supportsStructuredContent(),
-        isCompactCall(name, payload),
-      );
+      return json(linked.payload, notes, linked.links, opts.supportsStructuredContent());
     } catch (err) {
       return text(`Catenext: ${err instanceof Error ? err.message : String(err)}`);
     }

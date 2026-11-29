@@ -43,7 +43,12 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       draft: 1,
       next: ["claim_task"],
     });
-    expect(okRes.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(okRes.content).toEqual([
+      {
+        type: "text",
+        text: JSON.stringify({ ready: 2, blocked: 0, draft: 1, next: ["claim_task"] }),
+      },
+    ]);
 
     const verboseRes = await client.callTool({
       name: "session_brief",

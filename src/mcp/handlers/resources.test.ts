@@ -142,6 +142,7 @@ describe("MCP server — resources, templates & subscriptions", () => {
       },
     ]);
     expect(ctxContent).toEqual([
+      expect.objectContaining({ type: "text" }),
       expect.objectContaining({ type: "resource_link", uri: "catenext://documents/blueprint" }),
       expect.objectContaining({ type: "resource_link", uri: `catenext://handoffs/${TASK}` }),
     ]);
@@ -159,6 +160,7 @@ describe("MCP server — resources, templates & subscriptions", () => {
       },
     ]);
     expect(claimContent).toEqual([
+      expect.objectContaining({ type: "text" }),
       expect.objectContaining({ type: "resource_link", uri: `catenext://handoffs/${TASK}` }),
     ]);
 
