@@ -88,6 +88,7 @@ export async function planSync(opts: {
       const before = await readRepoFile(root, adapter.path);
       let text = before;
       let primaryBase: McpServerEntry | null = null;
+      let primaryExisting = false;
       let primaryExisted = false;
       let blocked = false;
       // Every key is planned on the text produced by the previous key; the file is written
@@ -111,8 +112,11 @@ export async function planSync(opts: {
         const stale = current.entry ? entryIsStale(current.entry) : false;
         // Legacy single-entry config: primary present, secondary never written.
         const legacy = !!pinned && current.count === 0 && primaryExisted;
+        // Entries from older CLIs lack `--platform`; it is generator-owned, so repair it under --fix.
+        const missingPlatform = !!current.entry && entryPlatform(current.entry) === null;
         const needsFix =
           legacy ||
+          missingPlatform ||
           current.count > 1 ||
           stale ||
           (!!current.entry &&
@@ -126,7 +130,7 @@ export async function planSync(opts: {
             message: legacy
               ? `${adapter.path}: entri ${key} belum ada (konfigurasi lama). Jalankan \`catenext sync --fix\`.`
               : pinned
-                ? `${adapter.path}: entri ${key} ganda, basi, atau tidak sesuai repo/role. Jalankan \`catenext sync --fix\`.`
+                ? `${adapter.path}: entri ${key} ganda, basi, tanpa --platform, atau tidak sesuai repo/role. Jalankan \`catenext sync --fix\`.`
                 : `${adapter.path}: entri ganda, basi, atau tidak sesuai repo. Jalankan \`catenext sync --fix\`.`,
           });
           if (!pinned) break;
@@ -142,11 +146,13 @@ export async function planSync(opts: {
               ? (entryPlatform(current.entry) ?? adapter.ids[0])
               : adapter.ids[0];
           const launch: McpServerEntry = base ?? primaryBase ?? opts.defaultCommand();
+          if (!primaryBase) primaryExisting = base !== null;
           primaryBase ??= launch;
+          const keep = base !== null || (launch === primaryBase && primaryExisting);
           const after = changeMcp(
             text,
             adapter,
-            scopedEntry(root, adapter, launch, role, platform),
+            scopedEntry(root, adapter, launch, role, platform, process.platform, keep),
             key,
           );
           if (text !== after || !current.entry || needsFix) {
@@ -159,6 +165,7 @@ export async function planSync(opts: {
           }
           text = after;
         } else {
+          if (!primaryBase) primaryExisting = true;
           primaryBase ??= entryBase(current.entry);
         }
       }

@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { devNull } from "node:os";
-import path from "node:path";
+import { requireBin } from "../core/bin-resolve.js";
 import { LocalServiceError } from "../core/errors.js";
+import { pathKey, samePath } from "../core/paths.js";
 
 export const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -12,8 +13,9 @@ function git(root: string, ...args: string[]): string {
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
   );
   try {
+    // Absolute PATH git only: never a git/git.exe planted in the checkout (cwd) or repo root.
     return execFileSync(
-      "git",
+      requireBin("git", { cwd: root, env, exclude: [root] }),
       ["--no-optional-locks", "--no-replace-objects", "-c", `core.hooksPath=${devNull}`, ...args],
       {
         cwd: root,
@@ -32,15 +34,6 @@ function git(root: string, ...args: string[]): string {
   }
 }
 
-/** Strip Win32 extended-length / UNC prefixes so keys compare across Node vs Git forms. */
-function stripWin32Namespace(path: string): string {
-  if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`;
-  if (/^\\\\\?\\/i.test(path)) return path.slice(4);
-  if (/^\/\/\?\/UNC\//i.test(path)) return `//${path.slice(8)}`;
-  if (/^\/\/\?\//i.test(path)) return path.slice(4);
-  return path;
-}
-
 /**
  * Collapse separators, `..`, trailing slash, `\\?\` prefixes; case-fold on win32.
  * Exported for fixture tests (pass `platform: "win32"` to exercise Windows rules on any host).
@@ -49,39 +42,11 @@ export function checkoutPathKey(
   input: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const api = platform === "win32" ? path.win32 : path.posix;
-  let cleaned = stripWin32Namespace(input.replace(/\r$/, ""));
-  // Git for Windows porcelain uses `/`; Node realpath uses `\`. Normalize before resolve.
-  if (platform === "win32") cleaned = cleaned.replaceAll("/", "\\");
-  let resolved: string;
-  if (platform === process.platform) {
-    try {
-      resolved = realpathSync(cleaned);
-    } catch {
-      resolved = api.resolve(cleaned);
-    }
-  } else {
-    // Cross-platform fixtures: pure string normalize (no host filesystem).
-    resolved = api.resolve(cleaned);
-  }
-  resolved = stripWin32Namespace(api.resolve(resolved));
-  if (platform === "win32") {
-    return resolved.replaceAll("/", "\\").toLowerCase();
-  }
-  return resolved;
+  return pathKey(input, { platform });
 }
 
 function pathsEqual(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
-  const ka = checkoutPathKey(a, platform);
-  const kb = checkoutPathKey(b, platform);
-  if (ka === kb) return true;
-  const api = platform === "win32" ? path.win32 : path.posix;
-  // win32 relative is separator- and case-insensitive once both sides are keyed.
-  try {
-    return api.relative(ka, kb) === "";
-  } catch {
-    return false;
-  }
+  return samePath(a, b, { platform });
 }
 
 /** True when Git porcelain path and a Node claim path name the same checkout. */

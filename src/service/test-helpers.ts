@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import {
   type McpToolInput,
 } from "@catenext/shared";
 import { vi } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { LocalService } from "./index.js";
 
 export const exec = promisify(execFile);
@@ -90,7 +91,7 @@ export function createServiceContext() {
     },
     async teardown() {
       vi.restoreAllMocks();
-      if (root) await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     },
     async draft(tasks: McpToolInput<"create_tasks">["tasks"], local = service) {
       const { epic } = await local.callTool("create_epic", { title: "Delivery" });

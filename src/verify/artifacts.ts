@@ -23,7 +23,7 @@ import {
 } from "../diagnostics/sqlite-read.js";
 import { AGENTS_MD, BLOCK_START } from "../init/agents-md.js";
 import { readRepoFile } from "../init/repo-files.js";
-import { inspectClaudeStubTools } from "../platforms/claude-code/verify.js";
+import { inspectClaudeStubDrift, inspectClaudeStubTools } from "../platforms/claude-code/verify.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
 import type { CheckLine } from "./format.js";
 
@@ -215,6 +215,8 @@ export async function inspectOnboardingArtifacts(
   if (platforms.includes("claude-code")) {
     const stubCheck = await inspectClaudeStubTools(root, personas);
     if (stubCheck) lines.push(stubCheck);
+    const driftCheck = await inspectClaudeStubDrift(root, personas);
+    if (driftCheck) lines.push(driftCheck);
   }
 
   return lines;

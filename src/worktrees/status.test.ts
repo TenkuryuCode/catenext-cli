@@ -9,6 +9,8 @@ import { taskClaim } from "../cli/handlers/fallback-index.js";
 import { loadProjectState } from "../db/project-codec.js";
 import { LocalStore } from "../db/store.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 import {
   formatWorktreeStatus,
   readWorktreeOverlapHint,
@@ -80,7 +82,7 @@ describe("readWorktreeStatus", () => {
     git(root, "worktree", "add", "-b", "feat/missing", "--", missingWt, "main");
 
     await writeFile(join(detachedWt, "other.ts"), "export const b = 99;\n");
-    await rm(missingWt, { recursive: true, force: true });
+    await rmTemp(missingWt);
 
     const result = await readWorktreeStatus(root);
     const detachedEntry = result.worktrees.find((wt) => wt.path === detachedWt);
@@ -316,142 +318,146 @@ describe("readWorktreeStatus", () => {
     expect(result.overlaps).toEqual([{ file: "ahead-54.ts", worktrees: [wt1, wt2] }]);
   });
 
-  it("diffs against marker base_branch when worktrees branch off a non-main base", async () => {
-    const { dir, root } = await initGitRepo();
-    const config = CatenextConfigSchema.parse({
-      schema_version: 1,
-      project_id: randomUUID(),
-      repo_name: "fixture",
-      layout: "monorepo",
-    });
-    await mkdir(join(root, ".catenext"));
-    await writeFile(join(root, ".catenext/config.yaml"), JSON.stringify(config));
+  it(
+    "diffs against marker base_branch when worktrees branch off a non-main base",
+    async () => {
+      const { dir, root } = await initGitRepo();
+      const config = CatenextConfigSchema.parse({
+        schema_version: 1,
+        project_id: randomUUID(),
+        repo_name: "fixture",
+        layout: "monorepo",
+      });
+      await mkdir(join(root, ".catenext"));
+      await writeFile(join(root, ".catenext/config.yaml"), JSON.stringify(config));
 
-    // Create feat/base ahead of main with base-only.ts
-    git(root, "checkout", "-b", "feat/base");
-    await writeFile(join(root, "base-only.ts"), "export const base = true;\n");
-    git(root, "add", "base-only.ts");
-    git(
-      root,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-m",
-      "base commit",
-    );
-    git(root, "checkout", "main");
+      // Create feat/base ahead of main with base-only.ts
+      git(root, "checkout", "-b", "feat/base");
+      await writeFile(join(root, "base-only.ts"), "export const base = true;\n");
+      git(root, "add", "base-only.ts");
+      git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "base commit",
+      );
+      git(root, "checkout", "main");
 
-    const service = new LocalService(root, config);
-    await service.callTool("upsert_persona", {
-      alias: "be",
-      role: "backend",
-      rules: ["Own backend"],
-    });
-    await service.callTool("upsert_persona", {
-      alias: "fe",
-      role: "frontend",
-      rules: ["Own frontend"],
-    });
-    const { epic } = await service.callTool("create_epic", { title: "BaseBranch" });
-    const { created } = await service.callTool("create_tasks", {
-      epic_id: epic.id,
-      tasks: [
-        { ref: "t1", title: "Task 1", prompt_instruction: "Do work", persona: "be" },
-        { ref: "t2", title: "Task 2", prompt_instruction: "Do work", persona: "fe" },
-      ],
-    });
-    const t1 = created[0]?.task_id;
-    const t2 = created[1]?.task_id;
-    if (!t1 || !t2) throw new Error("Missing tasks");
-    await service.callTool("manage_task", { task_id: t1, action: "approve_plan" });
-    await service.callTool("manage_task", { task_id: t2, action: "approve_plan" });
+      const service = new LocalService(root, config);
+      await service.callTool("upsert_persona", {
+        alias: "be",
+        role: "backend",
+        rules: ["Own backend"],
+      });
+      await service.callTool("upsert_persona", {
+        alias: "fe",
+        role: "frontend",
+        rules: ["Own frontend"],
+      });
+      const { epic } = await service.callTool("create_epic", { title: "BaseBranch" });
+      const { created } = await service.callTool("create_tasks", {
+        epic_id: epic.id,
+        tasks: [
+          { ref: "t1", title: "Task 1", prompt_instruction: "Do work", persona: "be" },
+          { ref: "t2", title: "Task 2", prompt_instruction: "Do work", persona: "fe" },
+        ],
+      });
+      const t1 = created[0]?.task_id;
+      const t2 = created[1]?.task_id;
+      if (!t1 || !t2) throw new Error("Missing tasks");
+      await service.callTool("manage_task", { task_id: t1, action: "approve_plan" });
+      await service.callTool("manage_task", { task_id: t2, action: "approve_plan" });
 
-    const wt1 = join(dir, "wt-base-1");
-    const wt2 = join(dir, "wt-base-2");
-    const logSpy = await import("vitest").then(({ vi }) =>
-      vi.spyOn(console, "log").mockImplementation(() => {}),
-    );
-    await taskClaim(service, t1, {
-      as: "be",
-      cwd: root,
-      project: { root, config },
-      createWorktree: true,
-      branch: "feat/t1-on-base",
-      base: "feat/base",
-      path: wt1,
-      json: true,
-    });
-    await taskClaim(service, t2, {
-      as: "fe",
-      cwd: root,
-      project: { root, config },
-      createWorktree: true,
-      branch: "feat/t2-on-base",
-      base: "feat/base",
-      path: wt2,
-      json: true,
-    });
-    logSpy.mockRestore();
+      const wt1 = join(dir, "wt-base-1");
+      const wt2 = join(dir, "wt-base-2");
+      const logSpy = await import("vitest").then(({ vi }) =>
+        vi.spyOn(console, "log").mockImplementation(() => {}),
+      );
+      await taskClaim(service, t1, {
+        as: "be",
+        cwd: root,
+        project: { root, config },
+        createWorktree: true,
+        branch: "feat/t1-on-base",
+        base: "feat/base",
+        path: wt1,
+        json: true,
+      });
+      await taskClaim(service, t2, {
+        as: "fe",
+        cwd: root,
+        project: { root, config },
+        createWorktree: true,
+        branch: "feat/t2-on-base",
+        base: "feat/base",
+        path: wt2,
+        json: true,
+      });
+      logSpy.mockRestore();
 
-    const leases = await new LocalStore(service.stateFile).inspect((db) => {
-      const { project } = loadProjectState(db, config.project_id);
-      return snapshotWorktreeLeases(project.tasks, config.repo_name);
-    });
-    expect(leases).toHaveLength(2);
+      const leases = await new LocalStore(service.stateFile).inspect((db) => {
+        const { project } = loadProjectState(db, config.project_id);
+        return snapshotWorktreeLeases(project.tasks, config.repo_name);
+      });
+      expect(leases).toHaveLength(2);
 
-    await writeFile(join(wt1, "t1.ts"), "export const t1 = 1;\n");
-    git(wt1, "add", "t1.ts");
-    git(
-      wt1,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-m",
-      "t1 commit",
-    );
+      await writeFile(join(wt1, "t1.ts"), "export const t1 = 1;\n");
+      git(wt1, "add", "t1.ts");
+      git(
+        wt1,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "t1 commit",
+      );
 
-    await writeFile(join(wt2, "t2.ts"), "export const t2 = 2;\n");
-    git(wt2, "add", "t2.ts");
-    git(
-      wt2,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-m",
-      "t2 commit",
-    );
+      await writeFile(join(wt2, "t2.ts"), "export const t2 = 2;\n");
+      git(wt2, "add", "t2.ts");
+      git(
+        wt2,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "t2 commit",
+      );
 
-    const result = await readWorktreeStatus(root);
-    const e1 = result.worktrees.find((wt) => wt.path === wt1);
-    const e2 = result.worktrees.find((wt) => wt.path === wt2);
-    expect(e1).toMatchObject({ ahead_count: 1, ahead_files: ["t1.ts"] });
-    expect(e2).toMatchObject({ ahead_count: 1, ahead_files: ["t2.ts"] });
-    expect(result.overlaps).toEqual([]);
+      const result = await readWorktreeStatus(root);
+      const e1 = result.worktrees.find((wt) => wt.path === wt1);
+      const e2 = result.worktrees.find((wt) => wt.path === wt2);
+      expect(e1).toMatchObject({ ahead_count: 1, ahead_files: ["t1.ts"] });
+      expect(e2).toMatchObject({ ahead_count: 1, ahead_files: ["t2.ts"] });
+      expect(result.overlaps).toEqual([]);
 
-    if (!leases) throw new Error("Missing lease snapshot");
-    // Without config or markers, only supplied leases resolve feat/base instead of main.
-    await rm(join(root, ".catenext/config.yaml"));
-    for (const path of [wt1, wt2]) {
-      await rm(join(git(path, "rev-parse", "--absolute-git-dir"), "catenext-worktree.json"));
-    }
-    await writeFile(join(wt1, "shared.ts"), "export const a = 101;\n");
-    await writeFile(join(wt2, "shared.ts"), "export const a = 102;\n");
-    await expect(readWorktreeOverlapHint(root, leases, AbortSignal.timeout(2000))).resolves.toEqual(
-      [{ file: "shared.ts", worktrees: [wt1, wt2] }],
-    );
-  });
+      if (!leases) throw new Error("Missing lease snapshot");
+      // Without config or markers, only supplied leases resolve feat/base instead of main.
+      await rm(join(root, ".catenext/config.yaml"));
+      for (const path of [wt1, wt2]) {
+        await rm(join(git(path, "rev-parse", "--absolute-git-dir"), "catenext-worktree.json"));
+      }
+      await writeFile(join(wt1, "shared.ts"), "export const a = 101;\n");
+      await writeFile(join(wt2, "shared.ts"), "export const a = 102;\n");
+      await expect(
+        readWorktreeOverlapHint(root, leases, AbortSignal.timeout(2000)),
+      ).resolves.toEqual([{ file: "shared.ts", worktrees: [wt1, wt2] }]);
+    },
+    slow(30_000),
+  );
 
   it("returns no hint when Git fails or deadline has already passed", async () => {
     const { root } = await initGitRepo();

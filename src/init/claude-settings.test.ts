@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   CLAUDE_ALLOW_RULES,
   CLAUDE_ASK_RULES,
@@ -32,11 +33,7 @@ const FRESH_LOCAL = `${JSON.stringify(
   null,
   2,
 )}\n`;
-const FRESH_SHARED = `${JSON.stringify(
-  { permissions: { deny: CLAUDE_DENY_RULES, ask: CLAUDE_SHARED_ASK_RULES } },
-  null,
-  2,
-)}\n`;
+const FRESH_SHARED = `${JSON.stringify({ permissions: { deny: CLAUDE_DENY_RULES } }, null, 2)}\n`;
 const NEVER_WRITTEN = [
   "defaultMode",
   "enableAllProjectMcpServers",
@@ -65,8 +62,8 @@ describe("editClaudeSettings (pure)", () => {
     }
     expect(value(FRESH_SHARED).permissions).toEqual({
       deny: CLAUDE_DENY_RULES,
-      ask: CLAUDE_SHARED_ASK_RULES,
     });
+    expect(CLAUDE_SHARED_ASK_RULES).toEqual([]);
   });
 
   it("is a no-op on re-run and compares managed lists as sets", () => {
@@ -208,10 +205,7 @@ describe("editClaudeSettings (pure)", () => {
     const parsed = value(shared(source).after);
     expect(parsed.enabledMcpjsonServers).toEqual(["anything"]);
     expect(parsed.permissions.allow).toEqual(["Bash(npm test)"]);
-    expect(parsed.permissions.ask).toEqual([
-      "mcp__catenext__create_tasks",
-      ...CLAUDE_SHARED_ASK_RULES,
-    ]);
+    expect(parsed.permissions.ask).toEqual(["mcp__catenext__create_tasks"]);
     expect(parsed.permissions.deny).toEqual(["Read(**/secrets/**)", ...CLAUDE_DENY_RULES]);
   });
 
@@ -335,7 +329,7 @@ describe("repo planning", () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "catenext-claude-settings-"));
   });
-  afterEach(() => rm(root, { recursive: true, force: true }));
+  afterEach(() => rmTemp(root));
 
   it("plans both files fresh, applies, then re-plans as a no-op", async () => {
     const plan = await planClaudeSettings(root, { prune: true });

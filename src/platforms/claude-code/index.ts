@@ -24,12 +24,13 @@ export const claudeCodeAdapter: PlatformAdapter = {
   subagentExtension: "md",
   subagentFrontmatter: (name, description, persona) => {
     const readVerify = Boolean(persona && isReadVerifyPersona(persona));
-    const { explicitModel } = resolveModel(persona?.platform_models?.["claude-code"]);
+    const { model } = resolveModel(persona?.platform_models?.["claude-code"]);
     // Exact tool names only (ADR claude-permissions-adr v2 §3): never `Bash(...)` or a
     // server-wide `mcp__catenext` form, which would also prefix-hit `catenext-worker`.
     const denied = persona ? personaDisallowedTools(readVerify) : ORCHESTRATOR_DISALLOWED_TOOLS;
     return markdownFrontmatterLines(name, description, [
-      ...(explicitModel ? [`model: ${yamlScalar(explicitModel)}`] : []),
+      // Always explicit (`inherit` when unset) so verify can tell new stubs from old ones.
+      `model: ${yamlScalar(model)}`,
       `disallowedTools: ${denied.join(", ")}`,
     ]);
   },

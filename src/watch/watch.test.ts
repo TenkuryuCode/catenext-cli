@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import { openDatabaseAt } from "../db/open.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   buildWatchSnapshot,
   collectWatchSnapshot,
@@ -284,7 +285,7 @@ describe("collectWatchSnapshot + runWatch", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await rm(root, { recursive: true, force: true });
+    await rmTemp(root);
   });
 
   it("reads via LocalStore without creating a writer lock", async () => {

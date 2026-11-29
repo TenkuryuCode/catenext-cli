@@ -12,7 +12,7 @@ import type { EmbeddingClient } from "../search/embeddings-client.js";
 import { loadCatalogSkill, saveSkill } from "../skills/index.js";
 import { readWorktreeStatus, snapshotWorktreeLeases } from "../worktrees/index.js";
 import { getProjectBoard } from "./board.js";
-import { approvalPreview, sessionBriefFromWorkflow } from "./brief.js";
+import { approvalPreview, pendingApprovalCards, sessionBriefFromWorkflow } from "./brief.js";
 import { claimTask, reviewPullRequest } from "./claim.js";
 import { getProjectContext, graphFreshness, graphRootDirs, manageRoots } from "./context.js";
 import { archiveDocument, getDocument, restoreDocument, saveDocument } from "./docs.js";
@@ -124,6 +124,10 @@ export class LocalWorkflow {
 
   approvalPreview(taskId: string, action: ApprovalAction) {
     return approvalPreview(this.ctx, taskId, action);
+  }
+
+  pendingApprovalCards() {
+    return pendingApprovalCards(this.ctx);
   }
 
   sessionBrief(verbose: boolean) {

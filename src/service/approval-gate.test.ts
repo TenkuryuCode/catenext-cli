@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { detectAgentHost, type ProcessRow } from "../commands/approval-host.js";
+import { runApprovalQueue } from "../commands/approve.js";
 import { type ApprovalTty, approveWithHumanGate, injectApprovalTty } from "../commands/shared.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { assertAllowedWorkspaceRoot, assertRootPathPolicy } from "./context.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, handoff, plan } from "./test-helpers.js";
@@ -90,7 +93,7 @@ describe("LocalService approval gate", () => {
         ctx.service.callTool("manage_roots", { action: "add", path: extDir }),
       ).resolves.toMatchObject({ roots: [{ path: extDir }] });
     } finally {
-      await rm(extDir, { recursive: true, force: true });
+      await rmTemp(extDir);
     }
   });
 
@@ -144,7 +147,7 @@ describe("LocalService approval gate", () => {
         removed: true,
       });
     } finally {
-      await rm(extDir, { recursive: true, force: true });
+      await rmTemp(extDir);
     }
   });
 
@@ -205,7 +208,7 @@ describe("LocalService approval gate", () => {
       await mkdir(join(tmpRepo, ".git"));
       expect(() => assertAllowedWorkspaceRoot(tmpRepo)).not.toThrow();
     } finally {
-      await rm(tmpRepo, { recursive: true, force: true });
+      await rmTemp(tmpRepo);
     }
 
     const fakeHome = await mkdtemp(join(tmpdir(), "catenext-fake-home-"));
@@ -221,7 +224,7 @@ describe("LocalService approval gate", () => {
       await mkdir(join(okRepo, ".git"), { recursive: true });
       expect(() => assertAllowedWorkspaceRoot(okRepo, fakeHome)).not.toThrow();
     } finally {
-      await rm(fakeHome, { recursive: true, force: true });
+      await rmTemp(fakeHome);
     }
 
     const notGit = await mkdtemp(join(tmpdir(), "catenext-not-git-"));
@@ -231,7 +234,7 @@ describe("LocalService approval gate", () => {
       await writeFile(join(notGit, ".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
       await expect(add(notGit)).resolves.toMatchObject({ roots: [{ path: notGit }] });
     } finally {
-      await rm(notGit, { recursive: true, force: true });
+      await rmTemp(notGit);
     }
   });
 });
@@ -268,6 +271,14 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     (await ctx.service.readTaskEvents({ taskId })).filter(({ event }) =>
       ["approve_plan", "approve"].includes(event),
     );
+
+  it("reports pending_approvals_total and an info-only terminal hint", async () => {
+    const { id } = await ctx.draft([plan("total")]);
+    const brief = await ctx.service.callTool("session_brief", {});
+    expect(brief.pending_approvals_total).toBeGreaterThanOrEqual(1);
+    expect(brief.approval_hint).toContain("catenext approve --watch");
+    expect(brief.pending_approvals.some((row) => row.task_id === id("total"))).toBe(true);
+  });
 
   it("prints the exact --if-snapshot command in the card and the MCP refusal", async () => {
     const { id } = await ctx.draft([plan("hint")]);
@@ -457,6 +468,107 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       approveWithHumanGate(ctx.service, "approve", id("early"), { ifSnapshot: preview.snapshot }),
     ).rejects.toMatchObject({ code: "invalid_transition" });
     expect(prompts).toEqual([]);
+  });
+});
+
+describe("human gate matrix (real detectAgentHost, injected env/process table)", () => {
+  const row = (pid: number, ppid: number, comm: string): ProcessRow => ({ pid, ppid, comm });
+  const SELF = 500;
+  const cleanTree = [row(1, 0, "launchd"), row(400, 1, "/bin/zsh"), row(SELF, 400, "node")];
+  const treeWith = (comm: string) => [
+    row(1, 0, "launchd"),
+    row(300, 1, comm),
+    row(400, 300, "/bin/zsh"),
+    row(SELF, 400, "node"),
+  ];
+  const host = (env: NodeJS.ProcessEnv, table: readonly ProcessRow[]) => () =>
+    detectAgentHost(env, () => table, SELF);
+
+  type Case = { name: string; isTTY: boolean; agentHost: () => string | undefined; reason: RegExp };
+  const refused: Case[] = [
+    {
+      name: "non-TTY stdin",
+      isTTY: false,
+      agentHost: host({}, cleanTree),
+      reason: /bukan terminal/,
+    },
+    {
+      name: "agent env marker (CLAUDECODE)",
+      isTTY: true,
+      agentHost: host({ CLAUDECODE: "1" }, cleanTree),
+      reason: /env:CLAUDECODE/,
+    },
+    {
+      name: "agent ancestor with env stripped",
+      isTTY: true,
+      agentHost: host({}, treeWith("/Applications/Claude.app/Contents/MacOS/Claude")),
+      reason: /process:/,
+    },
+    {
+      name: "tmux env ($TMUX)",
+      isTTY: true,
+      agentHost: host({ TMUX: "/tmp/tmux-501/default,1,0" }, cleanTree),
+      reason: /env:TMUX/,
+    },
+    {
+      name: "screen env ($STY)",
+      isTTY: true,
+      agentHost: host({ STY: "123.pts-0.host" }, cleanTree),
+      reason: /env:STY/,
+    },
+    {
+      name: "tmux ancestor with env stripped",
+      isTTY: true,
+      agentHost: host({}, treeWith("tmux: server")),
+      reason: /process:tmux/,
+    },
+  ];
+
+  const answers = vi.fn(async () => "y");
+  beforeEach(() => answers.mockClear());
+  afterEach(() => injectApprovalTty(undefined));
+  const status = async (taskId: string) =>
+    (await ctx.service.callTool("get_project_board", { task_id: taskId })).tasks[0]?.status;
+
+  const snapshotOf = async (taskId: string) => {
+    const brief = await ctx.service.callTool("session_brief", { verbose: true });
+    const found = brief.pending_approvals.find((r) => r.task_id === taskId)?.approval_snapshot;
+    if (!found) throw new Error("Missing approval card");
+    return found;
+  };
+
+  for (const c of refused) {
+    it(`refuses ${c.name} for the single-card gate and the queue; state unchanged`, async () => {
+      const { id } = await ctx.draft([plan("m1")]);
+      const snap = await snapshotOf(id("m1"));
+      const tty: ApprovalTty = { isTTY: c.isTTY, ask: answers, agentHost: c.agentHost };
+      injectApprovalTty(tty);
+      await expect(
+        approveWithHumanGate(ctx.service, "approve_plan", id("m1"), { ifSnapshot: snap }),
+      ).rejects.toMatchObject({
+        code: "approval_requires_human",
+        message: expect.stringMatching(c.reason),
+      });
+      await expect(
+        runApprovalQueue({
+          service: ctx.service,
+          tty,
+          out: () => undefined,
+          load: () => ctx.service.pendingApprovals(),
+        }),
+      ).rejects.toMatchObject({ code: "approval_requires_human" });
+      expect(answers).not.toHaveBeenCalled();
+      expect(await status(id("m1"))).toBe("DRAFT");
+      expect(await ctx.service.readTaskEvents({ taskId: id("m1") })).toEqual([]);
+    });
+  }
+
+  it("control: a clean human terminal with a TTY is accepted", async () => {
+    const { id } = await ctx.draft([plan("m2")]);
+    const snap = await snapshotOf(id("m2"));
+    injectApprovalTty({ isTTY: true, ask: answers, agentHost: host({}, cleanTree) });
+    await approveWithHumanGate(ctx.service, "approve_plan", id("m2"), { ifSnapshot: snap });
+    expect(await status(id("m2"))).toBe("TODO");
   });
 });
 

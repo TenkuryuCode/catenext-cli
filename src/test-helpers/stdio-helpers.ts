@@ -1,5 +1,5 @@
 import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,7 +20,10 @@ import { readConfig } from "../core/config.js";
 import { applyInit, planInit } from "../init/index.js";
 import { applyFileEdits } from "../init/maintenance.js";
 import { LocalService } from "../service/index.js";
+import { getPath } from "./env-path.js";
 import { createGitTemplate, type GitTemplate } from "./git-template.js";
+import { rmTemp } from "./rm-temp.js";
+import { slow } from "./slow.js";
 
 export function getTestBundlePath(): string {
   const entry = process.env.CATENEXT_TEST_BUNDLE;
@@ -155,7 +158,7 @@ export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
           files: {},
           commitMessage: "Worktree fixture",
           env: {
-            PATH: process.env.PATH ?? "",
+            PATH: getPath(),
             GIT_CONFIG_GLOBAL: gitConfig,
             GIT_CONFIG_NOSYSTEM: "1",
           },
@@ -172,7 +175,7 @@ export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
         mkdir(home),
       ]);
       env = {
-        PATH: process.env.PATH ?? "",
+        PATH: getPath(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: gitConfig,
@@ -183,7 +186,7 @@ export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
     },
 
     async teardownEach() {
-      if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true });
+      await rmTemp(fixtureDir);
     },
 
     async teardownAll() {
@@ -191,13 +194,13 @@ export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
         await gitTemplate.cleanup();
         gitTemplate = null;
       }
-      if (scratch) await rm(scratch, { recursive: true, force: true });
+      await rmTemp(scratch);
     },
 
     runCli(
       args,
       input,
-      { cwd = root, command = process.execPath, timeout = 15_000, env: extraEnv } = {},
+      { cwd = root, command = process.execPath, timeout = slow(15_000), env: extraEnv } = {},
     ) {
       const result = spawnSync(command, [entry, ...args], {
         cwd,

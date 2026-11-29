@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { DEFAULT_PLATFORMS, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createStyler } from "../ui/index.js";
 import {
   buildInterviewSetup,
@@ -19,7 +20,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rmTemp(root);
 });
 
 describe("buildInterviewSetup", () => {

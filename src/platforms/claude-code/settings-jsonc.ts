@@ -161,7 +161,16 @@ export function rewriteList(
     erased = true;
   }
   const list = tree.lists[id].value;
-  if (append.length === 0) return erased && list ? collapseTail(text, list) : text;
+  if (append.length === 0) {
+    if (!erased || !list) return text;
+    if ((list.children?.length ?? 0) === 0) {
+      // Everything in the list was Catenext-managed: drop the now-empty property too.
+      const prop = tree.lists[id].prop;
+      const parent = prop?.parent;
+      if (prop && parent) return eraseMember(text, parent, prop);
+    }
+    return collapseTail(text, list);
+  }
   if (list && isPlainInline(text, list)) {
     // `["a"]` + append -> one value per line (no comments inside to lose).
     const { eol, indent } = formatJsonc(text);

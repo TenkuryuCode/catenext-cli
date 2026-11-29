@@ -84,3 +84,56 @@ export function stripAnsi(text: string): string {
 export function visibleWidth(text: string): number {
   return stripVTControlCharacters(text).length;
 }
+
+export interface GlyphOptions {
+  /** Override environment variables (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
+  /** Override platform (defaults to `process.platform`). */
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Whether Unicode glyphs (box drawing, cross marks) are safe to print.
+ * `CATENEXT_ASCII=1` forces ASCII, `CATENEXT_ASCII=0` forces Unicode. On win32 Unicode is only
+ * assumed for Windows Terminal / known VT hosts / UTF-8 locales; legacy conhost falls back to ASCII.
+ */
+export function supportsUnicode(opts: GlyphOptions = {}): boolean {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  if (env.CATENEXT_ASCII === "1") return false;
+  if (env.CATENEXT_ASCII === "0") return true;
+  if (platform !== "win32") return true;
+  if (env.WT_SESSION || env.ConEmuTask || env.TERM_PROGRAM || env.TERM?.startsWith("xterm")) {
+    return true;
+  }
+  const locale = `${env.LC_ALL ?? ""}${env.LC_CTYPE ?? ""}${env.LANG ?? ""}`;
+  return /utf-?8/i.test(locale);
+}
+
+export interface Glyphs {
+  readonly unicode: boolean;
+  readonly cross: string;
+  readonly bannerTop: string;
+  readonly bannerMid: string;
+  readonly bannerBottom: string;
+}
+
+/** Glyph set for the current terminal capability (deterministic given `opts`). */
+export function getGlyphs(opts: GlyphOptions = {}): Glyphs {
+  if (supportsUnicode(opts)) {
+    return {
+      unicode: true,
+      cross: "✗",
+      bannerTop: "╭─╮╭─╮",
+      bannerMid: "│ ╰╯ │",
+      bannerBottom: "╰─╮╭─╯",
+    };
+  }
+  return {
+    unicode: false,
+    cross: "x",
+    bannerTop: "/-\\/-\\",
+    bannerMid: "| \\/ |",
+    bannerBottom: "\\-/\\-/",
+  };
+}

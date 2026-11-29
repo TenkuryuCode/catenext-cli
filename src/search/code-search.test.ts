@@ -8,6 +8,8 @@ import { CatenextConfigSchema } from "@catenext/shared";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabaseAt } from "../db/open.js";
 import { LocalService } from "../service/index.js";
+import { savePath, setPath } from "../test-helpers/env-path.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { DEFAULT_MAX_FILE_BYTES } from "../workspace/index.js";
 import { type EmbeddingClient, EmbeddingError } from "./embeddings-client.js";
 import { indexCodeEmbeddings, keywordFallback, searchLocalCode } from "./index.js";
@@ -54,7 +56,7 @@ describe("local code search", () => {
       expect(result.hits[0]?.snippet).toContain("[REDACTED:assignment]");
       expect(result.hits[0]?.snippet).not.toContain("synthetic-test-value");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -87,7 +89,7 @@ describe("local code search", () => {
       expect(multiResult.hits.map((h) => h.ref)).toEqual(["multi.ts"]);
       expect(multiResult.hits[0]?.snippet).toContain("alphaAnchor");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -136,7 +138,7 @@ describe("local code search", () => {
         db.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -155,7 +157,7 @@ describe("local code search", () => {
       expect(res.hits[0]?.ref).toBe("src/fallback.ts");
       expect(res.hits[0]?.snippet).toContain("fallbackSearchHandler");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -218,7 +220,7 @@ describe("local code search", () => {
         "src/sub/keep.ts",
       ]);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -232,7 +234,7 @@ describe("local code search", () => {
       const res = await searchLocalCode(root, "sizeCapMarker", 10);
       expect(res.hits.map((h) => h.ref)).toEqual(["small.ts"]);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -252,17 +254,17 @@ describe("local code search", () => {
       const res = await searchLocalCode(root, "boundaryNeedle", 10);
       expect(res.hits.map((h) => h.ref)).toEqual(["src/safe.ts"]);
 
-      const prevPath = process.env.PATH;
+      const restorePath = savePath();
       try {
-        process.env.PATH = "";
+        setPath("");
         const fallbackHits = await keywordFallback(root, "boundaryNeedle", 10);
         expect(fallbackHits.map((h) => h.ref)).toEqual(["src/safe.ts"]);
       } finally {
-        process.env.PATH = prevPath;
+        restorePath();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(root);
+      await rmTemp(outside);
     }
   });
 
@@ -289,8 +291,8 @@ describe("local code search", () => {
       expect(res.hits[0]?.ref).toBe("@mobile/src/remote.ts");
       expect(res.hits[0]?.snippet).toContain("externalSyncEndpoint");
     } finally {
-      await rm(root, { recursive: true, force: true });
-      await rm(ext, { recursive: true, force: true });
+      await rmTemp(root);
+      await rmTemp(ext);
     }
   });
 
@@ -331,27 +333,27 @@ describe("local code search", () => {
         db.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
   it("keywordFallback falls back to Node scan when rg is unavailable", async () => {
     const root = await mkdtemp(join(tmpdir(), "catenext-code-norg-"));
-    const prevPath = process.env.PATH;
+    const restorePath = savePath();
     try {
       await mkdir(join(root, "src"), { recursive: true });
       await writeFile(
         join(root, "src/billing.ts"),
         "export function calculateQuotaTier() { return 'pro'; }\n",
       );
-      process.env.PATH = "";
+      setPath("");
       const hits = await keywordFallback(root, "QuotaTier", 5);
       expect(hits).toHaveLength(1);
       expect(hits[0]?.ref).toBe("src/billing.ts");
       expect(hits[0]?.snippet).toContain("calculateQuotaTier");
     } finally {
-      process.env.PATH = prevPath;
-      await rm(root, { recursive: true, force: true });
+      restorePath();
+      await rmTemp(root);
     }
   });
 
@@ -433,7 +435,7 @@ describe("local code search", () => {
         roDb.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -489,7 +491,7 @@ describe("local code search", () => {
       const fourth = await indexCodeEmbeddings(root, { client: mockClient });
       expect(fourth).toMatchObject({ indexed: 0, skipped: 1, deleted: 1, totalChunks: 1 });
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -555,7 +557,7 @@ describe("local code search", () => {
       expect(fallback.degraded).toBe(false);
       expect(fallback.hits.map((h) => h.ref)).toEqual(["src/auth.ts"]);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 });

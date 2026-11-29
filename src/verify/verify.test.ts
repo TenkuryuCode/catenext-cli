@@ -11,16 +11,18 @@ import {
   renderSubagent,
 } from "../agents/subagents.js";
 import { stateFilePath } from "../core/config.js";
-import { openDatabaseAt } from "../db/open.js";
+import { openDatabaseAt, type WinAclProbe } from "../db/open.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { BLOCK_START } from "../init/agents-md.js";
 import { applyInit, planInit } from "../init/index.js";
 import { entryMatchesRoot, selectedAdapters, WINDSURF_UNSUPPORTED } from "../init/mcp-config.js";
 import { renderSkill } from "../skills/index.js";
+import { testAcl } from "../test-helpers/acl-probe.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { formatChecks, verifySetup } from "./index.js";
 
 const CLAUDE_ROOT_TOKEN = "$" + "{CLAUDE_PROJECT_DIR}";
-const CMD = { command: "catenext", args: [] as string[] };
+const CMD = { command: "node", args: ["cli.js"] };
 let root: string;
 
 function makeConfig(platforms?: PlatformId[], stateFile?: string) {
@@ -47,7 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rmTemp(root);
 });
 
 describe("verifySetup", () => {
@@ -68,7 +70,7 @@ describe("verifySetup", () => {
       "antigravity",
       "opencode",
     ]);
-    const lines = await verifySetup(root, config);
+    const lines = await verifySetup(root, config, undefined, testAcl);
 
     expect(lines[0]).toEqual({ ok: true, label: "Config lokal valid: catenext-app" });
     expect(lines[1]).toEqual({
@@ -89,6 +91,90 @@ describe("verifySetup", () => {
     );
   });
 
+  it("replaces the 0600 check with an icacls ACL warning on win32", async () => {
+    const config = makeConfig([]);
+    const state = stateFilePath(root, config);
+    const dir = join(state, "..");
+    await mkdir(dir, { recursive: true });
+    await writeFile(state, "sqlite");
+    await chmod(state, 0o644);
+    // Synthetic principals only.
+    const broad = (target: string) =>
+      `${target} EXAMPLE-PC\\dev:(I)(F)\r\n${" ".repeat(target.length + 1)}NT AUTHORITY\\Authenticated Users:(I)(OI)(CI)(M)\r\n\r\n`;
+    const owner = (target: string) =>
+      `${target} EXAMPLE-PC\\dev:(F)\r\n${" ".repeat(target.length + 1)}NT AUTHORITY\\SYSTEM:(F)\r\n\r\n`;
+    const probe = (output: (target: string) => string | null): WinAclProbe => ({
+      icacls(args) {
+        const out = output(args[0] ?? "");
+        if (out === null) throw new Error("icacls unavailable");
+        return out;
+      },
+      currentUser: () => ({ name: "dev", domain: "EXAMPLE-PC" }),
+      warn: () => undefined,
+    });
+    const aclLines = async (aclProbe: WinAclProbe) =>
+      (await verifySetup(root, config, [], { platform: "win32", aclProbe })).filter((line) =>
+        line.id?.startsWith("state.acl."),
+      );
+
+    const flagged = await aclLines(
+      probe((target) => (target === state ? broad(target) : owner(target))),
+    );
+    expect(flagged).toEqual([
+      expect.objectContaining({
+        id: "state.acl.file",
+        ok: true,
+        warn: true,
+        hint: expect.stringContaining(`icacls "${state}" /inheritance:r /grant:r`),
+      }),
+      expect.objectContaining({ id: "state.acl.directory", ok: true }),
+    ]);
+    expect(flagged[0]?.hint).toContain("Authenticated Users (write)");
+    expect(flagged[1]?.warn).toBeUndefined();
+
+    const allOk = await aclLines(probe(owner));
+    expect(allOk.every((line) => line.ok && !line.warn)).toBe(true);
+
+    // Service-account user (made-up SID): matched by SID, remediation grants by SID.
+    const svcSid = "S-1-5-21-1111111111-2222222222-3333333333-1500";
+    const svcProbe = (extra: string): WinAclProbe => ({
+      icacls: (args) =>
+        `${args[0]} EXAMPLE-PC\\Build Agent Svc:(F)\r\n${" ".repeat((args[0] ?? "").length + 1)}NT AUTHORITY\\SYSTEM:(F)${extra ? `\r\n${" ".repeat((args[0] ?? "").length + 1)}EXAMPLE-PC\\Desk User:(I)(F)` : ""}\r\n\r\n`,
+      sddl: () => `x\r\nD:AI(A;;FA;;;${svcSid})(A;;FA;;;SY)${extra}\r\n`,
+      currentUser: () => ({ name: "Build Agent Svc", domain: "EXAMPLE-PC", sid: svcSid }),
+      warn: () => undefined,
+    });
+    const svcOk = await aclLines(svcProbe(""));
+    expect(svcOk.every((line) => line.ok && !line.warn)).toBe(true);
+    const svcBroad = await aclLines(
+      svcProbe("(A;ID;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"),
+    );
+    expect(svcBroad[0]?.warn).toBe(true);
+    expect(svcBroad[0]?.hint).toContain("EXAMPLE-PC\\Desk User (write)");
+    expect(svcBroad[0]?.hint).toContain(`"*${svcSid}:(F)"`);
+
+    const failed = await aclLines(probe(() => null));
+    expect(failed.map((line) => [line.ok, line.warn])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+    expect(failed[0]?.hint).toContain(`icacls "${state}"`);
+
+    // Mode bits are not an access control on win32; POSIX keeps the 0600 rule and no ACL probe.
+    const win = await verifySetup(root, config, [], { platform: "win32", aclProbe: probe(owner) });
+    expect(win.find((l) => l.label === `File state lokal: ${state}`)?.ok).toBe(true);
+    let probed = false;
+    const posix = await verifySetup(root, config, [], {
+      platform: "linux",
+      aclProbe: probe(() => {
+        probed = true;
+        return null;
+      }),
+    });
+    expect(probed).toBe(false);
+    expect(posix.some((line) => line.id?.startsWith("state.acl."))).toBe(false);
+  });
+
   it("checks state file permissions (0600 ok vs 0644 fail) on POSIX", async () => {
     const config = makeConfig([]);
     const state = stateFilePath(root, config);
@@ -96,7 +182,7 @@ describe("verifySetup", () => {
     await writeFile(state, "sqlite");
     await chmod(state, 0o644);
 
-    const bad = await verifySetup(root, config, []);
+    const bad = await verifySetup(root, config, [], testAcl);
     const badState = bad.find((l) => l.label === `File state lokal: ${state}`);
     if (process.platform !== "win32") {
       expect(badState?.ok).toBe(false);
@@ -104,7 +190,7 @@ describe("verifySetup", () => {
     }
 
     await chmod(state, 0o600);
-    const ok = await verifySetup(root, config, []);
+    const ok = await verifySetup(root, config, [], testAcl);
     const okState = ok.find((l) => l.label === `File state lokal: ${state}`);
     expect(okState).toEqual({ ok: true, label: `File state lokal: ${state}`, hint: undefined });
   });
@@ -113,7 +199,7 @@ describe("verifySetup", () => {
     const config = makeConfig([]);
     const state = stateFilePath(root, config);
     await mkdir(join(state, ".."), { recursive: true });
-    const db = openDatabaseAt(state);
+    const db = openDatabaseAt(state, testAcl);
     const project = config.project_id;
     const other = randomUUID();
     const created_at = "2026-01-02T00:00:00.000Z";
@@ -129,12 +215,16 @@ describe("verifySetup", () => {
       grant.run(other, "approve_plan", "orchestrator");
       insertTaskEvents(db, project, [approval]);
       insertTaskEvents(db, other, [{ ...approval, actor: "agent" }]);
-      expect((await verifySetup(root, config)).every(({ ok }) => ok)).toBe(true);
+      expect((await verifySetup(root, config, undefined, testAcl)).every(({ ok }) => ok)).toBe(
+        true,
+      );
 
       grant.run(project, "approve_plan", "orchestrator");
       insertTaskEvents(db, project, [{ ...approval, actor: "agent" }]);
       const label = "Matriks izin dan aktor persetujuan";
-      const failures = (await verifySetup(root, config)).filter((check) => !check.ok);
+      const failures = (await verifySetup(root, config, undefined, testAcl)).filter(
+        (check) => !check.ok,
+      );
       expect(failures).toEqual([
         { ok: false, label, hint: expect.stringContaining("Aturan izin tidak valid") },
         { ok: false, label, hint: expect.stringContaining("aktor selain human") },
@@ -168,7 +258,7 @@ describe("verifySetup", () => {
       ".catenext/skills/dump.md",
       renderSkill({ ...good, name: "dump", content: `~~~ts\n${"example();\n".repeat(16)}~~~` }),
     );
-    const lines = await verifySetup(root, config);
+    const lines = await verifySetup(root, config, undefined, testAcl);
     expect(lines.some((l) => l.id?.startsWith("skills.invalid.") && l.fixKey === "skills")).toBe(
       true,
     );
@@ -210,7 +300,7 @@ describe("verifySetup", () => {
       }
     }
     if (symlinkCreated) {
-      const symLines = await verifySetup(root, config, []);
+      const symLines = await verifySetup(root, config, [], testAcl);
       const symCheck = symLines.find((l) => l.label === `File state lokal: ${state}`);
       expect(symCheck).toEqual({
         ok: false,
@@ -221,7 +311,7 @@ describe("verifySetup", () => {
     }
 
     await link(target, state);
-    const hardLines = await verifySetup(root, config, []);
+    const hardLines = await verifySetup(root, config, [], testAcl);
     const hardCheck = hardLines.find((l) => l.label === `File state lokal: ${state}`);
     expect(hardCheck).toEqual({
       ok: false,
@@ -235,20 +325,22 @@ describe("verifySetup", () => {
     async () => {
       await writeRepo("not-a-dir", "plain file");
       const config = makeConfig([], "not-a-dir/state.sqlite");
-      await expect(verifySetup(root, config, [])).rejects.toMatchObject({ code: "ENOTDIR" });
+      await expect(verifySetup(root, config, [], testAcl)).rejects.toMatchObject({
+        code: "ENOTDIR",
+      });
     },
   );
 
   it("reports windsurf unsupported and empty platform selection", async () => {
     const config = makeConfig(["windsurf"]);
-    const windsurfLines = await verifySetup(root, config);
+    const windsurfLines = await verifySetup(root, config, undefined, testAcl);
     expect(windsurfLines).toContainEqual({
       ok: false,
       label: "Windsurf",
       hint: WINDSURF_UNSUPPORTED,
     });
 
-    const emptyLines = await verifySetup(root, makeConfig([]), []);
+    const emptyLines = await verifySetup(root, makeConfig([]), [], testAcl);
     expect(emptyLines).toContainEqual({
       ok: true,
       label: "Tidak ada platform MCP yang dipilih.",
@@ -257,7 +349,7 @@ describe("verifySetup", () => {
 
   it("falls back to default claude-code + cursor when config.platforms is omitted", async () => {
     const config = makeConfig(undefined);
-    const lines = await verifySetup(root, config);
+    const lines = await verifySetup(root, config, undefined, testAcl);
     expect(lines.map((l) => l.label)).toEqual(
       expect.arrayContaining(["Claude Code: .mcp.json", "Cursor: .cursor/mcp.json"]),
     );
@@ -268,7 +360,7 @@ describe("verifySetup", () => {
     const config = makeConfig(["claude-code"]);
 
     // 1. Missing file
-    let lines = await verifySetup(root, config, ["claude-code"]);
+    let lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")).toEqual({
       ok: false,
       label: "Claude Code: .mcp.json",
@@ -278,7 +370,7 @@ describe("verifySetup", () => {
 
     // 2. File exists without catenext entry
     await writeRepo(".mcp.json", JSON.stringify({ mcpServers: { other: { command: "x" } } }));
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toContain(
       "Entri catenext belum ada",
     );
@@ -288,7 +380,7 @@ describe("verifySetup", () => {
       ".mcp.json",
       JSON.stringify({ mcpServers: { catenext: { url: "https://other.example" } } }),
     );
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
       "Nama catenext dipakai oleh entri yang tidak dikelola. Periksa secara manual.",
     );
@@ -298,7 +390,7 @@ describe("verifySetup", () => {
       ".mcp.json",
       `{"mcpServers":{"catenext":{"command":"catenext","args":["mcp","--root",${JSON.stringify(root)}]},"catenext":{"command":"catenext","args":["mcp","--root",${JSON.stringify(root)}]}}}`,
     );
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
       "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
     );
@@ -310,7 +402,7 @@ describe("verifySetup", () => {
         mcpServers: { catenext: { command: "catenext", args: ["mcp", "--root", "/other/repo"] } },
       }),
     );
-    lines = await verifySetup(root, config, ["antigravity"]);
+    lines = await verifySetup(root, config, ["antigravity"], testAcl);
     expect(lines.find((l) => l.label === "Antigravity: .agents/mcp_config.json")?.hint).toBe(
       "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
     );
@@ -327,7 +419,7 @@ describe("verifySetup", () => {
         },
       }),
     );
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
       "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
     );
@@ -341,14 +433,14 @@ describe("verifySetup", () => {
         },
       }),
     );
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(lines.find((l) => l.label === "Claude Code: .mcp.json")?.hint).toBe(
       "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.",
     );
 
     // 7. Malformed JSON -> McpConfigError message surfaced
     await writeRepo(".mcp.json", "{broken");
-    lines = await verifySetup(root, config, ["claude-code"]);
+    lines = await verifySetup(root, config, ["claude-code"], testAcl);
     const broken = lines.find((l) => l.label === "Claude Code: .mcp.json");
     expect(broken?.ok).toBe(false);
     expect(broken?.hint).toBeTruthy();
@@ -376,7 +468,7 @@ describe("onboarding artifacts in verify", () => {
 
   it("flags missing CATENEXT.md, AGENTS block, entry pointer, and stub with numbered next-fix tips", async () => {
     const config = makeConfig(["cursor"]);
-    const lines = await verifySetup(root, config, ["cursor"]);
+    const lines = await verifySetup(root, config, ["cursor"], testAcl);
     expect(lines.some((l) => l.id === "artifacts.master" && !l.ok)).toBe(true);
     expect(lines.some((l) => l.id === "artifacts.agents" && !l.ok)).toBe(true);
     expect(lines.some((l) => l.id === "artifacts.entry.cursor" && !l.ok)).toBe(true);
@@ -391,7 +483,7 @@ describe("onboarding artifacts in verify", () => {
     const config = makeConfig(["cursor"]);
     const state = stateFilePath(root, config);
     await mkdir(join(state, ".."), { recursive: true });
-    const db = openDatabaseAt(state);
+    const db = openDatabaseAt(state, testAcl);
     try {
       db.prepare("INSERT INTO projects (id, created_at) VALUES (?, ?)").run(
         config.project_id,
@@ -416,7 +508,7 @@ describe("onboarding artifacts in verify", () => {
       `${ORCHESTRATOR_MARKER}\nYou are the orchestrator.\n`,
     );
 
-    const lines = await verifySetup(root, config, ["cursor"]);
+    const lines = await verifySetup(root, config, ["cursor"], testAcl);
     const persona = lines.find((l) => l.id === "artifacts.stub.persona.be.cursor");
     expect(persona).toMatchObject({
       ok: false,
@@ -453,7 +545,7 @@ describe("onboarding artifacts in verify", () => {
     );
     const config = makeConfig(["claude-code"]);
 
-    const okLines = await verifySetup(root, config, ["claude-code"]);
+    const okLines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(okLines.find((l) => l.id === "mcp.claude.worker")?.ok).toBe(true);
     expect(okLines.find((l) => l.id === "settings.claude.local")?.ok).toBe(true);
     expect(okLines.find((l) => l.id === "settings.claude.shared")?.ok).toBe(true);
@@ -502,7 +594,7 @@ describe("onboarding artifacts in verify", () => {
       `---\nname: orchestrator\ndescription: x\ndisallowedTools: MultiEdit\n---\n${ORCHESTRATOR_MARKER}\n`,
     );
 
-    const badLines = await verifySetup(root, config, ["claude-code"]);
+    const badLines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(badLines.find((l) => l.id === "mcp.claude.worker")).toMatchObject({
       ok: false,
       fixKey: "sync-fix",
@@ -539,7 +631,7 @@ describe("onboarding artifacts in verify", () => {
       ".claude/agents/orchestrator.md",
       `---\nname: orchestrator\ndescription: x\n---\n${ORCHESTRATOR_MARKER}\n`,
     );
-    const unmanagedLines = await verifySetup(root, config, ["claude-code"]);
+    const unmanagedLines = await verifySetup(root, config, ["claude-code"], testAcl);
     expect(unmanagedLines.find((l) => l.id === "mcp.claude.worker")).toMatchObject({
       ok: false,
       hint: expect.stringContaining("tidak dikelola"),

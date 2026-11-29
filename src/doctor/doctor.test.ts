@@ -23,10 +23,16 @@ import {
   renderMasterPrompt,
 } from "../agents/entry-pointers.js";
 import { renderOrchestratorStub } from "../agents/subagents.js";
-import { openDatabaseAt } from "../db/open.js";
+import { PROCESS_TABLE_UNREADABLE } from "../commands/approval-host.js";
+import { openDatabaseAt, type WinAclProbe } from "../db/open.js";
 import { BLOCK_START } from "../init/agents-md.js";
 import { CURSOR_WORKSPACE_FOLDER } from "../init/mcp-config.js";
-import { formatDoctorReport, runDoctor } from "./index.js";
+import { testAcl } from "../test-helpers/acl-probe.js";
+import { doctorProbes } from "../test-helpers/doctor-probe.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { checkWin32, formatDoctorReport, runDoctor } from "./index.js";
+import { checkMcp } from "./mcp.js";
+import { checkSqlite } from "./sqlite.js";
 
 let root: string;
 let state: string;
@@ -55,7 +61,7 @@ function createState(): DatabaseSync {
 }
 
 async function doctor(fix = false) {
-  return runDoctor({ cwd: root, version: "0.10.0", fix });
+  return runDoctor({ cwd: root, version: "0.10.0", fix, ...testAcl, ...doctorProbes });
 }
 
 function git(...args: string[]): void {
@@ -70,7 +76,7 @@ describe("doctor", () => {
   });
 
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rmTemp(root);
   });
 
   it("checks journal-free WAL state without modifying project files", async () => {
@@ -317,6 +323,23 @@ describe("doctor", () => {
     expect(formatDoctorReport(report)).not.toContain("Next steps:");
   });
 
+  it("warns, without touching the file, on an existing bare shim MCP command (win32)", async () => {
+    await config(["cursor"]);
+    await mkdir(join(root, ".cursor"), { recursive: true });
+    const text = JSON.stringify({
+      mcpServers: {
+        catenext: { command: "catenext", args: ["mcp", "--root", CURSOR_WORKSPACE_FOLDER] },
+      },
+    });
+    await writeFile(join(root, ".cursor/mcp.json"), text);
+    const checks = await checkMcp(root, ["cursor"], "win32");
+    const shim = checks.find((c) => c.status === "warning" && c.message.includes("shim"));
+    expect(shim?.message).toContain("--mcp-command");
+    const linux = await checkMcp(root, ["cursor"], "linux");
+    expect(linux.some((c) => c.message.includes("shim"))).toBe(false);
+    expect(await readFile(join(root, ".cursor/mcp.json"), "utf8")).toBe(text);
+  });
+
   it("warns on invalid local skills with numbered next-fix tips", async () => {
     await config();
     await mkdir(join(root, ".catenext", "skills"), { recursive: true });
@@ -371,7 +394,7 @@ describe("doctor", () => {
           },
         }),
       );
-      const db = openDatabaseAt(state);
+      const db = openDatabaseAt(state, testAcl);
       try {
         db.prepare("INSERT INTO projects (id, created_at) VALUES (?, ?)").run(
           projectId,
@@ -474,5 +497,211 @@ describe("doctor", () => {
       ]),
     );
     expect(report.nextFix).toContain("catenext sync --fix");
+  });
+});
+
+describe("doctor win32 diagnostics", () => {
+  const GIT = "C:\\Program Files\\Git\\cmd\\git.exe";
+  const RG = "C:\\tools\\rg.exe";
+  // Simulated Windows PATH: the repo (C:\r) also holds planted git.exe/rg.exe that must be skipped.
+  const bin = (installed: string[]) => {
+    const files = new Set([...installed, "C:\\r\\git.exe", "C:\\r\\rg.exe"]);
+    return {
+      env: { Path: "C:\\r;.;C:\\Program Files\\Git\\cmd;C:\\tools" },
+      isExecutable: (p: string) => files.has(p),
+      processCwd: "C:\\r",
+      realpath: (p: string) => p,
+    };
+  };
+  const probe = (answers: Record<string, string | null>, installed: string[] = [GIT, RG]) => {
+    const calls: string[] = [];
+    return {
+      calls,
+      nodeVersion: "v22.16.0",
+      bin: bin(installed),
+      exec: async (file: string, args: string[]) => {
+        calls.push(file);
+        return answers[`${file} ${args.join(" ")}`] ?? null;
+      },
+    };
+  };
+
+  it("reports nothing on non-Windows platforms", async () => {
+    expect(await checkWin32("/r", "linux", probe({}))).toEqual([]);
+  });
+
+  it("warns on missing core.longpaths and lack of rg/grep", async () => {
+    const checks = await checkWin32(
+      "C:/r",
+      "win32",
+      probe({ [`${GIT} --version`]: "git version 2.45.0" }, [GIT]),
+    );
+    const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
+    expect(byId["win32.degraded"]).toBeUndefined();
+    expect(byId["win32.process-table"]).toBeUndefined();
+    expect(byId["win32.node"]?.message).toContain("v22.16.0");
+    expect(byId["win32.git"]?.message).toBe(`git version 2.45.0 (${GIT})`);
+    expect(byId["win32.longpaths"]?.status).toBe("warning");
+    expect(byId["win32.search"]?.message).toContain("built-in search fallback");
+  });
+
+  it("is ok with longpaths and rg present, and errors without git", async () => {
+    const ok = await checkWin32(
+      "C:/r",
+      "win32",
+      probe({
+        [`${GIT} --version`]: "git version 2.45.0",
+        [`${GIT} config --get core.longpaths`]: "true",
+        [`${RG} --version`]: "ripgrep 14",
+      }),
+    );
+    expect(ok.find((c) => c.id === "win32.longpaths")?.status).toBe("ok");
+    expect(ok.find((c) => c.id === "win32.search")?.message).toBe(`rg found (${RG}).`);
+    const noGitProbe = probe({}, []);
+    const noGit = await checkWin32("C:/r", "win32", noGitProbe);
+    expect(noGit.find((c) => c.id === "win32.git")).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("not available on PATH"),
+    });
+    expect(noGit.some((c) => c.id === "win32.longpaths")).toBe(false);
+    // Planted C:\r\git.exe / rg.exe (repo root and '.' on PATH) are never probed.
+    expect(noGitProbe.calls).toEqual([]);
+  });
+
+  it("warns only when the injected process-table probe is unreadable", async () => {
+    const answers = { [`${GIT} --version`]: "git version 2.45.0" };
+    const good = await checkWin32("C:/r", "win32", { ...probe(answers), processTable: () => [] });
+    expect(good.some((c) => c.id.startsWith("win32.process"))).toBe(false);
+    const bad = await checkWin32("C:/r", "win32", {
+      ...probe(answers),
+      processTable: () => PROCESS_TABLE_UNREADABLE,
+    });
+    expect(bad.find((c) => c.id === "win32.process-table")?.status).toBe("warning");
+  });
+
+  it("probes only absolute PATH binaries, never ones planted in the repo", async () => {
+    const p = probe({ [`${GIT} --version`]: "git version 2.45.0" });
+    await checkWin32("C:/r", "win32", p);
+    expect(p.calls.length).toBeGreaterThan(0);
+    expect(p.calls.every((file) => file === GIT || file === RG)).toBe(true);
+  });
+
+  it("reports state ACLs broader than user/SYSTEM/Administrators as warnings", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-doctor-acl-")));
+    try {
+      const file = join(dir, "catenext.sqlite");
+      const db = new DatabaseSync(file);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE synthetic (id INTEGER PRIMARY KEY)");
+      db.close();
+      await chmod(file, 0o644);
+      // Synthetic principals only.
+      const listing = (target: string, aces: string[]) =>
+        `${target} ${aces.join(`\r\n${" ".repeat(target.length + 1)}`)}\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`;
+      const aclProbe = (output: (target: string) => string | null) => {
+        const calls: string[][] = [];
+        const probe: WinAclProbe = {
+          icacls(args) {
+            calls.push([...args]);
+            const out = output(args[0] ?? "");
+            if (out === null) throw new Error("icacls timed out");
+            return out;
+          },
+          currentUser: () => ({ name: "dev", domain: "EXAMPLE-PC" }),
+          warn: () => undefined,
+        };
+        return { probe, calls };
+      };
+      const byId = (checks: Awaited<ReturnType<typeof checkSqlite>>) =>
+        Object.fromEntries(checks.map((check) => [check.id, check]));
+
+      const broad = aclProbe((target) =>
+        target === file
+          ? listing(target, ["EXAMPLE-PC\\dev:(I)(F)", "BUILTIN\\Users:(I)(RX)"])
+          : listing(target, [
+              "EXAMPLE-PC\\dev:(OI)(CI)(F)",
+              "NT AUTHORITY\\Authenticated Users:(OI)(CI)(M)",
+            ]),
+      );
+      const flagged = byId(
+        await checkSqlite(file, true, { platform: "win32", aclProbe: broad.probe }),
+      );
+      expect(flagged["sqlite.permissions"]).toMatchObject({
+        status: "warning",
+        message: expect.stringContaining(`icacls "${file}" /inheritance:r /grant:r`),
+      });
+      expect(flagged["sqlite.permissions"]?.message).toContain("BUILTIN\\Users (read)");
+      expect(flagged["sqlite.dir_permissions"]).toMatchObject({
+        status: "warning",
+        message: expect.stringContaining(`icacls "${dir}"`),
+      });
+      // Warnings do not block integrity checks; doctor --fix never rewrites ACLs.
+      expect(flagged["sqlite.integrity"]?.message).not.toContain("permission errors");
+      expect(broad.calls.every((args) => args.length === 1)).toBe(true);
+
+      const owner = aclProbe((target) =>
+        listing(target, ["EXAMPLE-PC\\dev:(F)", "NT AUTHORITY\\SYSTEM:(F)"]),
+      );
+      const ok = byId(await checkSqlite(file, false, { platform: "win32", aclProbe: owner.probe }));
+      expect(ok["sqlite.permissions"]?.status).toBe("ok");
+      expect(ok["sqlite.dir_permissions"]?.status).toBe("ok");
+
+      const failing = aclProbe(() => null);
+      const failed = byId(
+        await checkSqlite(file, false, { platform: "win32", aclProbe: failing.probe }),
+      );
+      expect(failed["sqlite.permissions"]).toMatchObject({
+        status: "warning",
+        message: expect.stringContaining("Could not inspect"),
+      });
+
+      if (process.platform !== "win32") {
+        const posixProbe = aclProbe(() => null);
+        const posix = byId(
+          await checkSqlite(file, false, { platform: "linux", aclProbe: posixProbe.probe }),
+        );
+        expect(posix["sqlite.permissions"]?.status).toBe("error");
+        expect(posix["sqlite.dir_permissions"]).toBeUndefined();
+        expect(posixProbe.calls).toEqual([]);
+      }
+    } finally {
+      await rmTemp(dir);
+    }
+  });
+
+  it("is included in runDoctor when platform is injected", async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "catenext-doctor-win32-")));
+    try {
+      await mkdir(join(root, ".catenext"));
+      await config();
+      const db = new DatabaseSync(join(root, ".catenext", "catenext.sqlite"));
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE synthetic (id INTEGER PRIMARY KEY)");
+      db.close();
+      const icaclsTargets: string[] = [];
+      const aclProbe: WinAclProbe = {
+        icacls(args) {
+          icaclsTargets.push(args[0] ?? "");
+          throw new Error("synthetic icacls failure");
+        },
+        currentUser: () => ({ name: "dev", domain: "EXAMPLE-PC" }),
+        warn: () => undefined,
+      };
+      const report = await runDoctor({
+        cwd: root,
+        version: "0.10.0",
+        platform: "win32",
+        probe: probe({ [`${GIT} --version`]: "git version 2.45.0" }),
+        aclProbe,
+      });
+      expect(report.checks.some((c) => c.id === "win32.degraded")).toBe(false);
+      expect(report.checks.find((c) => c.id === "win32.git")?.message).toContain(GIT);
+      // platform + aclProbe reach checkSqlite: the injected (failing) icacls probe is used.
+      expect(icaclsTargets.length).toBeGreaterThan(0);
+      expect(report.checks.find((c) => c.id === "sqlite.permissions")).toMatchObject({
+        status: "warning",
+        message: expect.stringContaining("Could not inspect"),
+      });
+    } finally {
+      await rmTemp(root);
+    }
   });
 });

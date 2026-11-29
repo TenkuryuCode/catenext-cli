@@ -2,6 +2,46 @@ import { describe, expect, it } from "vitest";
 import { BRIEF_LIMITS, briefText, findScopeFileOverlaps } from "../index.js";
 
 describe("findScopeFileOverlaps", () => {
+  const caseTasks = [
+    { id: "t1", scope_files: ["Src\\Api\\Route.ts", "SRC/Shared/"] },
+    { id: "t2", scope_files: ["src/api/route.ts", "src/shared/util.ts"] },
+  ];
+
+  it("case-folds comparison on win32 while emitting the original-case path", () => {
+    expect(findScopeFileOverlaps(caseTasks, { caseInsensitive: true })).toEqual([
+      { path: "Src/Api/Route.ts", task_ids: ["t1", "t2"] },
+      { path: "src/shared/util.ts", task_ids: ["t1", "t2"] },
+    ]);
+    expect(
+      findScopeFileOverlaps(
+        [
+          { id: "t1", scope_files: ["SRC/**/*.TS"] },
+          { id: "t2", scope_files: ["src/api/route.ts"] },
+        ],
+        { caseInsensitive: true },
+      ),
+    ).toEqual([{ path: "src/api/route.ts", task_ids: ["t1", "t2"] }]);
+  });
+
+  it("stays case-sensitive on POSIX (backslashes still normalized)", () => {
+    expect(findScopeFileOverlaps(caseTasks, { caseInsensitive: false })).toEqual([]);
+    expect(
+      findScopeFileOverlaps(
+        [
+          { id: "t1", scope_files: ["src\\a.ts"] },
+          { id: "t2", scope_files: ["src/a.ts"] },
+        ],
+        { caseInsensitive: false },
+      ),
+    ).toEqual([{ path: "src/a.ts", task_ids: ["t1", "t2"] }]);
+  });
+
+  it("defaults to the host platform when no option is given", () => {
+    const platform = (globalThis as { process?: { platform?: string } }).process?.platform;
+    const expectOverlap = platform === "win32";
+    expect(findScopeFileOverlaps(caseTasks).length > 0).toBe(expectOverlap);
+  });
+
   it("normalizes slashes, leading ./, and trailing slashes across file and directory scopes", () => {
     const overlaps = findScopeFileOverlaps([
       { id: "t1", scope_files: ["./src\\api\\route.ts", "src/shared/"] },

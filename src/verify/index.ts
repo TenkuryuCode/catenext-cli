@@ -1,10 +1,19 @@
 import { lstat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { type CatenextConfig, type PlatformId, TASK_EVENT_ACTOR } from "@catenext/shared";
 import { configuredPlatforms, isMissingFile, stateFilePath } from "../core/config.js";
+import {
+  describeBroadPrincipals,
+  inspectWin32Acl,
+  type StateAclKind,
+  type StatePermissionOptions,
+  win32AclRemediation,
+} from "../db/open.js";
 import { entryIsStale } from "../init/maintenance.js";
 import {
   adapterServerKeys,
   entryMatchesRoot,
+  entryPlatform,
   entryRole,
   inspectMcp,
   MCP_SERVER_KEYS,
@@ -21,12 +30,40 @@ import type { CheckLine } from "./format.js";
 export { inspectLocalSkills, inspectOnboardingArtifacts } from "./artifacts.js";
 export { type CheckLine, formatChecks, formatNextFixTips, NEXT_FIX_TIPS } from "./format.js";
 
-/** Verify local configuration and server launch mapping without starting any process. */
+const MISSING_PLATFORM_HINT =
+  "Entri tanpa --platform (konfigurasi lama). Jalankan `catenext sync --fix` untuk menambahkannya.";
+
+/**
+ * win32 stand-in for the 0600 check: warn (never fail) when the state file or its directory
+ * grants access beyond the current user, SYSTEM and Administrators.
+ */
+function win32AclLines(state: string, perm: StatePermissionOptions): CheckLine[] {
+  const targets: Array<[StateAclKind, string, string]> = [
+    ["file", state, "ACL file state (Windows)"],
+    ["directory", dirname(state), "ACL folder state (Windows)"],
+  ];
+  return targets.map(([kind, target, label]) => {
+    const report = inspectWin32Acl(target, kind, perm.aclProbe);
+    if (report.status === "ok") return { id: `state.acl.${kind}`, ok: true, label };
+    const hint =
+      report.status === "broad"
+        ? `Akses lebih luas dari pemilik/SYSTEM/Administrators: ${describeBroadPrincipals(report.principals)}. Perbaiki (cmd.exe): ${win32AclRemediation(target, kind, report.user)}`
+        : `ACL tidak bisa diperiksa dengan icacls. Periksa manual: icacls "${target}"`;
+    return { id: `state.acl.${kind}`, ok: true, warn: true, label, hint };
+  });
+}
+
+/**
+ * Verify local configuration and server launch mapping without starting any process
+ * (on win32, the state ACL check runs `%SystemRoot%\System32\icacls.exe` and `whoami.exe` read-only).
+ */
 export async function verifySetup(
   root: string,
   config: CatenextConfig,
   selected?: readonly PlatformId[],
+  options: StatePermissionOptions = {},
 ): Promise<CheckLine[]> {
+  const win32 = (options.platform ?? process.platform) === "win32";
   const platforms = selected ?? configuredPlatforms(config);
   const lines: CheckLine[] = [{ ok: true, label: `Config lokal valid: ${config.repo_name}` }];
   const state = stateFilePath(root, config);
@@ -35,7 +72,7 @@ export async function verifySetup(
   try {
     const stat = await lstat(state);
     const regular = stat.isFile() && stat.nlink === 1;
-    const modeOk = process.platform === "win32" || (stat.mode & 0o777) === 0o600;
+    const modeOk = win32 || (stat.mode & 0o777) === 0o600;
     const hint = !regular
       ? "State harus file biasa, bukan symlink atau hardlink."
       : !modeOk
@@ -46,6 +83,7 @@ export async function verifySetup(
       label: `File state lokal: ${state}`,
       hint,
     });
+    if (regular && win32) lines.push(...win32AclLines(state, options));
     if (regular && modeOk) lines.push(...verifyApprovalState(state, config.project_id));
   } catch (error) {
     if (!isMissingFile(error)) throw error;
@@ -62,6 +100,7 @@ export async function verifySetup(
     lines.push({ ok: false, label: "Windsurf", hint: WINDSURF_UNSUPPORTED });
   for (const adapter of await selectedAdapters(root, platforms)) {
     let hint: string | undefined;
+    let warnHint: string | undefined;
     let fixKey: CheckLine["fixKey"];
     let source: string | null = null;
     let parseFailed = false;
@@ -81,6 +120,8 @@ export async function verifySetup(
       ) {
         hint = "Entri ganda, basi, atau tidak sesuai repo. Jalankan `catenext sync --fix`.";
         fixKey = "sync-fix";
+      } else if (entryPlatform(entry) === null) {
+        warnHint = MISSING_PLATFORM_HINT;
       }
     } catch (error) {
       if (!(error instanceof McpConfigError)) throw error;
@@ -89,14 +130,16 @@ export async function verifySetup(
     }
     lines.push({
       ok: hint === undefined,
+      ...(hint === undefined && warnHint ? { warn: true } : {}),
       label: `${adapter.label}: ${adapter.path}`,
-      hint,
+      hint: hint ?? warnHint,
       fixKey,
     });
 
     if (!parseFailed) {
       for (const workerKey of adapterServerKeys(adapter).slice(1)) {
         let workerHint: string | undefined;
+        let workerWarn: string | undefined;
         let workerFixKey: CheckLine["fixKey"];
         const worker = inspectMcp(source, adapter, workerKey);
         if (!worker.count) {
@@ -113,13 +156,16 @@ export async function verifySetup(
         ) {
           workerHint = `Entri ${workerKey} ganda, basi, atau tidak sesuai repo/role. Jalankan \`catenext sync --fix\`.`;
           workerFixKey = "sync-fix";
+        } else if (entryPlatform(worker.entry) === null) {
+          workerWarn = MISSING_PLATFORM_HINT;
         }
         lines.push({
           id:
             workerKey === MCP_SERVER_KEYS.worker ? "mcp.claude.worker" : `mcp.claude.${workerKey}`,
           ok: workerHint === undefined,
+          ...(workerHint === undefined && workerWarn ? { warn: true } : {}),
           label: `${adapter.label} (${workerKey}): ${adapter.path}`,
-          hint: workerHint,
+          hint: workerHint ?? workerWarn,
           fixKey: workerFixKey,
         });
       }

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { toPosix } from "../core/paths.js";
 import { checkGraphFreshness } from "./freshness.js";
 
 const TEST_FILE_RE =
@@ -10,7 +11,7 @@ export type GraphRootDir = {
 };
 
 export function isTestFilePath(filePath: string): boolean {
-  const normalized = filePath.replaceAll("\\", "/").replace(/^\.\//, "");
+  const normalized = toPosix(filePath).replace(/^\.\//, "");
   return TEST_FILE_RE.test(normalized);
 }
 
@@ -29,7 +30,7 @@ export function freshnessFields(
 }
 
 export function groupForPath(filePath: string, depth: number): string {
-  const normalized = filePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  const normalized = toPosix(filePath).replace(/^\/+|\/+$/g, "");
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 1) return "(root)";
   const dirs = parts.slice(0, -1);

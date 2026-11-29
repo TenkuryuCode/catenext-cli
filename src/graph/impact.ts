@@ -4,6 +4,7 @@ import {
   type GraphImpactInputType,
   type GraphImpactOutputType,
 } from "@catenext/shared";
+import { toPosix } from "../core/paths.js";
 import { withDatabase } from "./db-helpers.js";
 import { freshnessFields, type GraphRootDir, isTestFilePath } from "./summary-shared.js";
 
@@ -14,7 +15,7 @@ export function analyzeGraphImpact(
   rootDirs?: GraphRootDir[],
 ): GraphImpactOutputType {
   const parsed = GraphImpactInput.parse(opts);
-  const rawPath = parsed.path.replaceAll("\\", "/").trim();
+  const rawPath = toPosix(parsed.path).trim();
   const strippedPath = rawPath.replace(/^\.\//, "");
 
   return withDatabase(dbOrPath, (db) => {

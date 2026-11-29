@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LocalServiceError } from "../core/errors.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 import {
   getSchemaVersion,
   hasCodeSearchFts,
@@ -197,7 +199,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  await rmTemp(dir);
 });
 
 describe("SQLite schema migrations", () => {
@@ -766,58 +768,62 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
   }
 });
 
-it("migrates v10 to v11 idempotently and roundtrips personas.platform_models", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "catenext-v11-"));
-  const dbPath = join(dir, "state.sqlite");
-  const { projectId } = createV1Database(dbPath);
-  const db = new DatabaseSync(dbPath);
-  try {
-    runSchemaMigrations(db, { targetVersion: 10 });
-    expect(getSchemaVersion(db)).toBe(10);
-    const beforeCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
-      (c) => c.name,
-    );
-    expect(beforeCols).not.toContain("platform_models_json");
+it(
+  "migrates v10 to v11 idempotently and roundtrips personas.platform_models",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "catenext-v11-"));
+    const dbPath = join(dir, "state.sqlite");
+    const { projectId } = createV1Database(dbPath);
+    const db = new DatabaseSync(dbPath);
+    try {
+      runSchemaMigrations(db, { targetVersion: 10 });
+      expect(getSchemaVersion(db)).toBe(10);
+      const beforeCols = (
+        db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]
+      ).map((c) => c.name);
+      expect(beforeCols).not.toContain("platform_models_json");
 
-    const res = runSchemaMigrations(db);
-    expect(res).toEqual({
-      fromVersion: 10,
-      toVersion: SCHEMA_VERSION,
-      applied: [11, 12, 13, 14, 15],
-    });
-    expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
+      const res = runSchemaMigrations(db);
+      expect(res).toEqual({
+        fromVersion: 10,
+        toVersion: SCHEMA_VERSION,
+        applied: [11, 12, 13, 14, 15],
+      });
+      expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
-    const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
-      (c) => c.name,
-    );
-    expect(afterCols).toContain("platform_models_json");
+      const afterCols = (db.prepare("PRAGMA table_info(personas)").all() as { name: string }[]).map(
+        (c) => c.name,
+      );
+      expect(afterCols).toContain("platform_models_json");
 
-    const project = loadProject(db, projectId);
-    project.personas.push({
-      alias: "be",
-      role: "backend",
-      rules: ["Write tests"],
-      repos: [],
-      platform_models: { cursor: "claude-sonnet-4", codex: "gpt-5" },
-    });
-    saveProject(db, projectId, project);
+      const project = loadProject(db, projectId);
+      project.personas.push({
+        alias: "be",
+        role: "backend",
+        rules: ["Write tests"],
+        repos: [],
+        platform_models: { cursor: "claude-sonnet-4", codex: "gpt-5" },
+      });
+      saveProject(db, projectId, project);
 
-    const reloaded = loadProject(db, projectId);
-    expect(reloaded.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
-      cursor: "claude-sonnet-4",
-      codex: "gpt-5",
-    });
+      const reloaded = loadProject(db, projectId);
+      expect(reloaded.personas.find((p) => p.alias === "be")?.platform_models).toEqual({
+        cursor: "claude-sonnet-4",
+        codex: "gpt-5",
+      });
 
-    expect(runSchemaMigrations(db)).toEqual({
-      fromVersion: SCHEMA_VERSION,
-      toVersion: SCHEMA_VERSION,
-      applied: [],
-    });
-  } finally {
-    db.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+      expect(runSchemaMigrations(db)).toEqual({
+        fromVersion: SCHEMA_VERSION,
+        toVersion: SCHEMA_VERSION,
+        applied: [],
+      });
+    } finally {
+      db.close();
+      await rmTemp(dir);
+    }
+  },
+  slow(30_000),
+);
 
 it("migrates v11 DB missing retention columns to v12 idempotently", () => {
   const db = new DatabaseSync(":memory:");
@@ -914,7 +920,7 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
     });
   } finally {
     db.close();
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });
 
@@ -963,7 +969,7 @@ describe("schema v15 personas.platform_display_names_json", () => {
       ).toEqual({ "claude-code": "Backend Ace" });
     } finally {
       db.close();
-      await rm(dir, { recursive: true, force: true });
+      await rmTemp(dir);
     }
   });
 });

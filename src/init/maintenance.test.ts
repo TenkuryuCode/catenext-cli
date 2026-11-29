@@ -11,6 +11,7 @@ import {
 } from "../agents/entry-pointers.js";
 import { planSubagents, SUBAGENT_MARKER } from "../agents/subagents.js";
 import { CONFIG_PATH, readConfig, stateFilePath } from "../core/config.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { verifySetup } from "../verify/index.js";
 import { AGENTS_MD, BLOCK_START } from "./agents-md.js";
 import { CLAUDE_ALLOW_RULES, CLAUDE_DENY_RULES } from "./claude-rules.js";
@@ -21,7 +22,7 @@ import {
 import { applyInit, planInit } from "./index.js";
 import { applyFileEdits, entryIsStale, planRemove, planSync } from "./maintenance.js";
 
-const CMD = { command: "catenext", args: [] as string[] };
+const CMD = { command: "node", args: ["cli.js"] };
 const NEW = () => ({ command: "node", args: ["new.js"] });
 let root: string;
 const read = (path: string) => readFile(join(root, path), "utf8");
@@ -38,7 +39,7 @@ beforeEach(async () => {
   );
   await applyInit(root, await planInit({ root, mcpCommand: CMD }));
 });
-afterEach(() => rm(root, { recursive: true, force: true }));
+afterEach(() => rmTemp(root));
 
 describe("local sync", () => {
   it("does not replace a working custom command", async () => {
@@ -58,7 +59,7 @@ describe("local sync", () => {
     await applyFileEdits(root, edits);
     expect(await read(AGENTS_MD)).toContain("Team instructions");
     expect(await read(AGENTS_MD)).toContain("--if-snapshot");
-    expect(await read("CATENEXT.md")).toContain("explicit human reply");
+    expect(await read("CATENEXT.md")).toContain("catenext approve");
     expect((await planSync(opts)).edits).toEqual([]);
     await write("CATENEXT.md", "Custom master prompt\n");
     expect((await planSync(opts)).edits).toEqual([]);
@@ -284,7 +285,10 @@ describe("Claude Code catenext-worker entry", () => {
   it("is written by init next to catenext and re-sync is a no-op", async () => {
     const servers = json(await read(".mcp.json")).mcpServers;
     expect(Object.keys(servers)).toEqual(["gh", "catenext", "catenext-worker"]);
-    expect(servers["catenext-worker"]).toEqual({ command: "catenext", args: args("worker") });
+    expect(servers["catenext-worker"]).toEqual({
+      command: CMD.command,
+      args: args("worker", CMD.args),
+    });
     expect(await read(".mcp.json")).toContain("// user comment");
     expect((await planSync({ root, ...opts, fix: true })).edits).toEqual([]);
     expect(Object.keys(json(await read(".cursor/mcp.json")).mcpServers)).toEqual(["catenext"]);
@@ -552,7 +556,7 @@ it("flags only missing absolute launch paths and leaves PATH commands alone", as
     expect(entryIsStale({ command: "node", args: [join(dir, "gone.js"), "mcp"] })).toBe(true);
     expect(entryIsStale({ command: "npx", args: ["-y", "catenext", "mcp"] })).toBe(false);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });
 

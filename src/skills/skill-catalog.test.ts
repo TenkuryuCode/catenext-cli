@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SKILL_LIMITS } from "@catenext/shared";
 import { afterEach, describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   discoverSkillCatalog,
   loadCatalogSkill,
@@ -15,8 +16,8 @@ let root: string;
 let home: string;
 
 afterEach(async () => {
-  if (root) await rm(root, { recursive: true, force: true });
-  if (home) await rm(home, { recursive: true, force: true });
+  if (root) await rmTemp(root);
+  if (home) await rmTemp(home);
 });
 
 describe("skill-catalog discovery & safety", () => {

@@ -7,6 +7,27 @@ import {
 } from "./index.js";
 
 describe("parseWorktreeListPorcelain", () => {
+  it("parses -z output with spaced, newline and non-ASCII paths", () => {
+    const H1 = "1".repeat(40);
+    const H2 = "2".repeat(40);
+    const raw = [
+      "worktree C:/Users/Jo Doe/My Repo",
+      `HEAD ${H1}`,
+      "branch refs/heads/main",
+      "",
+      "worktree /tmp/line\nbreak/Ünï côdé",
+      `HEAD ${H2}`,
+      "detached",
+      "prunable gitdir file points to non-existent location",
+      "",
+      "",
+    ].join("\0");
+    expect(parseWorktreeListPorcelain(raw)).toEqual([
+      { path: "C:/Users/Jo Doe/My Repo", head: H1, branch: "main", bare: false, prunable: false },
+      { path: "/tmp/line\nbreak/Ünï côdé", head: H2, branch: null, bare: false, prunable: true },
+    ]);
+  });
+
   it("parses normal, detached, bare, and prunable stanzas", () => {
     const parsed = parseWorktreeListPorcelain(
       [

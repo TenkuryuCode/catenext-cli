@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCK_LEASE_MS, type Persona } from "@catenext/shared";
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalServiceError } from "../core/errors.js";
 import type { LocalProject, LocalReview, LocalTask } from "../core/state.js";
 import { leaseKey } from "../service/lease.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   enrichReviewResult,
   offlineReview,
@@ -126,7 +127,7 @@ describe("local-review-workflow", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+    await Promise.all(tempDirs.splice(0).map((dir) => rmTemp(dir)));
   });
 
   describe("reviewPullRequest list", () => {

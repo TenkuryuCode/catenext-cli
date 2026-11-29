@@ -11,6 +11,52 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.23.0] - 2026-11-30
+
+### BREAKING
+- **Node.js minimal 22.16.0** (sebelumnya 22.12.0): `node:sqlite` `DatabaseSync.isTransaction`, yang dipakai migrasi skema dan FTS, baru ada di Node 22.16. Di Node 22.12–22.15 setiap pembukaan state gagal dengan `corrupt_state` (`cannot start a transaction within a transaction`). `engines`, README, dan pointer `CATENEXT.md` diperbarui.
+- **`catenext sync` / `catenext init` butuh konfirmasi:** tanpa `--yes`, terminal (TTY) menampilkan rencana lalu bertanya `[y/N]`; stdin non-TTY (CI, skrip, agen) **tidak menulis apa pun dan keluar dengan kode 1**. Tambahkan `--yes` pada skrip/CI yang memanggil `sync`/`init` tanpa `--dry-run`.
+- **`catenext verify` memeriksa drift stub Claude Code (`stubs.claude.drift`):** stub tanpa penanda versi, dengan versi berbeda dari CLI, hash isi yang tidak cocok (diedit manual), atau `name`/`description`/`model` salah kini membuat verify gagal. Perbaiki dengan `catenext sync --platform claude-code --fix --yes`; setelah setiap upgrade CLI, jalankan ulang `sync --fix`.
+- **Stub orkestrator (semua platform):** teks lama `1) approve 2) revise 3) next` / `approve / revise / next` diganti alur antrean terminal (ringkas kartu read-only, arahkan manusia ke `catenext approve [--watch]`, fallback `catenext task|review approve <uuid> --if-snapshot <hex>` untuk CLI lama). Snapshot beku di `stubs-platforms.test.ts` diperbarui sengaja; hash isi pada penanda versi stub Claude Code ikut berubah.
+- **Alur approval baru (antrean terminal):** orkestrator tidak lagi meminta balasan `1/2/3` di chat; ia hanya memberi tahu dan menunjuk manusia ke `catenext approve` / `approve --watch` di terminal sendiri. Aturan `permissions.ask` `Bash(catenext task approve *)` dan `Bash(catenext review approve *)` dihapus dari `.claude/settings.json` dan `.claude/settings.local.json` yang dihasilkan (dipangkas oleh `catenext sync --platform claude-code --fix`). Diperbarui: blok orkestrator, skill `human-approval-flow`, mirror README, STATUS. Catatan: `catenext approve` tersedia mulai 0.23.0 (tidak ada di 0.22.0); `catenext task|review approve <id> --if-snapshot <hash>` tetap ada dan hanya jalan dari terminal manusia.
+- **Dokumen approve hanya untuk terminal manusia:** orkestrator tidak lagi menjalankan `catenext task|review approve` lewat Bash atau mengandalkan `permissions.ask`. Perintah approve ditampilkan untuk dijalankan manusia di aplikasi terminal sendiri (Terminal.app/iTerm), lalu jawab `y` pada prompt `[y/N]`; agen dan stdin non-TTY ditolak dengan `approval_requires_human`. Diperbarui: blok orkestrator, instruksi MCP, skill `human-approval-flow`, matriks izin default, mirror README, dan STATUS. Entri 0.22.0 tentang jalur non-TTY digantikan kebijakan ini. Batasan: setelan `~/.claude` dan mode bypass saat sesi dimulai tidak terdeteksi; di Windows gerbang juga membaca process table (CIM `Win32_Process`) dan menolak (fail-closed) bila tabel tak terbaca.
+- **Gerbang approve juga menolak tmux/screen/zellij dan panel desktop Claude:** `$TMUX`, `$STY`, `$ZELLIJ`, atau proses induk tmux/screen/zellij (juga setelah `env -u TMUX`) ditolak dengan `approval_requires_human`, karena proses lain milik user yang sama bisa mengetik ke pane atau membaca kartunya.
+- **`--mcp-command` diambil apa adanya + `--mcp-arg` baru:** `catenext init --mcp-command` kini satu program yang dipakai verbatim (spasi di path dipertahankan, tidak ada pemecahan whitespace, tanpa shell). Argumen diberikan lewat flag `--mcp-arg` yang bisa diulang. String lama bergaya `"prog arg"` ditolak dengan contoh, kecuali seluruh nilainya adalah file yang ada. Migrasi: `--mcp-command "node path/to/x.js"` menjadi `--mcp-command node --mcp-arg path/to/x.js`.
+- **Root UNC/device ditolak:** `manage_roots` menolak root `\\?\`, `\\.\`, `\\host\share`, `\\wsl$` dan WebDAV sebelum memanggil fs apa pun, di semua OS; di POSIX root yang diawali `//` atau `/??/` juga ditolak. Di Windows nama device DOS reserved (NUL/CON/COMn/LPTn) ditolak. Batasan: drive letter terpetakan ke share SMB dan root lama yang sudah tersimpan di DB tidak divalidasi ulang.
+- **Launcher MCP `.cmd`/`.bat` ditolak:** launcher MCP berekstensi `.cmd`/`.bat` (dan, di Windows, shim `npx`/`npm`/`pnpm`/`yarn`/`catenext` polos) ditolak dengan `McpConfigError`; pakai `--mcp-command node --mcp-arg <script>`.
+- **Hash isi stub berubah lagi (bagian `## Tool hygiene`):** setelah upgrade jalankan `catenext sync --platform claude-code --fix --yes` (menggabung langkah `sync --fix` di atas; satu kali cukup).
+
+### Ditambahkan
+- **`catenext approve`:** antrean interaktif semua kartu yang menunggu (DRAFT dan NEEDS_REVIEW) dengan tombol `a` approve, `r` revise, `s` skip, `v` lihat detail, `q` keluar; kartu di-render ulang bila snapshot berubah. **`catenext approve --watch`** memperbarui antrean secara live (polling) dan keluar dengan `q`/Ctrl-C. Hanya dari terminal manusia.
+- **`session_brief`:** field `pending_approvals_total` (jumlah tanpa batas) dan `approval_hint`; kartu approval kini hanya informasi.
+- **Rencana drift setup (`apps/cli/src/init/drift.ts`):** `sync --dry-run` dan `init --dry-run` menampilkan daftar per file (`+` tambah, `~` ubah, `-` pensiun, `!` milik user, tidak disentuh) beserta diff lengkap untuk setiap file; perubahan yang butuh `--fix` ditampilkan terpisah. Header "Setup lama terdeteksi" muncul bila stub membawa penanda versi lama.
+- **`--json` untuk `sync` dan `init`:** satu laporan dengan `ok`, `applied`, `dry_run`, `files` (path POSIX di semua OS), `findings`, `skipped`, `next_steps`.
+- **Penanda versi stub Claude Code:** stub persona membawa `<!-- catenext:version X body:<sha256-12> -->` (orkestrator hanya versi); frontmatter selalu menulis `model:` (`inherit` bila kosong).
+- **`claim_task` dengan `create_worktree`:** membuat worktree terkelola dan mengembalikan path-nya.
+- **Windows: `catenext unlock`:** perintah (hanya dari terminal manusia) untuk menghapus lock state milik proses yang sudah tidak berjalan; tidak pernah menghapus lock milik pemilik hidup yang terverifikasi.
+- **`state_busy` lebih informatif:** menampilkan pemilik lock (PID, umur, identitas); `doctor` melaporkan detail lock dan diagnostik win32.
+- **CI/docs Windows:** job Windows di `windows-latest` (`check` dan `macOS` di self-hosted), runbook `docs/windows-runner.md`, dan catatan Windows di README.
+
+### Diubah
+- **Apply setup atomic:** `sync` menerapkan MCP, settings, gitignore, stub, dan pointer dalam satu transaksi; file disiapkan di file sementara lalu di-rename, dan file yang sudah terganti dikembalikan bila langkah berikutnya gagal. Pada `init`, stub agent masih ditulis di transaksi kedua setelah seed DB.
+- **`sync --fix` menambahkan `--platform <id>`** yang hilang pada entry MCP `catenext`/`catenext-worker` (arg lain dan server milik user tidak disentuh); `verify` memberi peringatan (exit 0) untuk entry tanpa `--platform`.
+- **Stub persona (semua platform): bagian `## Tool hygiene`:** subagen diminta mencari kode dengan tool pencarian host jika tersedia, jika tidak memakai grep/rg lewat shell (tidak mengasumsikan tool yang tak ada di daftarnya), dan di worktree terisolasi menjalankan git sebagai perintah tunggal polos dari root worktree (tanpa `cd`, `-C`, atau rantai perintah) agar tidak ditolak guardrail host. Snapshot beku `stubs-platforms.test.ts` diperbarui sengaja; hash isi pada penanda versi stub Claude Code berubah.
+- **Keamanan: git/rg dipanggil via path absolut:** semua spawn git/rg (epic-run, diff review, merge dry-run, fallback CLI, revisi skill, doctor) memakai binary absolut dari PATH (tidak pernah cwd/repo, tanpa `.cmd`/`.bat` di Windows); `doctor` menampilkan path git/rg yang dipakai. Scrubber kini juga menyamarkan Azure AccountKey/SharedAccessKey, SAS `sig=`, `cmdkey /pass:`, dan password `net use`.
+- **Keamanan (Windows): state file owner-only:** file state (DB SQLite, backup, staging restore) yang dibuat catenext mendapat ACL owner-only; `verify`/`doctor` memberi peringatan bila file/direktori state memberi akses melebihi user/SYSTEM/Administrators dan mencetak perbaikan `icacls`.
+- **Keamanan (Windows): gerbang approve:** host agen dideteksi lewat process table (CIM `Win32_Process`) dengan fail-closed bila tabel tak terbaca.
+- **Windows: retry terbatas untuk rename/rm/unlink** saat file terkunci (EPERM/EBUSY/EACCES/ENOTEMPTY); kegagalan rollback repo-files kini muncul sebagai `RollbackError` yang menyebut file terkait.
+- **Windows: lock DB** mencatat waktu pembuatan proses pemilik sehingga PID yang dipakai ulang tidak menahan lock basi; bila proses tak bisa diperiksa, lock dipertahankan.
+- **Windows: `approve --watch`** berjalan di konsol Windows (CR sebagai Enter, tanpa raw mode); glyph ASCII di konsol lama, override `CATENEXT_ASCII=1/0`.
+- **Windows: `worktree list`** memakai porcelain `-z`.
+- **Model path bersama (`core/paths.ts`):** perbandingan path aman terhadap case dan nama 8.3 di Windows; deteksi overlap scope di brief tidak peka huruf besar-kecil di Windows (POSIX tetap peka).
+
+### Diperbaiki
+- **Windows:** path di laporan `sync`/`init --json` kini memakai `/` (sebelumnya `.claude\agents\be.md`).
+- **Test:** `scripts-smoke.test.ts` memakai direktori temp sendiri sehingga folder `catenext-bench-*` milik test lain tidak terhitung sebagai kebocoran (flaky di run penuh).
+- **Windows (CRLF):** parse penanda/hash stub toleran CRLF dan rencana sync tidak membedakan EOL, sehingga `autocrlf` tidak lagi melaporkan drift stub palsu.
+- **Windows (Wave 7–9):** entry MCP `catenext` polos yang sudah ada tidak lagi crash saat `sync` (`doctor` memberi warning, dan warning `win32.degraded` yang usang dihapus); probe lock Windows hanya memeriksa satu PID dan retry error NTFS sementara (`EPERM`/`EBUSY`/`EACCES`); parser/cek ACL mendukung principal berspasi/service account/SID tanpa spawn `icacls` saat reopen DB; timeout `merge-dry-run` di Windows dinaikkan.
+- **Internal (test-only):** suite test lebih cepat dan andal di Windows (`rmTemp`, fixture git-template, timeout win32, `maxWorkers` win32, probe ACL deterministik).
+
 ## [0.22.0] - 2026-11-29
 
 ### BREAKING
@@ -56,7 +102,7 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 - **Prompt slash MCP ramah pemula & skill bawaan baru (`apps/cli/src/mcp/handlers/prompts.ts`, `apps/cli/src/seed-skills.ts`, `apps/cli/mirror/README.md`):**
   - Menambahkan 5 prompt MCP baru (`quick-start`, `status`, `plan-epic`, `impact-check`, `board-tidy`) melengkapi 3 prompt sebelumnya (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) menjadi 8 prompt siap pakai lintas IDE/CLI.
   - Menambahkan 4 skill bawaan baru (`quick-start`, `safe-edit-impact`, `human-approval-flow`, `board-tidy`) yang otomatis di-seed oleh `catenext init` / `sync` bersama `cross-agent-sync` dan `docs-hygiene`.
-  - Menyusun ulang `apps/cli/mirror/README.md` agar ramah pemula di bagian atas (penjelasan 30 detik, 3 langkah mulai cepat, tabel 8 prompt MCP & kompatibilitas IDE/CLI, cheat sheet approval `1 / 2 / 3`, 6 skill bawaan, dan ringkasan *Kalau Macet*) serta memindahkan referensi CLI/konfigurasi lanjutan ke bawah.
+  - Menyusun ulang `apps/cli/mirror/README.md` agar ramah pemula di bagian atas (penjelasan 30 detik, 3 langkah mulai cepat, tabel 8 prompt MCP & kompatibilitas IDE/CLI, cheat sheet approval, 6 skill bawaan, dan ringkasan *Kalau Macet*) serta memindahkan referensi CLI/konfigurasi lanjutan ke bawah.
 - **Retensi DB dua tingkat, recall `epic_summary_fts`, & pemangkasan token CLI/MCP (schema v13):**
   - **SQLite Schema v13 (`apps/cli/src/db/schema.ts`, `migrate.ts`):** menambahkan 5 composite index (`idx_epics_project_archived`, `idx_tasks_project_epic_archived`, `idx_tasks_project_archived_status`, `idx_task_deps_project_task`, `idx_embedding_chunks_project_model`) serta tabel virtual FTS5 `epic_summary_fts` dengan backfill otomatis dan sinkronisasi write-through.
   - **Recall konteks tanpa kehilangan riwayat (`packages/shared/src/search.ts`):** `search_context` kini menyertakan `"epic_summary"` pada `sources` default (`["document", "skill", "task", "epic_summary"]`) dan mencari lewat `epic_summary_fts` (dengan fallback `summary_json`), sehingga keputusan dan hasil epic yang telah diarsipkan/dikompaksi tetap dapat ditemukan.

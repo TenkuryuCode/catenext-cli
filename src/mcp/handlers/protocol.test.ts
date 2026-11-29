@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema, MCP_CRUD_TOOLS, type McpToolName } from "@catenext/shared";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stateFilePath } from "../../core/config.js";
 import { LocalStore } from "../../db/store.js";
 import { LocalService } from "../../service/index.js";
+import { rmTemp } from "../../test-helpers/rm-temp.js";
 import {
   createCatenextMcpServer,
   inferPlatformFromClientName,
@@ -229,7 +230,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       await h.close?.();
       h.close = undefined;
       if (h.root) {
-        await rm(h.root, { recursive: true, force: true });
+        await rmTemp(h.root);
         h.root = undefined;
       }
     }
@@ -241,7 +242,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     await h.close?.();
     h.close = undefined;
     if (h.root) {
-      await rm(h.root, { recursive: true, force: true });
+      await rmTemp(h.root);
       h.root = undefined;
     }
 
@@ -372,7 +373,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
         await server.close();
       }
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rmTemp(repoDir);
     }
   });
 
@@ -543,7 +544,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
         await sanitizedServer.close();
       }
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rmTemp(repoDir);
     }
   });
 });

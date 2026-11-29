@@ -4,13 +4,21 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { IdSchema } from "@catenext/shared";
+import { resolveBin } from "../../core/bin-resolve.js";
 import { isMissingFile } from "../../core/config.js";
 
 const exec = promisify(execFile);
 
+/** Absolute PATH git, never one planted in `cwd`; null (tolerated) when git is missing. */
+function gitBin(cwd: string): string | null {
+  return resolveBin("git", { cwd, exclude: [cwd] });
+}
+
 export async function git(args: string[], cwd: string): Promise<string | null> {
+  const bin = gitBin(cwd);
+  if (!bin) return null;
   try {
-    const { stdout } = await exec("git", args, { cwd });
+    const { stdout } = await exec(bin, args, { cwd });
     return stdout.trim();
   } catch {
     return null;
@@ -18,8 +26,10 @@ export async function git(args: string[], cwd: string): Promise<string | null> {
 }
 
 export async function gitRaw(args: string[], cwd: string): Promise<string | null> {
+  const bin = gitBin(cwd);
+  if (!bin) return null;
   try {
-    const { stdout } = await exec("git", args, { cwd });
+    const { stdout } = await exec(bin, args, { cwd });
     return stdout.replace(/[\r\n]+$/, "");
   } catch {
     return null;

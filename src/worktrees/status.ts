@@ -74,7 +74,7 @@ async function scanWorktreeStatus(
   const gitRunner: GitRunner = (dir, args) => runGit(dir, args, signal);
   let rawList: string;
   try {
-    rawList = await gitRunner(cwd, ["worktree", "list", "--porcelain"]);
+    rawList = await gitRunner(cwd, ["worktree", "list", "--porcelain", "-z"]);
   } catch {
     signal?.throwIfAborted();
     throw new WorktreeError("Tidak bisa membaca daftar worktree Git.");

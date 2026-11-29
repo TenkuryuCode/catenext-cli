@@ -3,6 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import { LOCK_LEASE_MS, type McpToolInput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as skillCatalog from "../skills/index.js";
+import { slow } from "../test-helpers/slow.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, handoff, heads, plan, start, testSecret } from "./test-helpers.js";
 
@@ -221,76 +222,90 @@ describe("LocalService task workflows", () => {
     });
   });
 
-  it("keeps revision context through release, block and unblock; marks started descendants stale", async () => {
-    const { id } = await ctx.draft([
-      plan("up"),
-      plan("down", { depends_on: ["up"] }),
-      plan("later", { depends_on: ["down"] }),
-    ]);
-    for (const ref of ["up", "down", "later"]) await ctx.manage("approve_plan", id(ref));
-    for (const ref of ["up", "down"]) {
-      const { lease_id } = await ctx.service.callTool("claim_task", { task_id: id(ref) });
-      await ctx.service.callTool("complete_handoff", {
-        lease_id,
-        task_id: id(ref),
-        handoff_summary: handoff(),
+  it(
+    "keeps revision context through release, block and unblock; marks started descendants stale",
+    async () => {
+      const { id } = await ctx.draft([
+        plan("up"),
+        plan("down", { depends_on: ["up"] }),
+        plan("later", { depends_on: ["down"] }),
+      ]);
+      for (const ref of ["up", "down", "later"]) await ctx.manage("approve_plan", id(ref));
+      for (const ref of ["up", "down"]) {
+        const { lease_id } = await ctx.service.callTool("claim_task", { task_id: id(ref) });
+        await ctx.service.callTool("complete_handoff", {
+          lease_id,
+          task_id: id(ref),
+          handoff_summary: handoff(),
+        });
+        await ctx.manage("approve", id(ref));
+      }
+      const later = await ctx.service.callTool("claim_task", { task_id: id("later") });
+      expect(
+        await ctx.manage("request_revision", id("up"), { feedback: "Fix cross-repo contract." }),
+      ).toMatchObject({
+        status: "REVISION_REQUESTED",
+        revision_count: 1,
+        stale_task_ids: [id("down"), id("later")],
       });
-      await ctx.manage("approve", id(ref));
-    }
-    const later = await ctx.service.callTool("claim_task", { task_id: id("later") });
-    expect(
-      await ctx.manage("request_revision", id("up"), { feedback: "Fix cross-repo contract." }),
-    ).toMatchObject({
-      status: "REVISION_REQUESTED",
-      revision_count: 1,
-      stale_task_ids: [id("down"), id("later")],
-    });
-    expect(
-      await ctx.service.callTool("get_project_board", { status: ["DONE", "IN_PROGRESS"] }),
-    ).toMatchObject({
-      tasks: [
-        { id: id("down"), is_stale: true },
-        { id: id("later"), is_stale: true },
-      ],
-    });
-    await expect(ctx.service.callTool("claim_task", { task_id: id("up") })).rejects.toMatchObject({
-      code: "repo_busy",
-    });
-    await ctx.service.callTool("release_task", { task_id: id("later"), lease_id: later.lease_id });
-    // Task stale tetap claimable (flag `is_stale` di board, bukan status); tanpa ini ia terkunci permanen.
-    expect(await ctx.service.callTool("get_ready_tasks", {})).toMatchObject({
-      tasks: [{ id: id("up"), revision: true }, { id: id("later") }],
-    });
-    const upClaim = await ctx.service.callTool("claim_task", { task_id: id("up") });
-    expect(upClaim).toMatchObject({
-      revision: {
-        review_feedback: "Fix cross-repo contract.",
-        previous_handoff: { last_commit_hash: heads.current },
-      },
-    });
-    expect(
-      await ctx.service.callTool("release_task", { task_id: id("up"), lease_id: upClaim.lease_id }),
-    ).toMatchObject({
-      status: "REVISION_REQUESTED",
-    });
-    const upAgain = await ctx.service.callTool("claim_task", { task_id: id("up") });
-    await ctx.service.callTool("report_blocker", {
-      lease_id: upAgain.lease_id,
-      task_id: id("up"),
-      category: "missing_env",
-      reason: "Missing test environment.",
-    });
-    expect(await ctx.service.callTool("get_project_board", { status: ["BLOCKED"] })).toMatchObject({
-      tasks: [{ blocker_reason: "Missing test environment." }],
-    });
-    expect(await ctx.manage("unblock", id("up"))).toMatchObject({ status: "REVISION_REQUESTED" });
-    expect(
-      await ctx.service.callTool("get_project_board", {
-        status: ["REVISION_REQUESTED"],
-        compact: false,
-      }),
-    ).toMatchObject({ tasks: [{ blocker_reason: null }] });
-  }, 15_000);
+      expect(
+        await ctx.service.callTool("get_project_board", { status: ["DONE", "IN_PROGRESS"] }),
+      ).toMatchObject({
+        tasks: [
+          { id: id("down"), is_stale: true },
+          { id: id("later"), is_stale: true },
+        ],
+      });
+      await expect(ctx.service.callTool("claim_task", { task_id: id("up") })).rejects.toMatchObject(
+        {
+          code: "repo_busy",
+        },
+      );
+      await ctx.service.callTool("release_task", {
+        task_id: id("later"),
+        lease_id: later.lease_id,
+      });
+      // Task stale tetap claimable (flag `is_stale` di board, bukan status); tanpa ini ia terkunci permanen.
+      expect(await ctx.service.callTool("get_ready_tasks", {})).toMatchObject({
+        tasks: [{ id: id("up"), revision: true }, { id: id("later") }],
+      });
+      const upClaim = await ctx.service.callTool("claim_task", { task_id: id("up") });
+      expect(upClaim).toMatchObject({
+        revision: {
+          review_feedback: "Fix cross-repo contract.",
+          previous_handoff: { last_commit_hash: heads.current },
+        },
+      });
+      expect(
+        await ctx.service.callTool("release_task", {
+          task_id: id("up"),
+          lease_id: upClaim.lease_id,
+        }),
+      ).toMatchObject({
+        status: "REVISION_REQUESTED",
+      });
+      const upAgain = await ctx.service.callTool("claim_task", { task_id: id("up") });
+      await ctx.service.callTool("report_blocker", {
+        lease_id: upAgain.lease_id,
+        task_id: id("up"),
+        category: "missing_env",
+        reason: "Missing test environment.",
+      });
+      expect(
+        await ctx.service.callTool("get_project_board", { status: ["BLOCKED"] }),
+      ).toMatchObject({
+        tasks: [{ blocker_reason: "Missing test environment." }],
+      });
+      expect(await ctx.manage("unblock", id("up"))).toMatchObject({ status: "REVISION_REQUESTED" });
+      expect(
+        await ctx.service.callTool("get_project_board", {
+          status: ["REVISION_REQUESTED"],
+          compact: false,
+        }),
+      ).toMatchObject({ tasks: [{ blocker_reason: null }] });
+    },
+    slow(15_000),
+  );
 
   it("enforces branch/session reservations and expires worktrees without matching heartbeats", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);

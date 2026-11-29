@@ -1,57 +1,102 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOCK_LEASE_MS } from "@catenext/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, exec, handoff, plan, start } from "./test-helpers.js";
 
 const ctx = createServiceContext();
+let workerDir = "";
+let workerBundle = "";
+
+beforeAll(async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const sharedEntry = [
+    resolve(here, "../../../../packages/shared/src/index.ts"),
+    resolve(here, "../../shared/src/index.ts"),
+  ].find((p) => existsSync(p));
+  if (!sharedEntry) throw new Error("Source @catenext/shared tidak ditemukan.");
+
+  workerDir = await mkdtemp(join(tmpdir(), "catenext-state-worker-"));
+  workerBundle = join(workerDir, "worker.mjs");
+  await build({
+    stdin: {
+      contents: `
+        import { LocalService } from "./index.ts";
+        const [root, configJson, name, inputJson] = process.argv.slice(2);
+        const local = new LocalService(root, JSON.parse(configJson));
+        try {
+          const out = await local.callTool(name, JSON.parse(inputJson));
+          console.log(JSON.stringify({ ok: true, out }));
+        } catch (err) {
+          console.log(JSON.stringify({ ok: false, code: err.code }));
+        }
+      `,
+      resolveDir: here,
+      loader: "ts",
+    },
+    outfile: workerBundle,
+    bundle: true,
+    format: "esm",
+    mainFields: ["module", "main"],
+    platform: "node",
+    target: "node22",
+    alias: {
+      "@catenext/shared": sharedEntry,
+    },
+    banner: {
+      js: 'import { createRequire as __catenextCreateRequire } from "node:module"; const require = __catenextCreateRequire(import.meta.url);',
+    },
+  });
+});
+
+afterAll(() => rmTemp(workerDir));
 beforeEach(() => ctx.setup());
 afterEach(() => ctx.teardown());
 
 describe("LocalService state persistence", () => {
-  it("serializes independent processes and persists winning task claim after restart", async () => {
-    const { id } = await ctx.draft([plan("a"), plan("b")]);
-    for (const ref of ["a", "b"]) await ctx.manage("approve_plan", id(ref));
-    const modulePath = new URL("./index.ts", import.meta.url).href;
-    const script = `
-      import { LocalService } from ${JSON.stringify(modulePath)};
-      const local = new LocalService(${JSON.stringify(ctx.root)}, ${JSON.stringify(ctx.config)});
-      const args = process.argv.slice(1);
-      try {
-        const out = await local.callTool(args[0], JSON.parse(args[1]));
-        console.log(JSON.stringify({ ok: true, out }));
-      } catch (err) { console.log(JSON.stringify({ ok: false, code: err.code })); }
-    `;
-    const run = async (name: string, input: unknown) => {
-      const { stdout } = await exec(
-        process.execPath,
-        ["--import", "tsx", "--input-type=module", "--eval", script, name, JSON.stringify(input)],
-        { cwd: fileURLToPath(new URL("..", import.meta.url)) },
-      );
-      return JSON.parse(stdout);
-    };
-    const outcomes = await Promise.all([
-      run("claim_task", { task_id: id("a") }),
-      run("claim_task", { task_id: id("b") }),
-      run("create_epic", { title: "Parallel epic A" }),
-      run("create_epic", { title: "Parallel epic B" }),
-    ]);
-    expect(outcomes.slice(0, 2)).toContainEqual({ ok: false, code: "repo_busy" });
-    expect(outcomes.slice(0, 2).filter((result) => result.ok)).toHaveLength(1);
-    expect(outcomes.slice(2).every((result) => result.ok)).toBe(true);
-    const { out } = await run("get_project_board", {});
-    expect(
-      out.tasks.filter((task: { status: string }) => task.status === "IN_PROGRESS"),
-    ).toHaveLength(1);
-    expect(out.epics.map((epic: { title: string }) => epic.title).sort()).toEqual([
-      "Delivery",
-      "Parallel epic A",
-      "Parallel epic B",
-    ]);
-  }, 20_000);
+  it(
+    "serializes independent processes and persists winning task claim after restart",
+    async () => {
+      const { id } = await ctx.draft([plan("a"), plan("b")]);
+      for (const ref of ["a", "b"]) await ctx.manage("approve_plan", id(ref));
+      const configJson = JSON.stringify(ctx.config);
+      const run = async (name: string, input: unknown) => {
+        const { stdout } = await exec(
+          process.execPath,
+          [workerBundle, ctx.root, configJson, name, JSON.stringify(input)],
+          { cwd: fileURLToPath(new URL("..", import.meta.url)) },
+        );
+        return JSON.parse(stdout);
+      };
+      const outcomes = await Promise.all([
+        run("claim_task", { task_id: id("a") }),
+        run("claim_task", { task_id: id("b") }),
+        run("create_epic", { title: "Parallel epic A" }),
+        run("create_epic", { title: "Parallel epic B" }),
+      ]);
+      expect(outcomes.slice(0, 2)).toContainEqual({ ok: false, code: "repo_busy" });
+      expect(outcomes.slice(0, 2).filter((result) => result.ok)).toHaveLength(1);
+      expect(outcomes.slice(2).every((result) => result.ok)).toBe(true);
+      const { out } = await run("get_project_board", {});
+      expect(
+        out.tasks.filter((task: { status: string }) => task.status === "IN_PROGRESS"),
+      ).toHaveLength(1);
+      expect(out.epics.map((epic: { title: string }) => epic.title).sort()).toEqual([
+        "Delivery",
+        "Parallel epic A",
+        "Parallel epic B",
+      ]);
+    },
+    slow(20_000),
+  );
 
   it.each([
     "{bad json",

@@ -36,23 +36,25 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("pending_approvals");
     expect(block).toContain("session_brief");
     expect(block).toContain("catenext revise");
-    expect(block).toContain("APPROVAL NEEDED");
+    expect(block).toContain("catenext approve");
     expect(block).toContain("ACCESS NEEDED");
   });
 
-  it("orchestrator builds --if-snapshot command for host permission prompt or human terminal", () => {
+  it("orchestrator builds --if-snapshot command for the human own terminal only", () => {
     const block = upsertAgentsBlock(null);
     expect(block).toContain(
-      "`catenext task approve <id> --if-snapshot <approval_snapshot>` for a draft or `catenext review approve <id> --if-snapshot <approval_snapshot>` for a handoff",
+      "`catenext task approve <id> --if-snapshot <approval_snapshot>` (draft) or `catenext review approve <id> --if-snapshot <approval_snapshot>` (handoff)",
     );
     expect(block).toContain("fixed command names, the validated task UUID");
-    expect(block).toContain("permissions.ask");
-    expect(block).toContain("Allow");
+    expect(block).toContain("refuse under an agent host");
+    expect(block).toContain("Never run them through Bash");
+    expect(block).not.toContain("click Allow");
+    expect(block).not.toContain("Execute that command via Bash");
     expect(block).toContain("snapshot_changed");
     expect(block).toContain("catenext board --task <id> --json");
     expect(block).toContain("MCP never approves");
     expect(block).toContain("reviewer recommendation only");
-    expect(block).toContain("Ask separately for merge, tag, or publish");
+    expect(block).toContain("Merge, tag, or publish need a separate explicit human request");
     expect(block).not.toContain("human_tty_required");
     expect(block).not.toMatch(/approve <id> --if-snapshot <approval_snapshot> --json/);
   });
@@ -61,8 +63,8 @@ describe("blok AGENTS.md", () => {
     const master = renderMasterPrompt();
     const agents = upsertAgentsBlock(null);
     expect(master.length).toBeLessThan(agents.length * 0.45);
-    expect(agents).toContain("APPROVAL NEEDED");
-    expect(master).not.toContain("APPROVAL NEEDED");
+    expect(agents).toContain("terminal approval queue");
+    expect(master).not.toContain("terminal approval queue");
     expect(master).not.toContain("Then read **`AGENTS.md`**");
   });
 

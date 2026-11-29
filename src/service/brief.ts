@@ -21,6 +21,8 @@ import {
   type WorkflowContext,
 } from "./types.js";
 
+const APPROVAL_HINT = "run catenext approve --watch in your terminal";
+
 /** Bind decision to project, action, task content and its latest audit event (including ABA). */
 export function approvalSnapshot(
   db: DatabaseSync,
@@ -51,6 +53,60 @@ export function approvalPreview(wf: WorkflowContext, taskId: string, action: App
     archived: Boolean(task.archived_at),
     snapshot: approvalSnapshot(wf.db, wf.config.project_id, task, action),
   };
+}
+
+export interface PendingApprovalCard {
+  task_id: string;
+  title: string;
+  status: string;
+  action: ApprovalAction;
+  snapshot: string;
+  summary: string;
+  verify_command?: string;
+  handoff?: {
+    branch: string;
+    commit: string;
+    verification_command?: string;
+    notes: string;
+    files_modified: string[];
+  };
+}
+
+/** Every pending approval card (DRAFT then NEEDS_REVIEW), uncapped, for the human queue. */
+export function pendingApprovalCards(wf: WorkflowContext): PendingApprovalCard[] {
+  const visible = filterVisibleTasks(wf.project.tasks, wf.project.epics, false).filter(
+    (task) => !task.stale,
+  );
+  const cards: PendingApprovalCard[] = [];
+  for (const [status, action] of [
+    ["DRAFT", "approve_plan"],
+    ["NEEDS_REVIEW", "approve"],
+  ] as const) {
+    for (const task of visible.filter((t) => t.status === status)) {
+      const h = task.handoff;
+      cards.push({
+        task_id: task.id,
+        title: task.title,
+        status,
+        action,
+        snapshot: approvalSnapshot(wf.db, wf.config.project_id, task, action),
+        summary: task.instruction,
+        ...(task.verify_command ? { verify_command: task.verify_command } : {}),
+        ...(h
+          ? {
+              handoff: {
+                branch: h.git_branch,
+                commit: h.last_commit_hash,
+                ...(h.verification_command ? { verification_command: h.verification_command } : {}),
+                notes: h.notes_for_next_agent,
+                files_modified: h.files_modified,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  return cards;
 }
 
 export function sessionBriefFromWorkflow(
@@ -197,6 +253,7 @@ export function buildSessionBriefFromSlice(args: {
     }),
   ].slice(0, 10);
 
+  const pendingTotal = draft.length + needsReview.length;
   lines.push({
     kind: "info",
     text: "Read CATENEXT.md first (master prompt), then AGENTS.md.",
@@ -257,7 +314,7 @@ export function buildSessionBriefFromSlice(args: {
     lines.push({
       kind: "decision",
       text: briefText(
-        `${pending_approvals.length} human approval(s) — present options approve/revise/next`,
+        `${pendingTotal} pending approval(s) — info only; human runs \`catenext approve --watch\` in their terminal`,
       ),
     });
   }
@@ -269,7 +326,9 @@ export function buildSessionBriefFromSlice(args: {
   } else if (pending_approvals[0]) {
     lines.push({
       kind: "ask",
-      text: briefText(`Ask human: approve/revise/next for ${pending_approvals[0].task_id}`),
+      text: briefText(
+        `Tell human: run \`catenext approve --watch\` in your terminal (pending: ${pending_approvals[0].task_id})`,
+      ),
       task_id: pending_approvals[0].task_id,
     });
   } else if (ready[0]) {
@@ -305,6 +364,8 @@ export function buildSessionBriefFromSlice(args: {
       blocked_count: blocked.length,
       draft_count: draft.length,
       pending_approvals,
+      pending_approvals_total: pendingTotal,
+      ...(pendingTotal > 0 ? { approval_hint: APPROVAL_HINT } : {}),
       workspace_roots: workspaceRoots,
       read_first: "CATENEXT.md",
       ...(slice.done_epics_unarchived_count > 0

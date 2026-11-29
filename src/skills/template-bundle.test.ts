@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { saveSkill } from "./index.js";
 import {
   buildTemplateBundle,
@@ -32,7 +33,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rmTemp(root);
 });
 
 describe("template bundle export/import", () => {
@@ -69,7 +70,7 @@ describe("template bundle export/import", () => {
       const listed = await target.callTool("list_personas", {});
       expect(listed.personas[0]?.alias).toBe("be");
     } finally {
-      await rm(targetRoot, { recursive: true, force: true });
+      await rmTemp(targetRoot);
     }
   });
 
@@ -128,7 +129,7 @@ describe("template bundle export/import", () => {
       expect(personasOnly.personas.created).toEqual(["fe"]);
       expect(personasOnly.skills.created).toEqual([]);
     } finally {
-      await rm(targetRoot, { recursive: true, force: true });
+      await rmTemp(targetRoot);
     }
   });
 });

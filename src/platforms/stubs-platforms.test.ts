@@ -36,7 +36,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     expect(renderSubagent(adel, ctx, "antigravity")).toContain("model: inherit");
     expect(renderSubagent(adel, ctx, "cursor")).toContain("model: inherit");
     expect(renderSubagent(adel, ctx, "opencode")).not.toContain("\nmodel:");
-    expect(renderSubagent(adel, ctx, "claude-code")).not.toContain("\nmodel:");
+    expect(renderSubagent(adel, ctx, "claude-code")).toContain("\nmodel: inherit");
     expect(renderSubagent(adel, ctx, "vscode")).not.toContain("\nmodel:");
     expect(renderSubagent(adel, ctx, "codex")).not.toContain("\nmodel =");
   });
@@ -245,14 +245,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Hashes captured from the renderer (main @ 0.21.0 + load_skill hint); any byte change fails here.
+  // Hashes captured from the renderer (terminal approval-queue orchestrator wording; deliberately re-frozen; tool-hygiene rules appended); any byte change fails here.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "408f8b11ccf48aeeaaad4b4eb8c477bca6b7050f2613c33492ea7ba3e2c359e2",
-    antigravity: "21a8d1383e5d72498ff52d5be711441ec9743fcb99c1e078a001ebe4e7f128f0",
-    opencode: "e0ff01e3536a0096ccd9ea881c07b8bad095ba47ef85b00e9c754aaadf61d169",
-    codex: "52d08805269d8982c4de67283820f12af137cc477680fec234cc54c2fd2bfce4",
-    vscode: "0250b737fc0e4fa19c68589e0f71e90d3592f6fdc810aff78691fe1a70c274e0",
-    windsurf: "0ba74b8efd2ffa9b0dcf613ab6dbca7ea3e0f51a2292542215fea09a05aa4a4e",
+    cursor: "870524546a4502011f65a8b930be9f4e73b0bdb349441c626f009b3cd031329b",
+    antigravity: "ba36ab60f887cee5899f68f2e5ac0d0ae682e098f8ecb6b630206b8d01a99513",
+    opencode: "9c10ccb6b12daf144f130e160f9fe57ec2f8a80437c5e135a5a243c0b34d0579",
+    codex: "e785c58e8b708b5932f6a7efbb9616a92d0e7b2c5b0cfe59e489315b6d0c3684",
+    vscode: "10bb69eeb2965bc73a1304905bbd5c249034430f1af1b93ca9858b07f983be09",
+    windsurf: "6703a5956b227200da93ba51bcf149974016654f12b55104b43887d547613d19",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -264,6 +264,20 @@ describe("non-claude stub output is frozen", () => {
         ...(platform === "opencode" ? [renderOrchestratorAgent(ctx)] : []),
       ];
       expect(sha(parts.join("\u0000"))).toBe(FROZEN[platform]);
+    },
+  );
+
+  it.each([...Object.keys(FROZEN), "claude-code"] as PlatformId[])(
+    "%s persona stubs carry search-fallback and plain-git rules",
+    (platform) => {
+      for (const p of personas) {
+        const stub = renderSubagent(p, ctx, platform).replace(/\\n/g, "\n");
+        expect(stub).toContain("## Tool hygiene");
+        expect(stub).toContain("otherwise use grep/rg through the shell");
+        expect(stub).toContain("Never assume a tool exists that is not in your tool list");
+        expect(stub).toContain("run git as plain single commands from the worktree root");
+        expect(stub).toContain("no cd, no -C, no chaining git with other commands");
+      }
     },
   );
 

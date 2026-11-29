@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { indexProjectGraph, resolveImport, symbolSearch } from "../db/graph-index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { DEFAULT_MAX_FILE_BYTES } from "../workspace/index.js";
 import { createGraphContext } from "./test-helpers.js";
 
@@ -129,7 +130,7 @@ describe("walk dot-dir skip, gitignore, size cap & symlink boundary", () => {
         resolveImport(join(ctx.root, "src/safe.ts"), "../../outside/leak", ctx.root),
       ).toBeNull();
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 });

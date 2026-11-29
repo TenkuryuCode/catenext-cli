@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CatenextConfigSchema } from "@catenext/shared";
@@ -9,6 +9,7 @@ import { indexProjectGraph } from "../db/graph-index.js";
 import { createToolInvoker } from "../mcp/handlers/tools.js";
 import type { McpToolMetric } from "../mcp/server.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { BENCHMARK_TOOLS, runBenchmark } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -16,7 +17,7 @@ const tempDirs: string[] = [];
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await rmTemp(dir);
   }
 });
 

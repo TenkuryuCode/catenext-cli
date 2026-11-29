@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, open, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMissingFile } from "../core/config.js";
+import { renameWithRetry, rmWithRetry } from "../core/fs-retry.js";
 import { getSchemaVersion } from "./migrate.js";
-import { checkpointWalAndClose, ensureDatabasePermissions, openDatabaseAt } from "./open.js";
+import {
+  checkpointWalAndClose,
+  ensureDatabasePermissions,
+  hardenWin32Acl,
+  openDatabaseAt,
+  type StatePermissionOptions,
+} from "./open.js";
 import { SCHEMA_VERSION } from "./schema.js";
 
 const SQLITE_MAGIC = "SQLite format 3\0";
@@ -41,8 +48,15 @@ export function escapeSqlStringLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-async function setPrivateMode(file: string): Promise<void> {
-  if (process.platform === "win32") return;
+/**
+ * Every file passed here was just created by Catenext. POSIX: chmod 0600 (unchanged).
+ * win32: best-effort owner-only DACL via {@link hardenWin32Acl}; failure warns, never throws.
+ */
+async function setPrivateMode(file: string, perm: StatePermissionOptions = {}): Promise<void> {
+  if ((perm.platform ?? process.platform) === "win32") {
+    hardenWin32Acl(file, perm.aclProbe);
+    return;
+  }
   try {
     await chmod(file, 0o600);
   } catch (error) {
@@ -130,7 +144,7 @@ async function copyRegularFileSafely(srcPath: string, destPath: string): Promise
 
 async function removeSidecars(file: string): Promise<void> {
   await Promise.all(
-    ["-wal", "-shm", "-journal"].map((suffix) => rm(`${file}${suffix}`, { force: true })),
+    ["-wal", "-shm", "-journal"].map((suffix) => rmWithRetry(`${file}${suffix}`, { force: true })),
   );
 }
 
@@ -174,7 +188,10 @@ function validateBackupDatabase(stagedPath: string): number {
   }
 }
 
-async function createSafetyBackup(stateFile: string): Promise<string> {
+async function createSafetyBackup(
+  stateFile: string,
+  perm: StatePermissionOptions,
+): Promise<string> {
   const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
   const candidate = `${stateFile}.bak.${stamp}`;
   const backupPath = (await lstatIfPresent(candidate))
@@ -189,7 +206,7 @@ async function createSafetyBackup(stateFile: string): Promise<string> {
     db.exec(`VACUUM INTO ${escapeSqlStringLiteral(backupPath)}`);
     vacuumed = true;
   } catch {
-    await rm(backupPath, { force: true });
+    await rmWithRetry(backupPath, { force: true });
   } finally {
     if (db) {
       checkpointWalAndClose(db);
@@ -199,7 +216,7 @@ async function createSafetyBackup(stateFile: string): Promise<string> {
   if (!vacuumed) {
     await copyFile(stateFile, backupPath);
   }
-  await setPrivateMode(backupPath);
+  await setPrivateMode(backupPath, perm);
   return backupPath;
 }
 
@@ -207,7 +224,11 @@ export async function backupDatabase(opts: {
   stateFile: string;
   outPath: string;
   force?: boolean;
+  /** Injectable platform / win32 ACL probe (tests). */
+  permissions?: StatePermissionOptions;
 }): Promise<BackupResult> {
+  const perm = opts.permissions ?? {};
+  const win32 = (perm.platform ?? process.platform) === "win32";
   const stateFile = resolve(opts.stateFile);
   const outPath = resolve(opts.outPath);
 
@@ -245,15 +266,16 @@ export async function backupDatabase(opts: {
     db = new DatabaseSync(stateFile);
     db.exec("PRAGMA busy_timeout = 5000");
     db.exec(`VACUUM INTO ${escapeSqlStringLiteral(tmpPath)}`);
-    await setPrivateMode(tmpPath);
-    await rename(tmpPath, outPath);
-    await setPrivateMode(outPath);
+    await setPrivateMode(tmpPath, perm);
+    await renameWithRetry(tmpPath, outPath);
+    // A same-directory rename keeps the protected win32 DACL; only POSIX re-applies the mode.
+    if (!win32) await setPrivateMode(outPath, perm);
     const finalStat = await stat(outPath);
     return {
       ok: true,
       out: outPath,
       bytes: finalStat.size,
-      mode: process.platform === "win32" ? null : "0600",
+      mode: win32 ? null : "0600",
     };
   } catch (error) {
     if (error instanceof BackupError) throw error;
@@ -262,7 +284,7 @@ export async function backupDatabase(opts: {
     if (db) {
       checkpointWalAndClose(db);
     }
-    await rm(tmpPath, { force: true });
+    await rmWithRetry(tmpPath, { force: true });
   }
 }
 
@@ -270,7 +292,11 @@ export async function restoreDatabase(opts: {
   stateFile: string;
   fromPath: string;
   force?: boolean;
+  /** Injectable platform / win32 ACL probe (tests). */
+  permissions?: StatePermissionOptions;
 }): Promise<RestoreResult> {
+  const perm = opts.permissions ?? {};
+  const win32 = (perm.platform ?? process.platform) === "win32";
   const stateFile = resolve(opts.stateFile);
   const fromPath = resolve(opts.fromPath);
 
@@ -284,11 +310,11 @@ export async function restoreDatabase(opts: {
   const stagedPath = `${stateFile}.restore.${process.pid}.${randomUUID()}`;
   try {
     await copyRegularFileSafely(fromPath, stagedPath);
-    await setPrivateMode(stagedPath);
+    await setPrivateMode(stagedPath, perm);
     const schemaVersion = validateBackupDatabase(stagedPath);
 
     // Run any compatible schema migrations + WAL setup on staged file before swapping.
-    const stagedDb = openDatabaseAt(stagedPath);
+    const stagedDb = openDatabaseAt(stagedPath, perm);
     checkpointWalAndClose(stagedDb);
     await removeSidecars(stagedPath);
 
@@ -305,16 +331,17 @@ export async function restoreDatabase(opts: {
           `Target SQLite state already exists (${stateFile}). Pass --force to replace it (a timestamped safety backup will be created first).`,
         );
       }
-      safetyBackup = await createSafetyBackup(stateFile);
+      safetyBackup = await createSafetyBackup(stateFile, perm);
     }
 
     await removeSidecars(stateFile);
-    await rename(stagedPath, stateFile);
+    await renameWithRetry(stagedPath, stateFile);
 
-    const restoredDb = openDatabaseAt(stateFile);
+    const restoredDb = openDatabaseAt(stateFile, perm);
     checkpointWalAndClose(restoredDb);
-    ensureDatabasePermissions(stateFile);
-    await setPrivateMode(stateFile);
+    ensureDatabasePermissions(stateFile, perm);
+    // The renamed staging file already carries the protected win32 DACL.
+    if (!win32) await setPrivateMode(stateFile, perm);
 
     return {
       ok: true,
@@ -322,13 +349,13 @@ export async function restoreDatabase(opts: {
       stateFile,
       safetyBackup,
       schemaVersion,
-      mode: process.platform === "win32" ? null : "0600",
+      mode: win32 ? null : "0600",
     };
   } catch (error) {
     if (error instanceof BackupError) throw error;
     throw new BackupError("Failed to restore SQLite state from backup.");
   } finally {
     await removeSidecars(stagedPath);
-    await rm(stagedPath, { force: true });
+    await rmWithRetry(stagedPath, { force: true });
   }
 }

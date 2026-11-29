@@ -1,4 +1,4 @@
-import { createStyler, type Styler } from "./color.js";
+import { createStyler, type GlyphOptions, getGlyphs, type Styler } from "./color.js";
 
 export interface BannerOptions {
   /** CLI version string (e.g. `"0.20.1"` or `"v0.20.1"`). */
@@ -7,6 +7,8 @@ export interface BannerOptions {
   subtitle?: string;
   /** Optional styler instance (defaults to `createStyler()`). */
   styler?: Styler;
+  /** Glyph capability override (env/platform), for deterministic tests. */
+  glyphs?: GlyphOptions;
 }
 
 function formatVersion(version: string): string {
@@ -28,9 +30,10 @@ export function renderCatenextBanner(opts: BannerOptions = {}): string {
   const versionBadge = versionText ? `  ${styler.dim(versionText)}` : "";
   const subtitleSuffix = subtitleText ? `  ${styler.dim(subtitleText)}` : "";
 
-  const line1 = `${styler.cyan("╭─╮╭─╮")}  ${wordmark}${versionBadge}`;
-  const line2 = `${styler.cyan("│ ╰╯ │")}${subtitleSuffix}`;
-  const line3 = styler.cyan("╰─╮╭─╯");
+  const g = getGlyphs(opts.glyphs);
+  const line1 = `${styler.cyan(g.bannerTop)}  ${wordmark}${versionBadge}`;
+  const line2 = `${styler.cyan(g.bannerMid)}${subtitleSuffix}`;
+  const line3 = styler.cyan(g.bannerBottom);
 
   return `${line1}\n${line2}\n${line3}`;
 }

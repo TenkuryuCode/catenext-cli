@@ -5,7 +5,6 @@ import {
   readdir,
   readFile,
   realpath,
-  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -15,6 +14,7 @@ import { DEFAULT_PLATFORMS, type PlatformId } from "@catenext/shared";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { CONFIG_PATH, readConfig } from "../core/config.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { ensureGitignore } from "./gitignore.js";
 import { applyInit, planInit, renderDiff } from "./index.js";
 import {
@@ -45,7 +45,7 @@ beforeEach(async () => {
   await mkdir(join(home, ".gemini", "config"), { recursive: true });
   await writeFile(join(root, "package.json"), '{"dependencies":{"hono":"4"}}');
 });
-afterEach(() => rm(workspace, { recursive: true, force: true }));
+afterEach(() => rmTemp(workspace));
 
 async function write(path: string, contents: string) {
   await mkdir(join(root, path, ".."), { recursive: true });
@@ -166,11 +166,10 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
     expect(pointer).not.toContain("--if-snapshot");
   }
   const master = await readFile(join(root, "CATENEXT.md"), "utf8");
-  expect(master).toContain("wait for its explicit human reply");
+  expect(master).toContain("run `catenext approve` in their own terminal");
   const rules = await readFile(join(root, "AGENTS.md"), "utf8");
-  expect(rules).toContain("fresh, explicit approval in a direct human reply");
-  expect(rules).toContain("never fall back to an unguarded command");
-  expect(rules).toContain("never refresh the snapshot without asking again");
+  expect(rules).toContain("informs; the human decides in their own terminal");
+  expect(rules).toContain("no `--yes` or env override");
   expect(rules).toContain("board --task <id> --json");
   expect(rules).toContain("never authorizes any PR, push, merge, tag, or publication");
   const vscodeEntry = await readFile(join(root, ".vscode/CATENEXT.md"), "utf8");

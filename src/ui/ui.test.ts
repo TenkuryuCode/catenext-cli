@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getGlyphs, supportsUnicode } from "./color.js";
 import {
   checkBadge,
   createStyler,
@@ -185,6 +186,7 @@ describe("renderCatenextBanner", () => {
       version: "0.20.1",
       subtitle: "MCP orchestrator & task handoff",
       styler: plain,
+      glyphs: { platform: "linux", env: {} },
     });
 
     expect(hasAnsi(banner)).toBe(false);
@@ -195,9 +197,39 @@ describe("renderCatenextBanner", () => {
 
   it("normalizes version prefix and applies ANSI when color is enabled", () => {
     const colored = createStyler({ color: true, env: {} });
-    const banner = renderCatenextBanner({ version: "v0.20.1", styler: colored });
+    const banner = renderCatenextBanner({
+      version: "v0.20.1",
+      styler: colored,
+      glyphs: { platform: "linux", env: {} },
+    });
 
     expect(hasAnsi(banner)).toBe(true);
     expect(stripAnsi(banner)).toBe(["╭─╮╭─╮  catenext  v0.20.1", "│ ╰╯ │", "╰─╮╭─╯"].join("\n"));
+  });
+});
+
+describe("glyph fallback", () => {
+  it("selects ASCII on legacy win32 consoles and Unicode on Windows Terminal", () => {
+    expect(supportsUnicode({ platform: "win32", env: {} })).toBe(false);
+    expect(supportsUnicode({ platform: "win32", env: { WT_SESSION: "x" } })).toBe(true);
+    expect(supportsUnicode({ platform: "win32", env: { LANG: "en_US.UTF-8" } })).toBe(true);
+    expect(supportsUnicode({ platform: "linux", env: {} })).toBe(true);
+  });
+
+  it("honors CATENEXT_ASCII override both ways", () => {
+    expect(supportsUnicode({ platform: "linux", env: { CATENEXT_ASCII: "1" } })).toBe(false);
+    expect(supportsUnicode({ platform: "win32", env: { CATENEXT_ASCII: "0" } })).toBe(true);
+  });
+
+  it("renders a pure-ASCII banner and cross", () => {
+    const glyphs = { platform: "win32", env: {} } as const;
+    expect(getGlyphs(glyphs).cross).toBe("x");
+    const banner = renderCatenextBanner({
+      version: "1.0.0",
+      styler: createStyler({ color: false }),
+      glyphs,
+    });
+    expect(/^[\x20-\x7e\n]+$/.test(banner)).toBe(true);
+    expect(banner).toContain("catenext  v1.0.0");
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +11,7 @@ import { emptyExtendedProject, loadProject, saveProject } from "../db/project-co
 import { EPIC_SUMMARY_FTS_SQL, SCHEMA_SQL } from "../db/schema.js";
 import { isConsistent } from "../db/store.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   archiveDoneEpicsInProject,
   archiveEpicInProject,
@@ -209,7 +210,7 @@ it("archiveDoneEpicsInProject keeps newest N eligible DONE epics, skips blocked,
   }
 });
 
-it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries, purges orphan embeddings, and vacuums", () => {
+it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries, purges orphan embeddings, and vacuums", async () => {
   const dir = mkdtempSync(join(tmpdir(), "catenext-gc-"));
   const dbPath = join(dir, "catenext.sqlite");
   const db = new DatabaseSync(dbPath);
@@ -354,7 +355,7 @@ it("gcProject compacts archived DONE tasks, preserves milestones/docs/summaries,
     expect(reloaded.epics.find((e) => e.id === epicArchived.id)?.summary).toBeTruthy();
   } finally {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });
 
@@ -439,7 +440,7 @@ it("LocalService auto_archive_done and gc work end-to-end", async () => {
     });
     expect(searchRes.hits.some((r) => r.ref === e1)).toBe(true);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });
 
@@ -619,11 +620,11 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
         : [],
     ).toContain("UPSTREAM-CONTRACT-DECISION");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });
 
-it("gcProject before_bytes ignores stale WAL frames and counts match actual changes", () => {
+it("gcProject before_bytes ignores stale WAL frames and counts match actual changes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "catenext-gc-wal-"));
   const dbPath = join(dir, "catenext.sqlite");
   const db = new DatabaseSync(dbPath);
@@ -668,6 +669,6 @@ it("gcProject before_bytes ignores stale WAL frames and counts match actual chan
     expect(again.deleted_task_events_count).toBe(0);
   } finally {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });

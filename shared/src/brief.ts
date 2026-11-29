@@ -60,29 +60,47 @@ function scopeGlobToRegExp(globPattern: string): RegExp {
   return new RegExp(regex);
 }
 
-function overlappingScopeKey(aRaw: string, bRaw: string): string | null {
+// packages/shared has no @types/node; read the platform without importing node.
+function hostIsWin32(): boolean {
+  const proc = (globalThis as { process?: { platform?: string } }).process;
+  return proc?.platform === "win32";
+}
+
+export interface ScopeOverlapOptions {
+  /** Compare paths case-insensitively. Defaults to `process.platform === "win32"`. */
+  caseInsensitive?: boolean;
+}
+
+function overlappingScopeKey(aRaw: string, bRaw: string, caseInsensitive: boolean): string | null {
   const a = normalizeScopePath(aRaw);
   const b = normalizeScopePath(bRaw);
   if (!a || !b) return null;
-  if (a === b) return a;
-  const aGlob = isGlobPattern(a);
-  const bGlob = isGlobPattern(b);
+  // Comparison keys only: emitted paths keep their original case.
+  const aKey = caseInsensitive ? a.toLowerCase() : a;
+  const bKey = caseInsensitive ? b.toLowerCase() : b;
+  if (aKey === bKey) return a;
+  const aGlob = isGlobPattern(aKey);
+  const bGlob = isGlobPattern(bKey);
   if (!aGlob && !bGlob) {
-    if (a.startsWith(`${b}/`)) return a;
-    if (b.startsWith(`${a}/`)) return b;
+    if (aKey.startsWith(`${bKey}/`)) return a;
+    if (bKey.startsWith(`${aKey}/`)) return b;
     return null;
   }
   if (aGlob && !bGlob) {
-    return scopeGlobToRegExp(a).test(b) ? b : null;
+    return scopeGlobToRegExp(aKey).test(bKey) ? b : null;
   }
   if (bGlob && !aGlob) {
-    return scopeGlobToRegExp(b).test(a) ? a : null;
+    return scopeGlobToRegExp(bKey).test(aKey) ? a : null;
   }
   return null;
 }
 
 /** Find overlapping `scope_files` across independent parallel tasks in the same repo. */
-export function findScopeFileOverlaps(tasks: readonly ScopeOverlapCandidate[]): ScopeFileOverlap[] {
+export function findScopeFileOverlaps(
+  tasks: readonly ScopeOverlapCandidate[],
+  options: ScopeOverlapOptions = {},
+): ScopeFileOverlap[] {
+  const caseInsensitive = options.caseInsensitive ?? hostIsWin32();
   const scoped = tasks.filter((t) => t.scope_files && t.scope_files.length > 0);
   if (scoped.length < 2) return [];
 
@@ -95,7 +113,7 @@ export function findScopeFileOverlaps(tasks: readonly ScopeOverlapCandidate[]): 
 
       for (const entryA of a.scope_files ?? []) {
         for (const entryB of b.scope_files ?? []) {
-          const key = overlappingScopeKey(entryA, entryB);
+          const key = overlappingScopeKey(entryA, entryB, caseInsensitive);
           if (!key) continue;
           let set = overlaps.get(key);
           if (!set) {
@@ -196,6 +214,10 @@ export const SessionBriefOutput = z.object({
   draft_count: z.number().int().min(0),
   /** Human decisions the orchestrator must present (chat or numbered options). */
   pending_approvals: z.array(PendingApprovalSchema).max(10).default([]),
+  /** Total pending approvals (DRAFT + NEEDS_REVIEW); `pending_approvals` is capped for display. */
+  pending_approvals_total: z.number().int().min(0).default(0),
+  /** Info-only pointer for the human; the orchestrator never runs approve. */
+  approval_hint: z.string().max(120).optional(),
   /** Registered external/extra workspace roots for this project. */
   workspace_roots: z.array(WorkspaceRootSchema).max(20).default([]),
   /** Cold-start file: master prompt, then AGENTS.md for full rules. */

@@ -14,11 +14,11 @@ import {
 } from "../core/config.js";
 import { backupDatabase, restoreDatabase } from "../db/backup.js";
 import { formatDoctorReport, runDoctor } from "../doctor/index.js";
-import { isClaudeSettingsPath } from "../init/claude-settings.js";
 import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { formatChecks, verifySetup } from "../verify/index.js";
+import { decideApply, editActions } from "./apply-gate.js";
 import {
   confirm,
   defaultMcpCommand,
@@ -27,6 +27,9 @@ import {
   type PlatformOptions,
   parseIntRange,
 } from "./shared.js";
+
+export const SYNC_RESTART_HINT =
+  "mulai ulang sesi claude (klien MCP) agar MCP memakai args baru, lalu jalankan `catenext doctor`.";
 
 /** Register `verify`, `sync`, `remove`, `doctor`, `backup`, `restore`, `mcp`, and `config` commands. */
 export function registerOpsCommands(program: Command, version: string) {
@@ -54,12 +57,16 @@ export function registerOpsCommands(program: Command, version: string) {
     .option("--dry-run", "Tampilkan perubahan tanpa menulis ke disk")
     .option("--fix", "Perbaiki entri MCP yang duplikat, basi (path hilang), atau file yang rusak")
     .option("--force", "Paksa perbarui entri MCP, CATENEXT.md, pointer platform, dan stub agen")
+    .option("-y, --yes", "Terapkan tanpa konfirmasi (wajib tanpa terminal interaktif)")
+    .option("--json", "Keluaran JSON (rencana dan hasil); tanpa teks lain")
     .action(
       (
         opts: {
           dryRun?: boolean;
           fix?: boolean;
           force?: boolean;
+          yes?: boolean;
+          json?: boolean;
           userSkills?: boolean;
         } & PlatformOptions,
       ) =>
@@ -67,6 +74,9 @@ export function registerOpsCommands(program: Command, version: string) {
           const root = await requireRoot();
           const config = await readConfig(root);
           const platforms = opts.platform?.length ? opts.platform : configuredPlatforms(config);
+          const out = (line: string) => {
+            if (!opts.json) console.log(line);
+          };
           const plan = await planSync({
             root,
             platforms: opts.platform,
@@ -74,20 +84,8 @@ export function registerOpsCommands(program: Command, version: string) {
             force: Boolean(opts.force),
             defaultCommand: defaultMcpCommand,
           });
-          for (const f of plan.findings)
-            console.log(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
+          for (const f of plan.findings) out(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
 
-          if (!opts.dryRun) {
-            const { ensureDefaultSkills } = await import("../skills/seed-skills.js");
-            await ensureDefaultSkills(root);
-          }
-
-          const skillCatalog = await discoverSkillCatalog(root, {
-            platforms,
-            includeUserGlobal: Boolean(opts.userSkills),
-          });
-          for (const line of formatSkillCatalogSummary(skillCatalog)) console.log(line);
-          for (const l of summarize(plan.edits)) console.log(l);
           const service = await cliService(root);
           const { personas } = await service.callTool("list_personas", {});
           const sub = await planSubagents(
@@ -105,34 +103,95 @@ export function registerOpsCommands(program: Command, version: string) {
           const pointers = await planEntryPointers(root, platforms, {
             force: Boolean(opts.force),
           });
-          const agentEdits = [...sub.edits, ...pointers];
-          if (opts.dryRun) {
-            for (const l of summarize(agentEdits)) console.log(l);
-            for (const path of sub.skipped)
-              console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
-            const settingsEdits = plan.edits.filter((edit) => isClaudeSettingsPath(edit.path));
-            if (settingsEdits.length) {
-              const { renderDiff } = await import("../init/index.js");
-              console.log(renderDiff(settingsEdits));
+          const allEdits = [...plan.edits, ...sub.edits, ...pointers];
+          const fixable = plan.findings.some((f) => f.level === "fixable");
+
+          const skillCatalog = await discoverSkillCatalog(root, {
+            platforms,
+            includeUserGlobal: Boolean(opts.userSkills),
+          });
+          for (const line of formatSkillCatalogSummary(skillCatalog)) out(line);
+
+          const { computeSetupDrift } = await import("../init/drift.js");
+          const { renderSetupDriftPlan } = await import("../init/preview.js");
+          const drift = computeSetupDrift(allEdits, { cliVersion: version });
+          for (const l of renderSetupDriftPlan(drift)) out(l);
+          for (const path of sub.skipped)
+            out(`! ${path} already exists and is not Catenext-managed; skipped.`);
+          if (fixable && !opts.fix && !opts.force) {
+            // Blocked MCP/settings changes are previewed too: what `--fix` would write.
+            const fixPlan = await planSync({
+              root,
+              platforms: opts.platform,
+              fix: true,
+              force: false,
+              defaultCommand: defaultMcpCommand,
+            });
+            const planned = new Set(plan.edits.map((e) => e.path));
+            const blocked = fixPlan.edits.filter((e) => !planned.has(e.path));
+            if (blocked.length) {
+              out("Akan berubah hanya dengan `catenext sync --fix`:");
+              for (const l of renderSetupDriftPlan(computeSetupDrift(blocked))) out(l);
             }
-            const totalEdits = plan.edits.length + agentEdits.length;
-            console.log(`(dry-run) ${totalEdits} file akan berubah. Tidak ada yang ditulis.`);
+          }
+
+          const report = {
+            ok: true,
+            applied: false,
+            dry_run: Boolean(opts.dryRun),
+            files: editActions(allEdits),
+            findings: plan.findings,
+            skipped: sub.skipped,
+            next_steps: [] as string[],
+          };
+          const finish = () => {
+            if (opts.json) console.log(JSON.stringify(report, null, 2));
+          };
+
+          if (opts.dryRun) {
+            out(`(dry-run) ${allEdits.length} file akan berubah. Tidak ada yang ditulis.`);
+            if (fixable) report.ok = false;
+            finish();
             return;
           }
-          await applyFileEdits(root, plan.edits);
-          const fixable = plan.findings.some((f) => f.level === "fixable");
-          if (plan.edits.length === 0 && !fixable) console.log("✓ File lokal sudah selaras.");
-
-          await applyFileEdits(root, agentEdits);
-          for (const l of summarize(agentEdits)) console.log(l);
-          for (const path of sub.skipped)
-            console.log(`! ${path} already exists and is not Catenext-managed; skipped.`);
-          console.log(
+          if (allEdits.length > 0) {
+            const decision = await decideApply({
+              yes: opts.yes,
+              ask: () => confirm(`Terapkan ${allEdits.length} perubahan di ${root}? [y/N] `),
+            });
+            if (decision !== "apply") {
+              report.ok = false;
+              process.exitCode = 1;
+              out(
+                decision === "needs-yes"
+                  ? "Tidak ada yang ditulis: tanpa terminal interaktif, pakai --yes untuk menerapkan (atau --dry-run)."
+                  : "Dibatalkan. Tidak ada yang ditulis.",
+              );
+              finish();
+              return;
+            }
+          }
+          // Whole plan or nothing: a single transaction covers every planned file.
+          const { ensureDefaultSkills } = await import("../skills/seed-skills.js");
+          await applyFileEdits(root, allEdits);
+          await ensureDefaultSkills(root);
+          report.applied = allEdits.length > 0;
+          for (const l of summarize(allEdits)) out(l);
+          if (allEdits.length === 0 && !fixable) out("✓ File lokal sudah selaras.");
+          out(
             `✓ ${personas.length} persona(s) + orchestrator stubs for: ${platforms.join(", ") || "none"}. New session → CATENEXT.md then AGENTS.md.`,
           );
           const checks = await verifySetup(root, await readConfig(root), opts.platform);
-          console.log(`\n${formatChecks(checks)}`);
-          if (fixable || checks.some((check) => !check.ok)) process.exitCode = 1;
+          out(`\n${formatChecks(checks)}`);
+          if (allEdits.length > 0) {
+            report.next_steps.push(SYNC_RESTART_HINT);
+            out(`\nLangkah berikut: ${SYNC_RESTART_HINT}`);
+          }
+          if (fixable || checks.some((check) => !check.ok)) {
+            report.ok = false;
+            process.exitCode = 1;
+          }
+          finish();
         }),
     );
 

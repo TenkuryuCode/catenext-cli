@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stringify as yamlStringify } from "yaml";
 import { indexProjectGraph } from "../db/graph-index.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { stripAnsi } from "../ui/index.js";
 import { type BenchmarkReport, formatBenchmarkReport } from "./index.js";
 
@@ -21,7 +22,7 @@ afterEach(async () => {
   delete process.env.NO_COLOR;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await rmTemp(dir);
   }
 });
 

@@ -116,11 +116,16 @@ function defaultIsFile(p: string): boolean {
   }
 }
 
+const SHIM_EXT = /\.(cmd|bat)$/i;
+const SHIM_BARE = new Set(["npx", "npm", "pnpm", "yarn", "catenext"]);
+
 /**
- * Bila CLI sedang dijalankan lewat `npx` (file ada di cache `_npx`), path skripnya bersifat
- * sementara: cache bisa dibersihkan kapan saja. Entri MCP lalu memakai `npx -y catenext`
- * agar tetap jalan per repo tanpa instalasi global.
+ * True bila `command` akan di-resolve ke shim `.cmd`/`.bat`. Klien MCP menjalankan proses tanpa
+ * shell, jadi shim gagal (EINVAL/ENOENT pada Node >= 22). Di win32 nama polos seperti
+ * `npx`/`pnpm`/`catenext` juga berupa shim npm.
  */
-export function npxLaunch(entry: string): { command: string; args: string[] } | null {
-  return /[\\/]_npx[\\/]/.test(entry) ? { command: "npx", args: ["-y", "catenext"] } : null;
+export function isCmdShim(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  const name = command.trim().split(/[\\/]/).pop() ?? "";
+  if (SHIM_EXT.test(name)) return true;
+  return platform === "win32" && SHIM_BARE.has(name.toLowerCase());
 }

@@ -4,6 +4,7 @@ import { realpath, stat } from "node:fs/promises";
 import { devNull } from "node:os";
 import { promisify } from "node:util";
 import type { ReviewChangedFile } from "@catenext/shared";
+import { resolveBin } from "../core/bin-resolve.js";
 import { isSafeRepoRelPath, normalizePath } from "./scope-drift.js";
 
 const execFileAsync = promisify(execFile);
@@ -13,6 +14,11 @@ const FULL_SHA_RE = /^[0-9a-f]{40,64}$/i;
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+}
+
+/** Absolute PATH git (never one planted in the reviewed checkout); null when git is missing. */
+function gitBin(cwd: string, env: NodeJS.ProcessEnv): string | null {
+  return resolveBin("git", { cwd, env, exclude: [cwd] });
 }
 
 function gitBaseArgs(args: readonly string[]): string[] {
@@ -54,10 +60,13 @@ export async function resolveGitRootAsync(repoRoot: string): Promise<string | nu
 }
 
 export function runGitReadOnly(cwd: string, args: string[]): string | null {
+  const env = cleanGitEnv();
+  const bin = gitBin(cwd, env);
+  if (!bin) return null;
   try {
-    return execFileSync("git", gitBaseArgs(args), {
+    return execFileSync(bin, gitBaseArgs(args), {
       cwd,
-      env: cleanGitEnv(),
+      env,
       encoding: "utf8",
       timeout: 1500,
       maxBuffer: 1024 * 1024,
@@ -69,10 +78,13 @@ export function runGitReadOnly(cwd: string, args: string[]): string | null {
 }
 
 export async function runGitReadOnlyAsync(cwd: string, args: string[]): Promise<string | null> {
+  const env = cleanGitEnv();
+  const bin = gitBin(cwd, env);
+  if (!bin) return null;
   try {
-    const child = execFileAsync("git", gitBaseArgs(args), {
+    const child = execFileAsync(bin, gitBaseArgs(args), {
       cwd,
-      env: cleanGitEnv(),
+      env,
       encoding: "utf8",
       timeout: 1500,
       maxBuffer: 1024 * 1024,

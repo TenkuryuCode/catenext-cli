@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { countPrunableWorktrees } from "../worktrees/index.js";
 import { readPrunableHint } from "./brief-hints.js";
 
@@ -59,6 +60,6 @@ it("does not start any Git scan when the signal is already aborted", async () =>
       }),
     ).rejects.toThrow();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 });

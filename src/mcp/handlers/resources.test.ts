@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema } from "@catenext/shared";
@@ -8,6 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalService } from "../../service/index.js";
+import { rmTemp } from "../../test-helpers/rm-temp.js";
 import { createCatenextMcpServer, type ServerContext } from "../server.js";
 import type { McpTransport } from "../stdio.js";
 import { createMcpTestHarness, HANDOFF, jsonOf, TASK } from "./test-helpers.js";
@@ -441,7 +442,7 @@ describe("MCP server — resources, templates & subscriptions", () => {
         await server.close();
       }
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rmTemp(repoDir);
     }
   });
 });

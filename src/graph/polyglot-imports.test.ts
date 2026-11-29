@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import {
   resolveImport,
   symbolSearch,
 } from "../db/graph-index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -151,7 +152,7 @@ describe("PHP PSR-4, Python relative imports, SFC graph & standalone WAL cleanup
         },
       ]);
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 
@@ -326,7 +327,7 @@ describe("Go, Rust & Python local import resolution", () => {
         },
       ]);
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 

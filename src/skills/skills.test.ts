@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   listSkills,
   loadSkill,
@@ -18,7 +19,7 @@ import {
 
 let root: string;
 afterEach(async () => {
-  if (root) await rm(root, { recursive: true, force: true });
+  if (root) await rmTemp(root);
 });
 
 describe("skills lokal", () => {

@@ -8,6 +8,7 @@ import { graphNeighbors, indexProjectGraph, symbolSearch } from "../db/graph-ind
 import { openDatabaseAt } from "../db/open.js";
 import { LocalStore } from "../db/store.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -237,7 +238,7 @@ describe("incremental indexing", () => {
         },
       ]);
     } finally {
-      await rm(extRoot, { recursive: true, force: true });
+      await rmTemp(extRoot);
     }
   });
 });

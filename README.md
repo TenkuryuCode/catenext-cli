@@ -32,7 +32,7 @@ Saat memakai beberapa agen AI sekaligus, masalahnya hampir selalu sama: dua agen
 
 **Catenext** merapikannya dengan membagi kerja ke **3 peran sederhana** — semuanya tersimpan lokal di `.catenext/catenext.sqlite` komputer Anda (tanpa cloud, tanpa login, tanpa salin-tempel transkrip):
 
-1. **Anda (Manusia):** Menjelaskan tujuan, menyetujui rencana & hasil (`1` / `2` / `3`), lalu memilih apakah perubahan siap dijadikan PR atau di-merge.
+1. **Anda (Manusia):** Menjelaskan tujuan, menyetujui rencana & hasil lewat `catenext approve` di terminal sendiri, lalu memilih apakah perubahan siap dijadikan PR atau di-merge.
 2. **Orchestrator:** Agen utama di chat Anda. Ia memeriksa status repo, memecah tujuan menjadi task `DRAFT`, mengoordinasikan kontrak antar agen, dan melapor ke Anda — **tidak ikut mengedit kode sembarangan**.
 3. **Subagent (Persona):** Agen spesialis (`be`, `fe`, `tester`, `reviewer`, `scribe`, dll.) yang masing-masing bekerja di *git worktree* & branch terpisah agar tidak saling menimpa, lalu menyerahkan *handoff* beserta bukti verifikasi.
 
@@ -40,7 +40,7 @@ Saat memakai beberapa agen AI sekaligus, masalahnya hampir selalu sama: dua agen
 
 ## Mulai dalam 3 Langkah
 
-Butuh **Node.js 22.12+**.
+Butuh **Node.js 22.16+**.
 
 ```bash
 # 1. Pasang CLI secara global
@@ -101,24 +101,17 @@ Anda cukup mengobrol dengan Orchestrator seperti ke tech lead:
 - **Cek dampak sebelum edit:** `/mcp:catenext:impact-check` (atau *"Cek dampak kalau saya ubah fungsi login"*)
 - **Review hasil subagent:** `/mcp:catenext:rc-review` (atau *"Tolong review task yang statusnya NEEDS_REVIEW"*)
 
-### Gerbang Approval Manusia (`1 / 2 / 3`)
+### Gerbang Approval Manusia (`catenext approve`)
 
-Setiap kali ada rencana baru (`DRAFT → TODO`) atau hasil kerja selesai (`NEEDS_REVIEW → DONE`), Orchestrator akan berhenti dan menampilkan kartu **`APPROVAL NEEDED`**:
+Setiap kali ada rencana baru (`DRAFT → TODO`) atau hasil kerja selesai (`NEEDS_REVIEW → DONE`), Orchestrator hanya **memberi tahu** dan merangkum kartu approval (read-only). Keputusan diambil Anda di terminal sendiri (Terminal.app, iTerm, dll.), bukan lewat balasan `1/2/3` di chat:
 
 ```text
-APPROVAL NEEDED
-task: <uuid> · <judul task> · <DRAFT to TODO | NEEDS_REVIEW to DONE>
-summary: <ringkasan singkat>
-verify: <perintah verifikasi, jika ada>
-Options:
-  1) approve   — setujui transisi task ini
-  2) revise    — kirim masukan untuk direvisi di task yang sama
-  3) next      — lewati dulu, lanjut cek item lain
+catenext approve            # antrean interaktif semua kartu pending
+catenext approve --watch    # antrean live (polling)
+# tombol: a setujui · r revisi (masukan min. 5 karakter) · s lewati · v lihat · q keluar
 ```
 
-Cukup balas **`1`**, **`2`** (disertai catatan revisi), atau **`3`**.
-
-> **Penting:** Tool MCP tidak pernah bisa menyetujui task secara diam-diam. Di Claude Code, balasan Anda memicu dialog izin **Allow** untuk menjalankan `catenext task|review approve --if-snapshot <hash>`. Di klien tanpa dialog izin Bash terkelola, cukup jalankan perintah approve yang ditampilkan Orchestrator di terminal Anda.
+> **Penting:** Tool MCP tidak pernah bisa menyetujui task, dan agen tidak boleh menjalankan approve (Bash, `!`, atau Terminal panel Claude Code ditolak; stdin non-TTY ditolak). Catatan versi: `catenext approve` / `--watch` tersedia mulai 0.23.0; di CLI 0.22.0 atau lebih lama, pakai `catenext task|review approve <id> --if-snapshot <hash>` di terminal Anda lalu ketik `y` pada prompt `[y/N]`.
 
 Setelah semua worktree selesai, Orchestrator menampilkan **`INTEGRATE READY`** agar Anda memilih: **`A` (PR)** · **`B` (merge ke `main`)** · **`C` (revise)** · **`D` (next)**.
 
@@ -133,9 +126,19 @@ Setelah semua worktree selesai, Orchestrator menampilkan **`INTEGRATE READY`** a
 | `quick-start` | Panduan onboarding awal agar agen memeriksa `session_brief`, menjelaskan kondisi repo, dan tidak langsung mengedit |
 | `cross-agent-sync` | Protokol *kickoff brainstorm* dan format `ASK:` untuk menyepakati kontrak di `sync-board` sebelum kerja paralel |
 | `safe-edit-impact` | Kebiasaan wajib cek `symbol_search`, `graph_neighbors`, dan `graph_impact` sebelum menyentuh kode berisiko |
-| `human-approval-flow` | Aturan gerbang persetujuan `1 / 2 / 3`, verifikasi `--if-snapshot`, dan pemisahan izin PR/merge |
+| `human-approval-flow` | Aturan gerbang persetujuan (antrean terminal `catenext approve`), verifikasi `--if-snapshot`, dan pemisahan izin PR/merge |
 | `docs-hygiene` | Menjaga `sync-board` & dokumen proyek tetap ringkas, bebas secret, dan terarsip rapi |
 | `board-tidy` | Merapikan board `DONE` (arsip + GC dengan preview dan persetujuan manusia), sambil menjaga konteks di `epic_summary_fts` & `documents` |
+
+---
+
+## Pengguna Windows
+
+- Node.js **22.16** atau lebih baru dan [Git for Windows](https://git-scm.com/download/win).
+- Aktifkan pnpm lewat Corepack (`corepack enable`) bila mengembangkan dari source.
+- Opsional: [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) untuk pemindaian lebih cepat; tanpa itu Catenext memakai pencarian bawaan.
+- Aktifkan long paths untuk worktree yang dalam: `git config --system core.longpaths true` dan pengaturan registry `LongPathsEnabled`.
+- Restart IDE/CLI setelah mengubah `PATH`, lalu percayai (trust) server MCP `catenext` bila diminta.
 
 ---
 
@@ -146,7 +149,7 @@ Setelah semua worktree selesai, Orchestrator menampilkan **`INTEGRATE READY`** a
 | **Slash command atau tool MCP tidak muncul** | Restart IDE sepenuhnya, lalu jalankan `catenext sync --platform <id> --force && catenext verify --platform <id>` |
 | **Task tidak muncul saat `catenext next`** | Pastikan rencana sudah di-approve (`DRAFT → TODO`), seluruh `depends_on` berstatus `DONE`, dan `--as <persona>` cocok |
 | **Bentrok kerja paralel / `repo_busy`** | Gunakan `--create-worktree` (atau `--worktree`) agar tiap persona punya checkout terpisah, atau lepas lease macet dengan `catenext release <task_id> --lease <lease_id>` |
-| **Approve ditolak dari MCP** | Memang dibatasi demi keamanan; balas `1` bila IDE mendukung konfirmasi CLI, atau jalankan `catenext task|review approve <id> --if-snapshot <hash>` di terminal |
+| **Approve ditolak (`approval_requires_human`)** | Disengaja: approve tidak bisa dijalankan dari agen, Claude Code, atau tanpa TTY. Jalankan `catenext task|review approve <id> --if-snapshot <hash>` di aplikasi terminal Anda sendiri |
 | **Perilaku lama masih muncul setelah update** | Jalankan `npm install -g catenext@latest`, lalu `catenext sync --platform <id> --force`, kemudian restart IDE |
 
 ---
@@ -172,7 +175,7 @@ Bagian di bawah ini untuk pengaturan lanjutan, multi-repo, CI/tooling, dan refer
 **Detail khusus Claude Code:**
 
 - **Dua server MCP di `.mcp.json`:** `catenext` (`--role orchestrator`) dan `catenext-worker` (`--role worker`), keduanya memakai `--root` absolut.
-- **Pengaturan lokal vs bersama:** `.claude/settings.local.json` (otomatis di-gitignore) mengelola `enabledMcpjsonServers`, `permissions.allow`, dan `permissions.ask` (termasuk `Bash(catenext task approve *)` dan `Bash(catenext review approve *)`). `.claude/settings.json` mengelola `permissions.deny` bersama (`Bash(catenext epic run start *)`, aturan `Edit(...)` pada `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, serta `Read(**/.env.*)`).
+- **Pengaturan lokal vs bersama:** `.claude/settings.local.json` (otomatis di-gitignore) mengelola `enabledMcpjsonServers`, `permissions.allow`, dan `permissions.ask` (hanya aturan MCP; aturan `Bash(catenext task|review approve *)` sudah dihapus dan dipangkas oleh `catenext sync --fix`). `.claude/settings.json` mengelola `permissions.deny` bersama (`Bash(catenext epic run start *)`, aturan `Edit(...)` pada `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, serta `Read(**/.env.*)`).
 - **Workspace trust:** Jalankan `claude` sekali di root proyek (terminal) atau buka foldernya (Desktop) lalu setujui *workspace trust* agar `enabledMcpjsonServers` aktif.
 - **Perbaikan otomatis:** Jalankan `catenext sync --platform claude-code --fix` lalu `catenext verify --platform claude-code`.
 - **Batas persona read-only (`architect`, `reviewer`, `scribe`):** Stub `.claude/agents/` memblokir `Edit`, `Write`, `NotebookEdit`, serta 20 tool `mcp__catenext__*` non-read-only.
@@ -193,9 +196,9 @@ You are the **Catenext Orchestrator** for this repository. Never act as a worker
 
 ## 2. Bootstrap & Session Start
 - If `CATENEXT.md` and `AGENTS.md` exist, read both first — they are the local source of truth.
-- If `.catenext/config.yaml` is missing, verify `node -v` (`>= 22.12`) and `catenext --version`, ask `--platform` and stack, run `catenext init --platform <id>` + `catenext verify --platform <id>`, then tell the human to restart their IDE and trust the `catenext` MCP server.
+- If `.catenext/config.yaml` is missing, verify `node -v` (`>= 22.16`) and `catenext --version`, ask `--platform` and stack, run `catenext init --platform <id>` + `catenext verify --platform <id>`, then tell the human to restart their IDE and trust the `catenext` MCP server.
 - Run `session_brief` (`catenext brief`) first — check `hints` and avoid dumping the full board unnecessarily.
-- If `pending_approvals` exist, show one exact task UUID and transition (`DRAFT` to `TODO` or `NEEDS_REVIEW` to `DONE`) with evidence and options (`1` approve, `2` revise, `3` next). Wait for an explicit direct human reply before running the conditional CLI with `--if-snapshot`, or ask the human to run the manual CLI. Never approve from MCP or infer authorization to merge, tag, or publish.
+- If `pending_approvals` exist, summarize them read-only (task UUID, transition, evidence) and tell the human to run `catenext approve` in their own terminal (older CLI: `catenext task|review approve <id> --if-snapshot <hash>`; never via Bash). Never approve from MCP or infer authorization to merge, tag, or publish.
 
 ## 3. Context, Parallel Worktrees & Guardrails
 - Read project docs with `get_document` (`outline_only` / `section`) and inspect `graph_summary`, `graph_neighbors`, `symbol_search`, `graph_impact`, and `search_context` before guessing module boundaries.
@@ -352,6 +355,7 @@ overrides:                # opsional
 | `worktree list\|status\|prune` | `worktree_status` | Inventori, status dirty/overlap, & pembersihan worktree |
 | `template export\|import` | - | Bundle persona + skill lintas repo (scrub secret) |
 | `block` / `release` | `report_blocker` / `release_task` | Tandai terblokir / lepas lease |
+| `approve [--watch]` | - (manusia) | Antrean interaktif semua kartu pending (mulai 0.23.0) |
 | `task approve` / `review approve` | - (manusia) | Setujui rencana (`DRAFT → TODO`) / handoff (`NEEDS_REVIEW → DONE`) |
 | `revise` / `assign` | `manage_task` | Minta revisi / ganti penanggung jawab |
 | `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Kelola persona, matriks model per platform, & stub |

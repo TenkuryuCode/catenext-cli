@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema } from "@catenext/shared";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabaseAt } from "../db/open.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   buildHandoff,
   permissionGrant,
@@ -28,7 +29,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   while (tempDirs.length) {
     const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await rmTemp(dir);
   }
 });
 
@@ -490,7 +491,7 @@ describe("fallback CLI", () => {
   it("taskDone membaca git state dari worktree_path lease aktif bila dijalankan dari primary root", async () => {
     const { dir, git } = await makeTempGitRepo();
     const wtDirRaw = await mkdtemp(join(tmpdir(), "catenext-wt-done-"));
-    await rm(wtDirRaw, { recursive: true, force: true });
+    await rmTemp(wtDirRaw);
     tempDirs.push(wtDirRaw);
     git("worktree", "add", "-b", "feat/wt-done", wtDirRaw, "main");
     const wtDir = await realpath(wtDirRaw);

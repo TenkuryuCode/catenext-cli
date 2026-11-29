@@ -1,6 +1,6 @@
 {
   "name": "catenext",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Estafet task & konteks antar-agen AI coding (Claude Code, Cursor, Codex, ...) lewat MCP lokal",
   "keywords": [
     "mcp",
@@ -31,7 +31,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.16.0"
   },
   "publishConfig": {
     "access": "public",

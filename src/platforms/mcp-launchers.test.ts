@@ -1,6 +1,7 @@
 import { chmod, copyFile, mkdir, realpath, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { slow } from "../test-helpers/slow.js";
 import { createStdioHarness } from "../test-helpers/stdio-helpers.js";
 
 const h = createStdioHarness("catenext-mcp-launchers-");
@@ -35,7 +36,7 @@ describe("MCP launcher stability", () => {
       await mkdir(emptyBin, { recursive: true });
       const isolatedEnv = { PATH: emptyBin };
 
-      h.cli(["init", "--platform", "claude-code"], undefined, {
+      h.cli(["init", "--yes", "--platform", "claude-code"], undefined, {
         command: servbayVersioned,
         env: isolatedEnv,
       });
@@ -53,6 +54,6 @@ describe("MCP launcher stability", () => {
       expect(nvmLaunch.command).toBe(nvmCurrent);
       expect(nvmLaunch.command).not.toMatch(/v22\.11\.0/);
     },
-    30_000,
+    slow(30_000),
   );
 });

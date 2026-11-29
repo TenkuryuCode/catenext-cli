@@ -19,8 +19,9 @@ import { McpConfigError } from "../init/mcp-config.js";
 import { type LocalService, LocalServiceError } from "../service/index.js";
 import { SkillError } from "../skills/index.js";
 import { TemplateBundleError } from "../skills/template-bundle.js";
+import { getGlyphs } from "../ui/color.js";
 import { WorktreeError } from "../worktrees/index.js";
-import { detectAgentHost } from "./approval-host.js";
+import { approvalHostHint, detectAgentHost } from "./approval-host.js";
 
 /** Error yang ditulis untuk manusia: cetak tanpa stack trace. */
 export async function friendly(fn: () => Promise<void>) {
@@ -36,13 +37,13 @@ export async function friendly(fn: () => Promise<void>) {
       err instanceof WorktreeError ||
       err instanceof BackupError
     ) {
-      console.error(`✗ ${err.message}`);
+      console.error(`${getGlyphs().cross} ${err.message}`);
       process.exitCode = 1;
       return;
     }
     if (err instanceof LocalServiceError) {
       const detail = err.details ? `\n  ${JSON.stringify(err.details)}` : "";
-      console.error(`✗ ${err.message} [${err.code}]${detail}`);
+      console.error(`${getGlyphs().cross} ${err.message} [${err.code}]${detail}`);
       process.exitCode = 1;
       return;
     }
@@ -123,6 +124,51 @@ export interface ApprovalTty {
   ask(question: string): Promise<string>;
   /** Why this process looks agent-driven (see approval-host.ts), else undefined. */
   agentHost?(): string | undefined;
+  /** Optional single-keypress read (queue); implementations without it fall back to `ask`. */
+  key?(question: string): Promise<string>;
+  /**
+   * Optional non-blocking keypress listener (watch mode idle). Returns a disposer that restores
+   * the terminal; Ctrl-C is delivered as "q". Implementations without it cannot idle-wait.
+   */
+  onKey?(cb: (key: string) => void): () => void;
+}
+
+/**
+ * Split a raw stdin chunk into logical keys. `\r`, `\n` and `\r\n` are one Enter ("\n"),
+ * Ctrl-C (`\u0003`) is "q", and escape sequences (arrows, function keys) are dropped.
+ */
+export function parseKeys(chunk: string): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < chunk.length; ) {
+    const ch = chunk[i] as string;
+    if (ch === "\u001b") {
+      const m = /^(?:\[[0-9;?]*[ -/]*[@-~]|O.|.)/.exec(chunk.slice(i + 1));
+      i += 1 + (m ? m[0].length : 0);
+    } else if (ch === "\r") {
+      keys.push("\n");
+      i += chunk[i + 1] === "\n" ? 2 : 1;
+    } else if (ch === "\u0003") {
+      keys.push("q");
+      i++;
+    } else {
+      const cp = chunk.codePointAt(i) as number;
+      const len = cp > 0xffff ? 2 : 1;
+      keys.push(chunk.slice(i, i + len));
+      i += len;
+    }
+  }
+  return keys;
+}
+
+/** `setRawMode` can be missing (non-TTY, some Windows hosts) or throw; never fatal. */
+export function trySetRawMode(input: NodeJS.ReadStream, mode: boolean): boolean {
+  if (typeof input.setRawMode !== "function") return false;
+  try {
+    input.setRawMode(mode);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const processApprovalTty: ApprovalTty = {
@@ -130,6 +176,38 @@ const processApprovalTty: ApprovalTty = {
     return process.stdin.isTTY === true;
   },
   agentHost: () => detectAgentHost(),
+  key(question) {
+    return new Promise((res) => {
+      const input = process.stdin;
+      process.stderr.write(question);
+      trySetRawMode(input, true);
+      input.resume();
+      const handler = (buf: Buffer) => {
+        const [first] = parseKeys(buf.toString("utf8"));
+        if (first === undefined) return; // escape sequence only: keep waiting
+        input.off("data", handler);
+        trySetRawMode(input, false);
+        input.pause();
+        process.stderr.write("\n");
+        res(first);
+      };
+      input.on("data", handler);
+    });
+  },
+  onKey(cb) {
+    const input = process.stdin;
+    const handler = (buf: Buffer) => {
+      for (const k of parseKeys(buf.toString("utf8"))) cb(k);
+    };
+    trySetRawMode(input, true);
+    input.resume();
+    input.on("data", handler);
+    return () => {
+      input.off("data", handler);
+      trySetRawMode(input, false);
+      input.pause();
+    };
+  },
   ask(question) {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     return new Promise((res) => {
@@ -157,6 +235,26 @@ export function injectApprovalTty(tty: ApprovalTty | undefined): void {
   approvalTtyOverride = tty;
 }
 
+/** The tty in effect (injected in tests, else the process stdin). */
+export function currentApprovalTty(): ApprovalTty {
+  return approvalTtyOverride ?? processApprovalTty;
+}
+
+/** Shared human gate: refuse under an agent host or without an interactive stdin. */
+export function assertHumanTty(tty: ApprovalTty): void {
+  const agent = tty.agentHost?.();
+  if (agent)
+    gateError(
+      "approval_requires_human",
+      `Persetujuan butuh manusia: perintah ini berjalan di lingkungan yang bisa dikendalikan agent (${agent}), jadi tidak bisa menyetujui. ${approvalHostHint(agent)} Status task tidak berubah.`,
+    );
+  if (!tty.isTTY)
+    gateError(
+      "approval_requires_human",
+      "Persetujuan butuh manusia: stdin bukan terminal interaktif. Jalankan perintah approve yang sama di terminal Anda sendiri untuk prompt [y/N]. Status task tidak berubah.",
+    );
+}
+
 function gateError(code: string, message: string): never {
   throw new LocalServiceError(code, message);
 }
@@ -164,7 +262,8 @@ function gateError(code: string, message: string): never {
 /**
  * ADR claude-permissions-adr v3 §4: validate → snapshot_changed (no prompt) → human gate →
  * write with the snapshot re-checked inside the transaction. Human gate (no flag/env override):
- * - agent host detected (env marker or agent process ancestry) → approval_requires_human, even
+ * - agent host or tmux/screen/zellij detected (env marker or process ancestry) →
+ *   approval_requires_human, even
  *   with a TTY and whatever the invocation spelling (`npx`, `pnpm exec`, `node dist/index.js`);
  * - stdin not a TTY → approval_requires_human;
  * - otherwise stderr [y/N] (approval_declined unless yes).
@@ -175,7 +274,7 @@ export async function approveWithHumanGate(
   service: LocalService,
   action: ApprovalAction,
   taskId: string,
-  opts: { ifSnapshot?: string; json?: boolean },
+  opts: { ifSnapshot?: string; json?: boolean; confirmedByKeypress?: boolean },
 ): Promise<void> {
   try {
     if (!IdSchema.safeParse(taskId).success)
@@ -196,21 +295,13 @@ export async function approveWithHumanGate(
     const { from } = APPROVAL_TRANSITIONS[action];
     if (card.status !== from)
       gateError("invalid_transition", `Aksi ${action} tidak berlaku untuk status ${card.status}.`);
-    const tty = approvalTtyOverride ?? processApprovalTty;
-    const agent = tty.agentHost?.();
-    if (agent)
-      gateError(
-        "approval_requires_human",
-        `Persetujuan butuh manusia: perintah ini berjalan di bawah agent (${agent}), jadi tidak bisa menyetujui. Jalankan perintah approve yang sama di terminal Anda sendiri (bukan Bash/terminal panel Claude Code). Status task tidak berubah.`,
-      );
-    if (!tty.isTTY)
-      gateError(
-        "approval_requires_human",
-        "Persetujuan butuh manusia: stdin bukan terminal interaktif. Jalankan perintah approve yang sama di terminal Anda sendiri untuk prompt [y/N]. Status task tidak berubah.",
-      );
-    const answer = await tty.ask(approvalPrompt({ action, ...card, snapshot }));
-    if (!/^(y|ya|yes)$/i.test(answer.trim()))
-      gateError("approval_declined", "Persetujuan dibatalkan; status task tidak berubah.");
+    const tty = currentApprovalTty();
+    assertHumanTty(tty);
+    if (!opts.confirmedByKeypress) {
+      const answer = await tty.ask(approvalPrompt({ action, ...card, snapshot }));
+      if (!/^(y|ya|yes)$/i.test(answer.trim()))
+        gateError("approval_declined", "Persetujuan dibatalkan; status task tidak berubah.");
+    }
     await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
   } catch (err) {
     if (opts.json && err instanceof LocalServiceError) {

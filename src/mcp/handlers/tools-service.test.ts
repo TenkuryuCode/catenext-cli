@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { scrubText } from "../../core/scrubber.js";
 import { indexProjectGraph } from "../../db/graph-index.js";
 import { LocalService } from "../../service/index.js";
+import { rmTemp } from "../../test-helpers/rm-temp.js";
 import { createCatenextMcpServer } from "../server.js";
 import type { McpTransport } from "../stdio.js";
 import { createMcpTestHarness, HANDOFF, jsonOf, TASK, textOf } from "./test-helpers.js";
@@ -389,7 +390,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
         await server.close();
       }
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rmTemp(repoDir);
     }
   });
 

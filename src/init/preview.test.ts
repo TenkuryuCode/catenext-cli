@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { planInit } from "./index.js";
 import { formatInitDryRunPreview, planInitDryRunPreview } from "./preview.js";
 
@@ -15,7 +16,7 @@ beforeEach(async () => {
   await mkdir(root);
   await writeFile(join(root, "package.json"), '{"dependencies":{"hono":"4"}}');
 });
-afterEach(() => rm(workspace, { recursive: true, force: true }));
+afterEach(() => rmTemp(workspace));
 
 it("previews matched seed personas and agent stubs without IO beyond planning", async () => {
   const changes = await planInit({ root, platforms: ["claude-code", "cursor"], mcpCommand: CMD });

@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rmTemp } from "./rm-temp.js";
 
 export interface GitTemplateOptions {
   /** Initial branch name (default: "main"). */
@@ -10,7 +11,7 @@ export interface GitTemplateOptions {
   files?: Record<string, string>;
   /** Initial commit message (default: "init"). */
   commitMessage?: string;
-  /** Optional git env overrides (e.g. GIT_CONFIG_GLOBAL). */
+  /** Optional git env; default is process.env isolated from user/system git config. */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -32,10 +33,18 @@ export async function createGitTemplate(options: GitTemplateOptions = {}): Promi
     defaultBranch = "main",
     files = { "README.md": "hello\n" },
     commitMessage = "init",
-    env = process.env,
   } = options;
 
   const dir = await mkdtemp(join(tmpdir(), "catenext-git-tpl-"));
+  // Empty global config lives outside `dir` so it is not copied into clones.
+  const configDir = await mkdtemp(join(tmpdir(), "catenext-git-cfg-"));
+  const gitConfig = join(configDir, "gitconfig");
+  await writeFile(gitConfig, "");
+  const env = options.env ?? {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: gitConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
   const git = (args: string[]) => execFileSync("git", args, { cwd: dir, env, stdio: "ignore" });
 
   git(["init", "-b", defaultBranch]);
@@ -62,7 +71,7 @@ export async function createGitTemplate(options: GitTemplateOptions = {}): Promi
       await cp(dir, targetDir, { recursive: true });
     },
     cleanup: async () => {
-      await rm(dir, { recursive: true, force: true });
+      await rmTemp(dir, configDir);
     },
   };
 }

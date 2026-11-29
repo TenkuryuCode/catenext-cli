@@ -59,6 +59,12 @@ export const ClaimTaskInput = z.object({
       base_branch: BranchNameSchema.optional(),
     })
     .optional(),
+  /**
+   * Dengan `worktree`: buat checkout terkelola + branch baru (git worktree add) di `worktree_path`
+   * (default: folder saudara repo utama) lalu claim; respons mengembalikan `worktree.path`.
+   * Tanpa flag ini, `worktree` hanya mencatat checkout yang sudah ada.
+   */
+  create_worktree: z.boolean().optional(),
   task_id: IdSchema,
   /** Alias persona yang sedang dipakai agen. Task milik persona lain ditolak. */
   agent_alias: AgentAliasSchema.optional(),
@@ -97,6 +103,16 @@ export const ClaimTaskOutput = z.object({
   warnings: z.array(z.string()).default([]),
   /** Konteks ringkas 1-shot bila include_context=true. */
   context_pack: ClaimContextPackSchema.optional(),
+  /** Checkout kerja untuk claim mode worktree; `created` true bila dibuat oleh claim ini. */
+  worktree: z
+    .object({
+      path: z.string(),
+      branch: BranchNameSchema,
+      base_branch: BranchNameSchema.optional(),
+      session_id: IdSchema,
+      created: z.boolean(),
+    })
+    .optional(),
 });
 
 // --- complete_handoff -------------------------------------------------------

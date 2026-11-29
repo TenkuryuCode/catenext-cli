@@ -1,10 +1,12 @@
 import type { configuredPlatforms } from "../core/config.js";
+import { isCmdShim } from "../core/node-command.js";
 import { entryIsStale } from "../init/maintenance.js";
 import {
   adapterServerKeys,
   entryMatchesRoot,
   entryRole,
   inspectMcp,
+  MCP_LAUNCHER_EXAMPLE,
   MCP_SERVER_KEYS,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
@@ -15,6 +17,7 @@ import { type Finding, finding, type Status } from "./format.js";
 export async function checkMcp(
   root: string,
   platforms: ReturnType<typeof configuredPlatforms>,
+  hostPlatform: NodeJS.Platform = process.platform,
 ): Promise<Finding[]> {
   if (!platforms.length) return [finding("mcp.config", "skipped", "No MCP platforms configured.")];
   const checks: Finding[] = [];
@@ -31,6 +34,13 @@ export async function checkMcp(
         try {
           const source = await readRepoFile(root, adapter.path);
           const { count, managed, entry, compatible } = inspectMcp(source, adapter);
+          if (entry && isCmdShim(entry.command, hostPlatform))
+            checks.push(
+              check(
+                "warning",
+                `MCP command "${entry.command}" is a .cmd/.bat shim that MCP clients cannot launch without a shell; catenext left it untouched. Re-run init with an absolute launcher, e.g. ${MCP_LAUNCHER_EXAMPLE}`,
+              ),
+            );
           if (!count)
             checks.push(
               check("warning", "Catenext MCP entry missing. Review with catenext sync --dry-run."),

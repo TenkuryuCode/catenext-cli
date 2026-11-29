@@ -10,10 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   hasVersionedSegment,
+  isCmdShim,
   nodeLauncherWarning,
-  npxLaunch,
   stableNodeCommand,
   stableScriptPath,
 } from "./node-command.js";
@@ -70,25 +71,28 @@ describe("stableNodeCommand", () => {
     expect(nodeLauncherWarning("node")).toBeNull();
   });
 
-  it.skipIf(process.platform === "win32")("verifies executable files and real symlinks", () => {
-    const dir = mkdtempSync(join(realpathSync(tmpdir()), "catenext-node-"));
-    try {
-      const target = join(dir, "versions/node/v22.11.0/bin/node");
-      const currentDir = join(dir, "current");
-      const current = join(currentDir, "bin/node");
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      symlinkSync(dirname(dirname(target)), currentDir, "dir");
-      expect(stableNodeCommand(target, undefined)).toBe(current);
-      chmodSync(target, 0o644);
-      expect(stableNodeCommand(target, undefined)).toBe(target);
-      rmSync(target);
-      mkdirSync(target);
-      expect(stableNodeCommand(target, undefined)).toBe(target);
-    } finally {
-      rmSync(dir, { recursive: true });
-    }
-  });
+  it.skipIf(process.platform === "win32")(
+    "verifies executable files and real symlinks",
+    async () => {
+      const dir = mkdtempSync(join(realpathSync(tmpdir()), "catenext-node-"));
+      try {
+        const target = join(dir, "versions/node/v22.11.0/bin/node");
+        const currentDir = join(dir, "current");
+        const current = join(currentDir, "bin/node");
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        symlinkSync(dirname(dirname(target)), currentDir, "dir");
+        expect(stableNodeCommand(target, undefined)).toBe(current);
+        chmodSync(target, 0o644);
+        expect(stableNodeCommand(target, undefined)).toBe(target);
+        rmSync(target);
+        mkdirSync(target);
+        expect(stableNodeCommand(target, undefined)).toBe(target);
+      } finally {
+        await rmTemp(dir);
+      }
+    },
+  );
 
   it("tetap path absolut jika node tidak ada di PATH", () => {
     expect(
@@ -118,21 +122,20 @@ describe("hasVersionedSegment", () => {
   });
 });
 
-describe("npxLaunch", () => {
-  it("memakai npx bila CLI berjalan dari cache npx", () => {
-    expect(npxLaunch("/Users/a/.npm/_npx/3e60d89d/node_modules/catenext/dist/index.js")).toEqual({
-      command: "npx",
-      args: ["-y", "catenext"],
-    });
-    expect(
-      npxLaunch(
-        "C:\\Users\\a\\AppData\\Local\\npm-cache\\_npx\\ab\\node_modules\\catenext\\dist\\index.js",
-      ),
-    ).not.toBeNull();
+describe("isCmdShim", () => {
+  it("rejects .cmd/.bat on any platform", () => {
+    expect(isCmdShim("C:\\Users\\a b\\AppData\\Roaming\\npm\\catenext.cmd", "darwin")).toBe(true);
+    expect(isCmdShim("run.BAT", "linux")).toBe(true);
   });
-  it("tetap memakai path skrip untuk instalasi global atau build lokal", () => {
-    expect(npxLaunch("/usr/local/lib/node_modules/catenext/dist/index.js")).toBeNull();
-    expect(npxLaunch("/repo/apps/cli/dist/index.js")).toBeNull();
+  it("rejects bare npm-style names on win32 only", () => {
+    for (const name of ["npx", "pnpm", "npm", "yarn", "catenext", "NPX"]) {
+      expect(isCmdShim(name, "win32")).toBe(true);
+      expect(isCmdShim(name, "linux")).toBe(false);
+    }
+  });
+  it("accepts node.exe and absolute node paths", () => {
+    expect(isCmdShim("C:\\Program Files\\nodejs\\node.exe", "win32")).toBe(false);
+    expect(isCmdShim("node", "win32")).toBe(false);
   });
 });
 

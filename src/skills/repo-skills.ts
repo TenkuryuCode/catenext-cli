@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -14,7 +14,9 @@ import {
   skillPath,
 } from "@catenext/shared";
 import { parse, stringify } from "yaml";
+import { requireBin } from "../core/bin-resolve.js";
 import { isMissingFile } from "../core/config.js";
+import { renameWithRetry, rmWithRetry, unlinkWithRetry } from "../core/fs-retry.js";
 import { scrubText } from "../core/scrubber.js";
 import { readRepoFile } from "../init/repo-files.js";
 
@@ -165,7 +167,11 @@ export async function loadSkill(root: string, name: string, revision?: string): 
     let source: string;
     try {
       source = (
-        await exec("git", ["show", `${sha.data}:${skillPath(parsedName.data)}`], { cwd: root })
+        await exec(
+          requireBin("git", { cwd: root, exclude: [root] }),
+          ["show", `${sha.data}:${skillPath(parsedName.data)}`],
+          { cwd: root },
+        )
       ).stdout;
     } catch {
       throw new SkillError(
@@ -211,9 +217,9 @@ export async function saveSkill(
   const tmp = `${target}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmp, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    await rename(tmp, target);
+    await renameWithRetry(tmp, target);
   } finally {
-    await rm(tmp, { force: true });
+    await rmWithRetry(tmp, { force: true });
   }
   return { path, created, skill };
 }
@@ -231,6 +237,6 @@ export async function removeSkill(root: string, name: string): Promise<{ path: s
     const names = skills.map((s) => s.name).join(", ") || "(belum ada)";
     throw new SkillError(`Skill "${name}" tidak ada. Skill tersedia: ${names}.`);
   }
-  await unlink(join(root, path));
+  await unlinkWithRetry(join(root, path));
   return { path };
 }

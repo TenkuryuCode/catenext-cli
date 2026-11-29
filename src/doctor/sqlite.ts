@@ -1,4 +1,18 @@
 import { type FileHandle, lstat } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  describeLockOwner,
+  type InspectLockOptions,
+  inspectLock,
+  lockNextStep,
+} from "../db/lock.js";
+import {
+  describeBroadPrincipals,
+  inspectWin32Acl,
+  type StateAclKind,
+  type StatePermissionOptions,
+  win32AclRemediation,
+} from "../db/open.js";
 import {
   openRegular,
   plainFile,
@@ -9,62 +23,35 @@ import {
 } from "../diagnostics/sqlite-read.js";
 import { type Finding, finding } from "./format.js";
 
-const LOCK_AGE_MS = 30_000;
+export const LOCK_AGE_MS = 30_000;
 
-async function checkLock(path: string): Promise<Finding> {
+async function checkLock(path: string, options: InspectLockOptions = {}): Promise<Finding> {
   const id = "sqlite.lock";
   try {
-    const stat = await statIfPresent(path);
-    if (!stat) return { id, status: "ok", message: "No state lock." };
-    const unknown = {
-      id,
-      status: "warning",
-      message:
-        "Unrecognized state lock. Confirm no Catenext process is using it before manual recovery.",
-    } as const;
-    if (!plainFile(stat) || stat.size > 4096) return unknown;
-    const handle = await openRegular(path, stat);
-    try {
-      const bytes = Buffer.alloc(4096);
-      const { bytesRead } = await handle.read(bytes);
-      const data: unknown = JSON.parse(bytes.toString("utf8", 0, bytesRead));
-      if (!data || typeof data !== "object" || !("pid" in data) || !("startedAt" in data)) {
-        return unknown;
-      }
-      const { pid, startedAt } = data;
-      if (
-        typeof pid !== "number" ||
-        !Number.isInteger(pid) ||
-        pid < 1 ||
-        pid > 0x7fffffff ||
-        typeof startedAt !== "string" ||
-        !Number.isFinite(Date.parse(startedAt))
-      ) {
-        return unknown;
-      }
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-          return {
-            id,
-            status: "warning",
-            message:
-              "Stale state lock: owner process no longer exists. Normal CLI writes recover stale locks.",
-          };
-        }
-        return unknown;
-      }
-      return Date.now() - Date.parse(startedAt) >= LOCK_AGE_MS
-        ? {
-            id,
-            status: "warning",
-            message: "State lock is old but its owner still exists. Do not remove it while in use.",
-          }
-        : { id, status: "ok", message: "State lock owner is active." };
-    } finally {
-      await handle.close();
+    const insp = await inspectLock(path, options);
+    if (insp.state === "missing") return { id, status: "ok", message: "No state lock." };
+    if (insp.state !== "held") {
+      return {
+        id,
+        status: "warning",
+        message: `Unrecognized state lock (${describeLockOwner(insp)}). Confirm no Catenext process is using it before manual recovery.`,
+      };
     }
+    const owner = describeLockOwner(insp);
+    if (insp.identity === "not_running") {
+      return {
+        id,
+        status: "warning",
+        message: `Stale state lock: ${owner}. Normal CLI writes recover it; or run \`catenext unlock\` in your own terminal.`,
+      };
+    }
+    return insp.ageMs >= LOCK_AGE_MS
+      ? {
+          id,
+          status: "warning",
+          message: `State lock is old: ${owner}. ${lockNextStep(insp)}`,
+        }
+      : { id, status: "ok", message: `State lock held: ${owner}.` };
   } catch {
     return {
       id,
@@ -131,8 +118,47 @@ async function checkIntegrity(file: string, handle: FileHandle): Promise<Finding
       );
 }
 
-export async function checkSqlite(file: string, fix: boolean): Promise<Finding[]> {
-  const checks: Finding[] = [await checkLock(`${file}.lock`)];
+/**
+ * win32 stand-in for the 0600 check (read-only; doctor never rewrites ACLs). Broad access is a
+ * warning with the exact icacls command; an icacls failure is a warning, never an error.
+ */
+function checkWin32Acl(target: string, kind: StateAclKind, perm: StatePermissionOptions): Finding {
+  const id = kind === "file" ? "sqlite.permissions" : "sqlite.dir_permissions";
+  const what = kind === "file" ? "SQLite state file" : "SQLite state directory";
+  const report = inspectWin32Acl(target, kind, perm.aclProbe);
+  if (report.status === "ok") {
+    return finding(
+      id,
+      "ok",
+      `${what} ACL is limited to the current user, SYSTEM and Administrators.`,
+    );
+  }
+  if (report.status === "broad") {
+    return finding(
+      id,
+      "warning",
+      `${what} ACL also grants ${describeBroadPrincipals(report.principals)}. Restrict it (cmd.exe): ${win32AclRemediation(target, kind, report.user)}`,
+    );
+  }
+  return finding(
+    id,
+    "warning",
+    `Could not inspect the ${what} ACL with icacls. Check it manually: icacls "${target}"`,
+  );
+}
+
+export interface CheckSqliteOptions extends StatePermissionOptions {
+  /** Injectable lock-owner probes (tests): process identity, clock, liveness. */
+  lock?: InspectLockOptions;
+}
+
+export async function checkSqlite(
+  file: string,
+  fix: boolean,
+  options: CheckSqliteOptions = {},
+): Promise<Finding[]> {
+  const win32 = (options.platform ?? process.platform) === "win32";
+  const checks: Finding[] = [await checkLock(`${file}.lock`, options.lock)];
   try {
     const stat = await statIfPresent(file);
     if (!stat)
@@ -167,8 +193,11 @@ export async function checkSqlite(file: string, fix: boolean): Promise<Finding[]
           : "SQLite header does not declare WAL mode. Normal Catenext writes enable WAL.",
       });
       const id = "sqlite.permissions";
-      const modeOk = process.platform === "win32" || (stat.mode & 0o7777) === 0o600;
-      if (modeOk) {
+      const modeOk = (stat.mode & 0o7777) === 0o600;
+      if (win32) {
+        checks.push(checkWin32Acl(file, "file", options));
+        checks.push(checkWin32Acl(dirname(file), "directory", options));
+      } else if (modeOk) {
         checks.push({
           id,
           status: "ok",
@@ -211,11 +240,7 @@ export async function checkSqlite(file: string, fix: boolean): Promise<Finding[]
       }
       for (const suffix of ["-wal", "-shm", "-journal"]) {
         const sidecar = await statIfPresent(file + suffix);
-        if (
-          sidecar &&
-          (!plainFile(sidecar) ||
-            (process.platform !== "win32" && (sidecar.mode & 0o7777) !== 0o600))
-        ) {
+        if (sidecar && (!plainFile(sidecar) || (!win32 && (sidecar.mode & 0o7777) !== 0o600))) {
           checks.push({
             id: "sqlite.sidecar_permissions",
             status: "error",

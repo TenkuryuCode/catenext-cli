@@ -14,6 +14,7 @@ import {
   symbolSearch,
 } from "../db/graph-index.js";
 import { openDatabaseAt } from "../db/open.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -203,7 +204,7 @@ describe("graphNeighbors query, freshness & micro-reindex", () => {
         ),
       );
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 
@@ -429,7 +430,7 @@ describe("microReindexModifiedFiles", () => {
       ]);
       expect(symlinkedDir.applied).toBe(false);
     } finally {
-      await rm(outsideDir, { recursive: true, force: true });
+      await rmTemp(outsideDir);
     }
   });
 });

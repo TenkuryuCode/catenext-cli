@@ -1,22 +1,25 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, type Stats } from "node:fs";
-import { link, lstat, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, readFile, rmdir, writeFile } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { type Win32Exec, win32PowerShellPath } from "../commands/approval-host.js";
 import { LocalServiceError } from "../core/errors.js";
+import { renameWithRetry, rmWithRetry, unlinkWithRetry, withFsRetry } from "../core/fs-retry.js";
+import { toPosix } from "../core/paths.js";
 import { dbHasProjects, getSchemaVersion, legacyStateJsonPath } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
 import { SCHEMA_VERSION } from "./schema.js";
 
-export const DEFAULT_LOCK_TIMEOUT_MS = 5000;
+export const DEFAULT_LOCK_TIMEOUT_MS = process.platform === "win32" ? 15_000 : 5000;
 export const DEFAULT_STALE_LOCK_MS = 30_000;
 const CORRUPT_LOCK_GRACE_MS = 500;
 
 export interface LockMetadata {
   pid: number;
   startedAt: string;
-  /** Owner process start identity (Linux: /proc starttime ticks; else `ps lstart`); absent in legacy locks. */
+  /** Owner process start identity (Linux: /proc starttime ticks; win32: CIM CreationDate; else `ps lstart`); absent in legacy locks. */
   procStart?: string;
   /** Short hash of the owner process command line; absent in legacy locks / when unavailable. */
   procCmd?: string;
@@ -65,8 +68,99 @@ function psField(field: string, pid: number): string | null {
   }
 }
 
+/** Hard cap for the single-PID CIM probe; a slower probe counts as a failure (lock kept). */
+export const WIN32_PROBE_TIMEOUT_MS = 2000;
+/** How long a probe result (success or failure) is reused for the same PID. */
+const WIN32_PROBE_CACHE_MS = 10_000;
+/** A lock younger than this (by its own startedAt) cannot be a crashed owner's PID reuse. */
+const FRESH_LOCK_GRACE_MS = 1000;
+
+const win32LockExec: Win32Exec = (file, args) =>
+  spawnSync(file, [...args], {
+    encoding: "utf8",
+    timeout: WIN32_PROBE_TIMEOUT_MS,
+    windowsHide: true,
+    shell: false,
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+
+/**
+ * PowerShell script for ONE process. `pid` must be a positive safe integer and is formatted by
+ * us (never a raw string), so nothing untrusted reaches the script. Prints the CreationDate as
+ * FILETIME UTC (decimal), or nothing when the PID has no row.
+ */
+export function win32PidQueryScript(pid: number): string {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new RangeError("invalid pid");
+  return [
+    "$ErrorActionPreference='Stop'",
+    `$p=Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${pid.toString(10)}" -Property ProcessId,CreationDate`,
+    "if ($p -and $p.CreationDate) { [Console]::Out.Write($p.CreationDate.ToFileTimeUtc()) }",
+  ].join("; ");
+}
+
+/** Arguments for the single-PID query (`-EncodedCommand` avoids any command-line quoting). */
+export function win32PidQueryArgs(pid: number): string[] {
+  return [
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-EncodedCommand",
+    Buffer.from(win32PidQueryScript(pid), "utf16le").toString("base64"),
+  ];
+}
+
+const win32ProbeCache = new Map<number, { at: number; info: ProcessInfo | null }>();
+
+/** Test hook: forget cached win32 probe results. */
+export function clearWin32ProbeCache(): void {
+  win32ProbeCache.clear();
+}
+
+function probeWin32Pid(pid: number, exec: Win32Exec, env: NodeJS.ProcessEnv): ProcessInfo | null {
+  const file = win32PowerShellPath(env);
+  if (!file || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  let res: ReturnType<Win32Exec>;
+  try {
+    res = exec(file, win32PidQueryArgs(pid));
+  } catch {
+    return null;
+  }
+  if (res.error || res.status !== 0 || typeof res.stdout !== "string") return null;
+  const started = res.stdout.replace(/^﻿/, "").trim();
+  if (!/^\d{1,20}$/.test(started)) return null;
+  return { start: `win:${started}`, cmd: null };
+}
+
+/**
+ * win32 owner identity: the CreationDate (FILETIME) of exactly one PID via a CIM query filtered
+ * on that PID (no full process table; no shell; absolute powershell.exe; <= 2 s). Results,
+ * including failures, are cached per PID for a short time so lock waiters do not respawn
+ * PowerShell on every poll. Null when unreadable/timed out or the PID has no row/start, so callers
+ * keep the PID-liveness rule and never steal a live lock on a probe failure.
+ */
+export function win32ProcessInfo(
+  pid: number,
+  exec: Win32Exec = win32LockExec,
+  env: NodeJS.ProcessEnv = process.env,
+  now: number = Date.now(),
+): ProcessInfo | null {
+  const cached = win32ProbeCache.get(pid);
+  if (cached && now - cached.at >= 0 && now - cached.at < WIN32_PROBE_CACHE_MS) {
+    return cached.info;
+  }
+  const info = probeWin32Pid(pid, exec, env);
+  win32ProbeCache.set(pid, { at: now, info });
+  return info;
+}
+
 export const defaultProcessInfo: ProcessInfoFn = (pid) => {
-  if (process.platform === "win32") return null;
+  if (process.platform === "win32") {
+    if (process.env.CATENEXT_TEST_SKIP_WIN32_PROBES === "1") return null;
+    return win32ProcessInfo(pid);
+  }
   if (process.platform === "linux") {
     try {
       const ticks = parseProcStatStartTicks(readFileSync(`/proc/${pid}/stat`, "utf8"));
@@ -162,7 +256,12 @@ function isLockContentStale(
   // PID reuse: a live PID whose start time or command differs from the recorded owner is a
   // different process (the command check covers same-second reuse where lstart ties). Legacy locks
   // (no identity fields) and unknown current values keep the PID-only rule.
-  if (parsed.procStart || parsed.procCmd) {
+  // A lock created moments ago by a live PID is simply contended, not a reused PID: skip the
+  // (possibly slow) identity probe while merely waiting on a fresh lock.
+  const createdAt = Date.parse(parsed.startedAt);
+  const fresh =
+    Number.isFinite(createdAt) && now - createdAt >= 0 && now - createdAt < FRESH_LOCK_GRACE_MS;
+  if (!fresh && (parsed.procStart || parsed.procCmd)) {
     const current = processInfo(parsed.pid);
     if (current) {
       if (parsed.procStart && current.start !== null && current.start !== parsed.procStart) {
@@ -174,9 +273,122 @@ function isLockContentStale(
   return false;
 }
 
+/** Owner identity status shown to humans (never used to steal a lock from a live owner). */
+export type LockIdentity = "verified" | "unverifiable" | "not_running";
+
+export type LockInspection =
+  | { state: "missing" }
+  /** Not a regular single-link file, too large, or unreadable: never touched automatically. */
+  | { state: "unsafe" }
+  /** Regular file whose content is not valid lock metadata. */
+  | { state: "corrupt" }
+  | {
+      state: "held";
+      pid: number;
+      startedAt: string;
+      /** Milliseconds since `startedAt` (0 when the clock is behind). */
+      ageMs: number;
+      identity: LockIdentity;
+      /** True when the PID is alive but belongs to a different process than the recorded owner. */
+      pidReused: boolean;
+    };
+
+export interface InspectLockOptions {
+  processInfo?: ProcessInfoFn;
+  now?: number;
+  isAlive?: (pid: number) => boolean;
+}
+
+/**
+ * Read-only lock inspection. identity: `not_running` when the PID is gone or was reused by another
+ * process; `verified` when the recorded start/command identity was compared and matches;
+ * `unverifiable` when the PID is alive but identity cannot be confirmed (legacy lock, probe failure).
+ */
+export async function inspectLock(
+  lockPath: string,
+  options: InspectLockOptions = {},
+): Promise<LockInspection> {
+  let st: Stats;
+  try {
+    st = await lstat(lockPath);
+  } catch (error) {
+    return hasCode(error, "ENOENT") ? { state: "missing" } : { state: "unsafe" };
+  }
+  if (!st.isFile() || st.nlink !== 1 || st.size > 4096) return { state: "unsafe" };
+  let raw: string;
+  try {
+    raw = await readFile(lockPath, "utf8");
+  } catch (error) {
+    return hasCode(error, "ENOENT") ? { state: "missing" } : { state: "unsafe" };
+  }
+  const meta = parseLockMetadata(raw);
+  if (!meta || meta.pid > 0x7fffffff || !Number.isFinite(Date.parse(meta.startedAt))) {
+    return { state: "corrupt" };
+  }
+  const now = options.now ?? Date.now();
+  const ageMs = Math.max(0, now - Date.parse(meta.startedAt));
+  const base = { state: "held", pid: meta.pid, startedAt: meta.startedAt, ageMs } as const;
+  if (!(options.isAlive ?? isPidAlive)(meta.pid)) {
+    return { ...base, identity: "not_running", pidReused: false };
+  }
+  let identity: LockIdentity = "unverifiable";
+  if (meta.procStart || meta.procCmd) {
+    const current = (options.processInfo ?? defaultProcessInfo)(meta.pid);
+    if (current) {
+      const startMismatch =
+        meta.procStart !== undefined && current.start !== null && current.start !== meta.procStart;
+      const cmdMismatch =
+        meta.procCmd !== undefined && current.cmd !== null && current.cmd !== meta.procCmd;
+      if (startMismatch || cmdMismatch)
+        return { ...base, identity: "not_running", pidReused: true };
+      const startOk = meta.procStart !== undefined && current.start === meta.procStart;
+      const cmdOk = meta.procCmd !== undefined && current.cmd === meta.procCmd;
+      if (startOk || cmdOk) identity = "verified";
+    }
+  }
+  return { ...base, identity, pidReused: false };
+}
+
+export function formatLockAge(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+const IDENTITY_TEXT: Record<LockIdentity, string> = {
+  verified: "owner alive and verified",
+  unverifiable: "owner alive but unverifiable",
+  not_running: "owner not running",
+};
+
+/** One-line owner description shared by the state_busy error, doctor and `catenext unlock`. */
+export function describeLockOwner(insp: LockInspection): string {
+  if (insp.state === "missing") return "no lock file";
+  if (insp.state === "unsafe") return "lock is not a regular readable file";
+  if (insp.state === "corrupt") return "lock content is unreadable (no owner recorded)";
+  const status = insp.pidReused
+    ? "owner not running (PID reused by another process)"
+    : IDENTITY_TEXT[insp.identity];
+  return `PID ${insp.pid}, held for ${formatLockAge(insp.ageMs)}, ${status}`;
+}
+
+/** Safe next step for a held lock. */
+export function lockNextStep(insp: LockInspection): string {
+  if (insp.state === "held" && insp.identity === "verified") {
+    return "The owner is running: wait for it to finish. Do not remove the lock while it is in use.";
+  }
+  return "If you are sure no Catenext process is using this state, run `catenext unlock` in your own terminal.";
+}
+
 async function tryCreateLockFile(lockPath: string, payload: string): Promise<boolean> {
   try {
-    await writeFile(lockPath, payload, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    await withFsRetry(() =>
+      writeFile(lockPath, payload, { encoding: "utf8", flag: "wx", mode: 0o600 }),
+    );
     return true;
   } catch (error) {
     if (hasCode(error, "EEXIST")) return false;
@@ -191,7 +403,7 @@ async function tryRecoverStaleLock(
 ): Promise<boolean> {
   let st: Stats;
   try {
-    st = await lstat(lockPath);
+    st = await withFsRetry(() => lstat(lockPath));
   } catch (error) {
     if (hasCode(error, "ENOENT")) return true;
     throw error;
@@ -222,7 +434,7 @@ async function tryRecoverStaleLock(
 
   let raw: string;
   try {
-    raw = await readFile(lockPath, "utf8");
+    raw = await withFsRetry(() => readFile(lockPath, "utf8"));
   } catch (error) {
     if (hasCode(error, "ENOENT")) return true;
     throw error;
@@ -232,7 +444,7 @@ async function tryRecoverStaleLock(
 
   const reapPath = `${lockPath}.reap.${process.pid}.${randomUUID()}`;
   try {
-    await rename(lockPath, reapPath);
+    await renameWithRetry(lockPath, reapPath);
   } catch (error) {
     if (hasCode(error, "ENOENT")) return true;
     throw error;
@@ -242,7 +454,7 @@ async function tryRecoverStaleLock(
     const reapedRaw = await readFile(reapPath, "utf8");
     const reapedStat = await lstat(reapPath);
     if (isLockContentStale(reapedRaw, reapedStat.mtimeMs, staleLockMs, processInfo)) {
-      await rm(reapPath, { force: true });
+      await rmWithRetry(reapPath, { force: true });
       return true;
     }
     // Another process replaced the stale lock with a live one right before rename: restore it.
@@ -251,10 +463,10 @@ async function tryRecoverStaleLock(
     } catch {
       /* ignore if another process already recreated lockPath */
     }
-    await rm(reapPath, { force: true });
+    await rmWithRetry(reapPath, { force: true });
     return false;
   } catch (error) {
-    await rm(reapPath, { force: true });
+    await rmWithRetry(reapPath, { force: true });
     if (hasCode(error, "ENOENT")) return true;
     throw error;
   }
@@ -266,8 +478,8 @@ export async function acquireLock(
   staleLockMs: number,
   processInfo: ProcessInfoFn = defaultProcessInfo,
 ): Promise<LockMetadata> {
-  const start = performance.now();
   const info = currentProcInfo(processInfo);
+  const start = performance.now();
   while (true) {
     const meta: LockMetadata = {
       pid: process.pid,
@@ -282,9 +494,17 @@ export async function acquireLock(
     if (recovered) continue;
 
     if (performance.now() - start >= lockTimeoutMs) {
+      let detail = "";
+      try {
+        const insp = await inspectLock(lockPath, { processInfo });
+        detail = ` Lock owner: ${describeLockOwner(insp)}. Run \`catenext doctor\` for details. ${lockNextStep(insp)}`;
+      } catch {
+        detail =
+          " Run `catenext doctor` for details, then `catenext unlock` if no process uses this state.";
+      }
       throw new LocalServiceError(
         "state_busy",
-        `Catenext state is locked (${lockPath}). If no CLI/MCP process is using this DB, remove the lock file and retry.`,
+        `Catenext state is locked (${toPosix(lockPath)}).${detail}`,
       );
     }
     await delay(20 + Math.floor(Math.random() * 30));
@@ -303,7 +523,7 @@ export async function releaseLock(lockPath: string, owner: LockMetadata): Promis
     return;
   }
   try {
-    await unlink(lockPath);
+    await unlinkWithRetry(lockPath);
   } catch (error) {
     if (!hasCode(error, "ENOENT")) throw error;
   }

@@ -7,7 +7,8 @@ import {
   type SkillCatalogResult,
 } from "../skills/index.js";
 import { checkBadge, createStyler, type Styler } from "../ui/index.js";
-import type { FileChange } from "./index.js";
+import type { DriftKind, SetupDriftPlan } from "./drift.js";
+import { type FileChange, renderDiff } from "./index.js";
 import { type FileEdit, summarize } from "./maintenance.js";
 import { type PersonaSeedMode, personasForSeed } from "./seed.js";
 
@@ -55,6 +56,43 @@ export async function planInitDryRunPreview(opts: {
     skipped: sub.skipped,
     skillCatalog,
   };
+}
+
+const KIND_MARK: Record<DriftKind, string> = { add: "+", change: "~", retire: "-", user: "!" };
+
+/** Full per-file preview: header, entry list (+ ~ - !) and unified diff for every file. */
+export function renderSetupDriftPlan(
+  plan: SetupDriftPlan,
+  styler: Styler = createStyler(),
+): string[] {
+  const lines: string[] = [];
+  if (plan.staleVersions.length > 0) {
+    const cli = plan.cliVersion ? `, CLI sekarang v${plan.cliVersion}` : "";
+    lines.push(
+      styler.yellow(`Setup lama terdeteksi (stub dibuat v${plan.staleVersions.join(", v")}${cli})`),
+    );
+    lines.push("");
+  }
+  const paint = (kind: DriftKind, text: string): string =>
+    kind === "add"
+      ? styler.green(text)
+      : kind === "change"
+        ? styler.yellow(text)
+        : kind === "retire"
+          ? styler.red(text)
+          : styler.dim(text);
+  for (const file of plan.files) {
+    const verb =
+      file.action === "create" ? "dibuat" : file.action === "delete" ? "dihapus" : "diubah";
+    lines.push(styler.bold(`${file.path} (${verb})`));
+    for (const entry of file.entries) {
+      const note = entry.kind === "user" ? " (milik pengguna, tidak disentuh)" : "";
+      lines.push(`  ${paint(entry.kind, `${KIND_MARK[entry.kind]} ${entry.label}${note}`)}`);
+    }
+    lines.push(renderDiff([{ path: file.path, before: file.before, after: file.after }]).trimEnd());
+    lines.push("");
+  }
+  return lines;
 }
 
 export function formatInitDryRunPreview(

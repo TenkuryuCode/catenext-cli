@@ -1,4 +1,4 @@
-import { readFile, rename } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -20,6 +20,7 @@ import {
 } from "@catenext/shared";
 import { z } from "zod";
 import { LocalServiceError } from "../core/errors.js";
+import { renameWithRetry } from "../core/fs-retry.js";
 import {
   hasCodeSearchFts,
   hasEpicSummaryFts,
@@ -322,7 +323,7 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
 
   const bak = `${jsonPath}.bak`;
   try {
-    await rename(jsonPath, bak);
+    await renameWithRetry(jsonPath, bak);
   } catch (error) {
     if (!hasCode(error, "ENOENT")) throw error;
   }

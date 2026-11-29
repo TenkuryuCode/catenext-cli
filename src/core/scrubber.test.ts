@@ -354,3 +354,84 @@ describe("URL credentials in exempted (skip-key) fields", () => {
     expect(scrubDeep({ path: value }, DEFAULT_SCRUB_SKIP_KEYS).value.path).toBe(value);
   });
 });
+
+describe("Windows / Azure secret forms", () => {
+  // Obviously fake fixtures; built from parts so no realistic secret literal sits in source.
+  const fakeB64 = `${["FAKEfake", "0000TEST", "1111fixture", "notarealkey"].join("")}==`;
+  const fakeSig = "FAKEsig%2Bnot%2Freal0000TEST%3D";
+
+  it.each([
+    [
+      "azure_key",
+      `DefaultEndpointsProtocol=https;AccountName=devstore;AccountKey=${fakeB64};EndpointSuffix=core.windows.net`,
+      fakeB64,
+      "AccountName=devstore;AccountKey=[REDACTED:azure_key];EndpointSuffix=core.windows.net",
+    ],
+    [
+      "azure_key",
+      `Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=${fakeB64}`,
+      fakeB64,
+      "SharedAccessKeyName=Root;SharedAccessKey=[REDACTED:azure_key]",
+    ],
+    [
+      "azure_sas",
+      `https://devstore.blob.core.windows.net/c/x.txt?sv=2022-11-02&sp=r&se=2030-01-01&sig=${fakeSig}&spr=https`,
+      fakeSig,
+      "&sig=[REDACTED:azure_sas]&spr=https",
+    ],
+    [
+      "cmdkey_password",
+      "cmdkey /generic:TERMSRV/devbox /user:tester /pass:FakePass-0000",
+      "FakePass-0000",
+      "/user:tester /pass:[REDACTED:cmdkey_password]",
+    ],
+    [
+      "cmdkey_password",
+      'cmdkey /add:devbox /user:tester /pass:"fake pass 0000"',
+      "fake pass 0000",
+      "/pass:[REDACTED:cmdkey_password]",
+    ],
+    [
+      "net_use_password",
+      "net use Z: \\\\devbox\\share FakePass-0000 /user:DEV\\tester /persistent:no",
+      "FakePass-0000",
+      "\\\\devbox\\share [REDACTED:net_use_password] /user:DEV\\tester /persistent:no",
+    ],
+    [
+      "net_use_password",
+      "net use \\\\devbox\\share /user:tester FakePass-0000",
+      "FakePass-0000",
+      "/user:tester [REDACTED:net_use_password]",
+    ],
+  ])("redacts %s in %s", (kind, input, secret, expected) => {
+    const counts: Record<string, number> = {};
+    const out = scrubText(input, counts);
+    expect(out).not.toContain(secret);
+    expect(out).toContain(expected);
+    expect(counts[kind]).toBe(1);
+  });
+
+  it("does not redact ordinary prose or non-secret Windows commands", () => {
+    const prose = [
+      "The signature check failed; add a sig to the email signature.",
+      "sig=short and Signature=Verified are fine.",
+      "AccountKey rotation is documented; AccountName=devstore is public.",
+      "Run cmdkey /list to see stored credentials.",
+      "net use Z: \\\\devbox\\share /user:tester /persistent:no",
+      "net use * /delete",
+      "We use net use to map drives.",
+    ].join("\n");
+    const counts: Record<string, number> = {};
+    expect(scrubText(prose, counts)).toBe(prose);
+    expect(counts).toEqual({});
+  });
+
+  it("is idempotent and stays fast on large adversarial input", () => {
+    const once = scrubText(`AccountKey=${fakeB64} sig=${fakeSig} cmdkey /pass:FakePass-0000`);
+    expect(scrubText(once)).toBe(once);
+    const big = `${"cmdkey net use \\\\a\\b sig= AccountKey= ".repeat(20_000)}x`;
+    const start = performance.now();
+    scrubText(big);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+});

@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { checkoutPathKey, parseLinkedRunWorktrees } from "./git.js";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { clearBinCache, resolveBin } from "../core/bin-resolve.js";
+import { LocalServiceError } from "../core/errors.js";
+import { savePath, setPath } from "../test-helpers/env-path.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { checkoutPathKey, fullSha, localCommit, parseLinkedRunWorktrees } from "./git.js";
 
 describe("checkoutPathKey win32 forms", () => {
   it("equates forward-slash Git porcelain paths with backslash Node paths", () => {
@@ -100,5 +109,60 @@ describe("parseLinkedRunWorktrees win32 porcelain fixtures", () => {
       { path: "D:/wt-a", branch, prunable: false },
       { path: "D:/wt-other", branch: other, prunable: true },
     ]);
+  });
+});
+
+describe("epic-run git: a git planted in the checkout is never executed", () => {
+  const restorePath = savePath();
+  const roots: string[] = [];
+
+  afterEach(async () => {
+    restorePath();
+    clearBinCache();
+    await Promise.all(roots.splice(0).map((r) => rmTemp(r)));
+  });
+
+  /** Real repo on `main` with a planted git (git.cmd/.bat on Windows) in its root. */
+  async function plantedRepo(realGit: string): Promise<{ root: string; marker: string }> {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "catenext-epic-planted-")));
+    roots.push(root);
+    const run = (...args: string[]) =>
+      execFileSync(realGit, ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
+        cwd: root,
+        stdio: "ignore",
+      });
+    run("init", "-q", "-b", "main");
+    await writeFile(join(root, "README.md"), "x\n");
+    run("add", "README.md");
+    run("-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
+    const marker = join(root, "PLANTED_RAN");
+    if (process.platform === "win32") {
+      for (const ext of [".cmd", ".bat"]) {
+        await writeFile(join(root, `git${ext}`), `@echo off\r\necho x> "${marker}"\r\n`);
+      }
+    } else {
+      await writeFile(join(root, "git"), `#!/bin/sh\ntouch "${marker}"\necho planted\n`);
+      await chmod(join(root, "git"), 0o755);
+    }
+    return { root, marker };
+  }
+
+  it("localCommit uses the PATH git even when the checkout and '.' come first on PATH", async () => {
+    const realGit = resolveBin("git");
+    expect(realGit).not.toBeNull();
+    const { root, marker } = await plantedRepo(realGit as string);
+    setPath([root, ".", dirname(realGit as string)].join(delimiter));
+    clearBinCache();
+    expect(localCommit(root, "main")).toMatch(fullSha);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("fails closed (run_git) instead of running a planted git when PATH has only the checkout", async () => {
+    const realGit = resolveBin("git");
+    const { root, marker } = await plantedRepo(realGit as string);
+    setPath([root, "."].join(delimiter));
+    clearBinCache();
+    expect(() => localCommit(root, "main")).toThrow(LocalServiceError);
+    expect(existsSync(marker)).toBe(false);
   });
 });

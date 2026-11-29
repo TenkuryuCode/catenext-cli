@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveBin } from "../core/bin-resolve.js";
 import { scrubText } from "../core/scrubber.js";
 import {
   cleanGitEnv,
@@ -11,7 +12,7 @@ import type { WorktreeMergeConflict } from "./types.js";
 
 const exec = promisify(execFile);
 const MAX_MERGE_DRY_RUN_PAIRS = 20;
-const MERGE_DRY_RUN_TIMEOUT_MS = 2500;
+const MERGE_DRY_RUN_TIMEOUT_MS = process.platform === "win32" ? 10_000 : 5_000;
 const MAX_REPORTED_CONFLICTS = 50;
 
 export async function runMergeTreeDryRun(
@@ -22,10 +23,14 @@ export async function runMergeTreeDryRun(
 ): Promise<string[] | null> {
   if (!isValidCommitSha(commitA) || !isValidCommitSha(commitB)) return null;
   signal?.throwIfAborted();
+  const env = cleanGitEnv();
+  // Missing git keeps the old "no dry-run result" behaviour instead of throwing.
+  const git = resolveBin("git", { cwd, env, exclude: [cwd] });
+  if (!git) return null;
   const timeout = AbortSignal.timeout(MERGE_DRY_RUN_TIMEOUT_MS);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const child = exec(
-    "git",
+    git,
     [
       "--no-optional-locks",
       "merge-tree",
@@ -39,7 +44,8 @@ export async function runMergeTreeDryRun(
     ],
     {
       cwd,
-      env: cleanGitEnv(),
+      env,
+      shell: false,
       encoding: "utf8",
       signal: combinedSignal,
       killSignal: "SIGKILL",

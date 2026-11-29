@@ -1,6 +1,13 @@
+import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { PlatformId } from "@catenext/shared";
-import { hasVersionedSegment, stableNodeCommand, stableScriptPath } from "../core/node-command.js";
+import {
+  hasVersionedSegment,
+  isCmdShim,
+  stableNodeCommand,
+  stableScriptPath,
+} from "../core/node-command.js";
+import { samePath } from "../core/paths.js";
 import { CURSOR_WORKSPACE_FOLDER } from "../platforms/cursor.js";
 import { PLATFORM_ADAPTERS } from "../platforms/index.js";
 import type { ClientAdapter } from "../platforms/types.js";
@@ -52,16 +59,55 @@ export async function selectedAdapters(
   return out;
 }
 
+/** Correct `--mcp-command` / `--mcp-arg` example (no shell is ever invoked). */
+export const MCP_LAUNCHER_EXAMPLE =
+  '--mcp-command "C:\\Program Files\\nodejs\\node.exe" --mcp-arg "C:\\Users\\Jo Doe\\catenext\\dist\\index.js"';
+
+/**
+ * Build the launcher from `--mcp-command` (one program, taken verbatim so paths with spaces
+ * survive) plus repeatable `--mcp-arg`. Never splits on whitespace and never uses a shell.
+ * Legacy "prog arg ..." strings are rejected with a corrective hint unless the whole value is
+ * an existing file.
+ */
+export function parseMcpLauncher(
+  command: string | undefined,
+  args: readonly string[] = [],
+  exists: (path: string) => boolean = existsSync,
+): McpServerEntry | undefined {
+  const program = command?.trim();
+  if (!program) {
+    if (args.length > 0) throw new McpConfigError("--mcp-arg butuh --mcp-command.");
+    return undefined;
+  }
+  if (args.length === 0 && /\s/.test(program) && !exists(program)) {
+    throw new McpConfigError(
+      `--mcp-command "${program}" mengandung spasi tetapi bukan file yang ada. ` +
+        `Beri satu program saja dan argumennya lewat --mcp-arg. Contoh: ${MCP_LAUNCHER_EXAMPLE}`,
+    );
+  }
+  return { command: program, args: [...args] };
+}
+
 export function scopedEntry(
   root: string,
   adapter: ClientAdapter,
   base: McpServerEntry,
   role: McpRole = "orchestrator",
   platform: PlatformId | undefined = adapter.ids[0],
+  hostPlatform: NodeJS.Platform = process.platform,
+  /** True when `base` is an existing user entry being kept: shims are tolerated (doctor warns). */
+  keepExistingLauncher = false,
 ): McpServerEntry {
   const result = stdioEntry(base.command, base.args);
   if (!result || [result.command, ...result.args].some((value) => value.includes("\0"))) {
     throw new McpConfigError("Perintah MCP harus berupa program dan daftar argumen tanpa NUL.");
+  }
+  if (!keepExistingLauncher && isCmdShim(result.command, hostPlatform)) {
+    throw new McpConfigError(
+      `Perintah MCP "${result.command}" adalah shim .cmd/.bat yang tidak bisa dijalankan klien MCP tanpa shell. ` +
+        "Pakai path absolut node.exe diikuti path skrip catenext, bukan shim npm. " +
+        `Contoh: ${MCP_LAUNCHER_EXAMPLE}`,
+    );
   }
   const command = hasVersionedSegment(result.command)
     ? stableNodeCommand(result.command, process.env.PATH)
@@ -93,7 +139,7 @@ export function entryMatchesRoot(
   const target = entry.args.at(-1);
   return (
     !!target &&
-    (target === adapter.workspaceToken || (isAbsolute(target) && resolve(target) === resolve(root)))
+    (target === adapter.workspaceToken || (isAbsolute(target) && samePath(target, root)))
   );
 }
 

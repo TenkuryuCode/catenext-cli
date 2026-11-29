@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LocalServiceError } from "../core/errors.js";
 import type { LocalTask } from "../core/state.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { legacyStateJsonPath } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
 import { loadDocument, loadTask, saveDocumentRow, saveTask } from "./project-codec.js";
@@ -65,7 +66,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  await rmTemp(dir);
 });
 
 describe("openDatabaseAt WAL & readOnly mode", () => {

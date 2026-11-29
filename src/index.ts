@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { registerApproveCommand } from "./commands/approve.js";
 import { registerEpicCommands } from "./commands/epic.js";
 import { registerInitCommand } from "./commands/init.js";
 import { registerInspectCommands } from "./commands/inspect.js";
@@ -13,6 +14,7 @@ import {
   registerNextClaimCommands,
   registerTaskCommands,
 } from "./commands/task.js";
+import { registerUnlockCommand } from "./commands/unlock.js";
 import { registerWorktreeCommands } from "./commands/worktree.js";
 import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
 import { checkpointDatabaseFile } from "./db/open.js";
@@ -37,6 +39,8 @@ registerNextClaimCommands(program);
 registerWorktreeCommands(program);
 registerHandoffCommands(program);
 registerReviewCommands(program);
+registerApproveCommand(program);
+registerUnlockCommand(program);
 registerSkillCommands(program);
 registerOpsCommands(program, VERSION);
 

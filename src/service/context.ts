@@ -3,6 +3,7 @@ import { chmod } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, posix, resolve, win32 } from "node:path";
 import type { ContextSection, McpToolOutput } from "@catenext/shared";
+import { samePath, stripWin32Namespace, toPosix } from "../core/paths.js";
 import type { LocalTask } from "../core/state.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
 import type { GraphRootDir } from "../db/graph-summary.js";
@@ -179,6 +180,56 @@ function defaultRealpath(p: string): string {
   return realpathSync.native(p);
 }
 
+/** Win32 reserved DOS device names (any extension); a path segment named so opens a device. */
+const WIN32_DEVICE_NAME =
+  /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
+
+/**
+ * Pure string classification of paths that must never reach the filesystem: Win32 device
+ * namespaces (`\\?\`, `\\.\`, NT `\??\`) and UNC network paths (`\\host\share`, admin
+ * shares such as `\\host\C$`, `\\wsl$\...`, WebDAV), in backslash, forward-slash or mixed
+ * form. Touching a UNC path makes Windows authenticate to the host (NTLM hash leak), so
+ * this is evaluated on every platform: a registered root may be shared with Windows users.
+ */
+export function nonLocalPathKind(input: string): "device" | "unc" | null {
+  const s = toPosix(input.trimStart());
+  if (/^\/\/[?.](\/|$)/.test(s) || /^\/\?\?(\/|$)/.test(s)) return "device";
+  if (s.startsWith("//")) return "unc";
+  return null;
+}
+
+/**
+ * Refuse device-namespace and UNC/network paths using string logic only, before any
+ * filesystem call. The message names the form, never the (untrusted) path itself.
+ */
+export function assertLocalRootPath(
+  input: string,
+  options: Pick<RootPolicyEnv, "platform"> = {},
+): void {
+  const kind = nonLocalPathKind(input);
+  if (kind === "device") {
+    fail(
+      "permission_denied",
+      "Root path must be a local directory: device-namespace paths (\\\\?\\, \\\\.\\, \\??\\) are not allowed.",
+    );
+  }
+  if (kind === "unc") {
+    fail(
+      "permission_denied",
+      "Root path must be a local directory: UNC/network share paths (\\\\host\\share) are not allowed.",
+    );
+  }
+  if ((options.platform ?? process.platform) === "win32") {
+    if (
+      toPosix(input)
+        .split("/")
+        .some((seg) => WIN32_DEVICE_NAME.test(seg.replace(/[ .]+$/, "")))
+    ) {
+      fail("permission_denied", "Root path must not contain a reserved Windows device name.");
+    }
+  }
+}
+
 /**
  * Pure path policy (no existence requirement): refuse filesystem roots, $HOME and its
  * ancestors, credential stores and OS directories. Runs before any existence check so the
@@ -191,9 +242,13 @@ export function assertRootPathPolicy(path: string, options: string | RootPolicyE
   const p = isWin ? win32 : posix;
   const env = opts.env ?? process.env;
   const realpath = opts.realpath ?? defaultRealpath;
+  // String-only gate first: device/UNC paths never reach realpath (or any other fs call).
+  assertLocalRootPath(path, { platform });
   const foldCase = isWin || platform === "darwin";
   const norm = (s: string) => (foldCase ? s.toLowerCase() : s);
   const canon = (s: string) => {
+    // Never canonicalize network/device forms (e.g. a roaming %APPDATA% on a share).
+    if (nonLocalPathKind(s)) return s;
     try {
       return realpath(s);
     } catch {
@@ -208,7 +263,10 @@ export function assertRootPathPolicy(path: string, options: string | RootPolicyE
   };
 
   const home = p.resolve(opts.home ?? homedir());
-  const candidates = [...new Set([p.resolve(path), p.resolve(canon(path))])];
+  const canonical = canon(path);
+  // A local path whose canonical form lands on a share (junction/mapped target) is refused too.
+  assertLocalRootPath(stripWin32Namespace(canonical), { platform });
+  const candidates = [...new Set([p.resolve(path), p.resolve(canonical)])];
   const homes = [...new Set([home, p.resolve(canon(home))])];
   const homeDirs = isWin ? [...SENSITIVE_HOME_DIRS, ...WINDOWS_HOME_DIRS] : SENSITIVE_HOME_DIRS;
   const systemDirs = isWin ? windowsSystemDirs(env, home) : POSIX_SYSTEM_DIRS;
@@ -288,7 +346,10 @@ export function manageRoots(
     if (!allowed) fail("permission_denied", "manage_roots requires edit permission.");
   }
   if (input.action === "add") {
-    const path = input.path ? resolve(input.path) : fail("invalid_input", "path required for add");
+    if (!input.path) fail("invalid_input", "path required for add");
+    // Raw input first: POSIX resolve() collapses `//host/share` into `/host/share`.
+    assertLocalRootPath(input.path);
+    const path = resolve(input.path);
     // Sensitivity first: a blocked location reports permission_denied whether or not it exists.
     assertRootPathPolicy(path);
     let lstat: ReturnType<typeof lstatSync>;
@@ -312,7 +373,7 @@ export function manageRoots(
       fail("invalid_input", `Root path must be a directory: ${path}`);
     }
     assertAllowedWorkspaceRoot(path);
-    if (wf.project.workspace_roots.some((root) => root.path === path)) {
+    if (wf.project.workspace_roots.some((root) => samePath(root.path, path))) {
       fail("already_exists", "Root path already registered.");
     }
     if (input.persona) findPersona(wf.project, input.persona);

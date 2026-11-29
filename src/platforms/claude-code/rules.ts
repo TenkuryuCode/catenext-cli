@@ -78,26 +78,25 @@ export const CLAUDE_ALLOW_RULES: readonly string[] = CLAUDE_MCP_SERVERS.flatMap(
   (server) => CLAUDE_SERVER_RULES[server].allow,
 );
 
-/** Exact Bash approval rules moved to local `permissions.ask` (ADR claude-permissions-adr v3 §4). */
+/**
+ * RETIRED: exact Bash approve rules formerly in `permissions.ask`. Approval now happens in the
+ * human's own terminal (`catenext approve`), so these are no longer generated. Kept only so sync
+ * prunes them from existing settings files (see `isManagedAskRule` / `isManagedSharedAskRule`).
+ */
 export const CLAUDE_ASK_BASH_RULES: readonly string[] = [
   "Bash(catenext task approve *)",
   "Bash(catenext review approve *)",
 ];
 
-/** Local `permissions.ask` (catenext 11 + Bash approve 2). */
-export const CLAUDE_ASK_RULES: readonly string[] = [
-  ...CLAUDE_MCP_SERVERS.flatMap((server) => CLAUDE_SERVER_RULES[server].ask),
-  ...CLAUDE_ASK_BASH_RULES,
-];
+/** Local `permissions.ask` (catenext MCP ask rules only; Bash approve rules are retired). */
+export const CLAUDE_ASK_RULES: readonly string[] = CLAUDE_MCP_SERVERS.flatMap(
+  (server) => CLAUDE_SERVER_RULES[server].ask,
+);
 
-/**
- * Shared `.claude/settings.json` `permissions.ask`: the Bash approve rules again, so the host
- * permission prompt also applies where the git-ignored local file is absent (fresh clones,
- * worktrees). Ask beats allow in Claude Code, so a broad user allow cannot silence it.
- */
-export const CLAUDE_SHARED_ASK_RULES: readonly string[] = [...CLAUDE_ASK_BASH_RULES];
+/** Shared `.claude/settings.json` `permissions.ask`: empty now (retired approve rules are pruned). */
+export const CLAUDE_SHARED_ASK_RULES: readonly string[] = [];
 
-/** Shared `ask` managed matcher: only the exact Bash approve rules (MCP rules stay local). */
+/** Shared `ask` managed matcher: only the retired Bash approve rules, so sync removes them. */
 export function isManagedSharedAskRule(rule: string): boolean {
   return CLAUDE_ASK_BASH_RULES.includes(rule);
 }
@@ -151,7 +150,7 @@ export function isManagedPermissionRule(rule: string): boolean {
   return MANAGED_RULE_RE.test(rule);
 }
 
-/** `local.ask` managed matcher: Catenext MCP namespace plus the two exact Bash approve rules. */
+/** `local.ask` managed matcher: Catenext MCP namespace plus the retired Bash approve rules (pruned). */
 export function isManagedAskRule(rule: string): boolean {
   return isManagedPermissionRule(rule) || CLAUDE_ASK_BASH_RULES.includes(rule);
 }

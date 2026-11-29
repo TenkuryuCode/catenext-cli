@@ -1,16 +1,52 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
-const tsxImport = import.meta.resolve("tsx");
 const benchCli = path.resolve(repoRoot, "scripts/benchmark/cli.ts");
 const cliEntry = path.resolve(repoRoot, "apps/cli/dist/index.js");
+
+let bundleDir = "";
+let bundledBenchCli = "";
+
+beforeAll(async () => {
+  if (!existsSync(benchCli)) return;
+  const sharedEntry = [
+    path.resolve(repoRoot, "packages/shared/src/index.ts"),
+    path.resolve(repoRoot, "apps/cli/src/shared/index.ts"),
+  ].find((p) => existsSync(p));
+  bundleDir = await realpath(await mkdtemp(path.join(tmpdir(), "catenext-bench-bundle-")));
+  bundledBenchCli = path.join(bundleDir, "cli.mjs");
+  await build({
+    entryPoints: [
+      benchCli,
+      path.resolve(repoRoot, "scripts/benchmark/micro.ts"),
+      path.resolve(repoRoot, "scripts/benchmark/effectiveness.ts"),
+    ],
+    outdir: bundleDir,
+    outExtension: { ".js": ".mjs" },
+    splitting: true,
+    bundle: true,
+    format: "esm",
+    mainFields: ["module", "main"],
+    platform: "node",
+    target: "node22",
+    ...(sharedEntry ? { alias: { "@catenext/shared": sharedEntry } } : {}),
+    banner: {
+      js: 'import { createRequire as __catenextCreateRequire } from "node:module"; const require = __catenextCreateRequire(import.meta.url);',
+    },
+  });
+});
+
+afterAll(() => rmTemp(bundleDir));
 
 interface SmokeReport {
   suite: string;
@@ -48,17 +84,16 @@ describe("scripts/benchmark smoke suite", () => {
     async () => {
       const tmpOut = await mkdtemp(path.join(tmpdir(), "catenext-smoke-out-"));
       const savedPath = path.join(tmpOut, "baseline.json");
-      const beforeBenchDirs = new Set(
-        (await readdir(tmpdir())).filter((name) => name.startsWith("catenext-bench-")),
-      );
+      // Dedicated temp root for the spawned benchmark CLI so concurrently running test files
+      // (benchmark.test.ts, format.test.ts, context-benchmark.test.ts) cannot pollute the leak check.
+      const isolatedTmp = await mkdtemp(path.join(tmpdir(), "catenext-smoke-tmp-"));
+      const childEnv = { ...process.env, TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp };
 
       try {
         const { stdout } = await execFileAsync(
           process.execPath,
           [
-            "--import",
-            tsxImport,
-            benchCli,
+            bundledBenchCli,
             "--suite",
             "all",
             "--scales",
@@ -71,7 +106,7 @@ describe("scripts/benchmark smoke suite", () => {
             "--save",
             savedPath,
           ],
-          { cwd: repoRoot },
+          { cwd: repoRoot, env: childEnv },
         );
 
         const report = JSON.parse(stdout) as SmokeReport;
@@ -105,9 +140,7 @@ describe("scripts/benchmark smoke suite", () => {
         const { stdout: diffStdout } = await execFileAsync(
           process.execPath,
           [
-            "--import",
-            tsxImport,
-            benchCli,
+            bundledBenchCli,
             "--suite",
             "eval",
             "--scales",
@@ -118,20 +151,21 @@ describe("scripts/benchmark smoke suite", () => {
             "--baseline",
             savedPath,
           ],
-          { cwd: repoRoot },
+          { cwd: repoRoot, env: childEnv },
         );
         const diffReport = JSON.parse(diffStdout) as SmokeReport;
         expect(diffReport.baselineDiff?.deltas.length).toBeGreaterThan(0);
         expect(diffReport.baselineDiff?.regressions).toHaveLength(0);
 
-        const afterBenchDirs = (await readdir(tmpdir())).filter(
-          (name) => name.startsWith("catenext-bench-") && !beforeBenchDirs.has(name),
+        const leaked = (await readdir(isolatedTmp)).filter((name) =>
+          name.startsWith("catenext-bench-"),
         );
-        expect(afterBenchDirs).toEqual([]);
+        expect(leaked).toEqual([]);
       } finally {
-        await rm(tmpOut, { recursive: true, force: true });
+        await rmTemp(tmpOut);
+        await rmTemp(isolatedTmp);
       }
     },
-    30_000,
+    slow(60_000),
   );
 });

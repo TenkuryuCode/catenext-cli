@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema } from "@catenext/shared";
@@ -10,6 +10,7 @@ import {
 } from "../db/graph-index.js";
 import { renderArchitectureMarkdown } from "../db/graph-summary.js";
 import { LocalService } from "../service/index.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -265,7 +266,7 @@ describe("index --summary, --impact, and --force flag matrix", () => {
         expect(outsideForced.edges).toBe(0);
         expect((await readImpact("new")).impacted).toEqual([]);
       } finally {
-        await rm(outsideDir, { recursive: true, force: true });
+        await rmTemp(outsideDir);
       }
     },
   );

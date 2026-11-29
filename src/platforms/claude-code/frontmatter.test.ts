@@ -8,6 +8,7 @@ import {
   renderOrchestratorStub,
   renderSubagent,
 } from "../../agents/subagents.js";
+import { DEFAULT_PERSONAS } from "../../init/seed.js";
 import {
   adel,
   bodyOf,
@@ -43,6 +44,7 @@ describe("claude-code permissions frontmatter (claude-permissions-adr v2 §3)", 
           "---",
           `name: ${alias}`,
           desc(alias, role),
+          "model: inherit",
           `disallowedTools: ${IMPLEMENTER_DENY}`,
           "---\n",
         ].join("\n"),
@@ -64,6 +66,7 @@ describe("claude-code permissions frontmatter (claude-permissions-adr v2 §3)", 
           "---",
           `name: ${alias}`,
           desc(alias, role),
+          "model: inherit",
           `disallowedTools: ${READ_ONLY_DENY}`,
           "---\n",
         ].join("\n"),
@@ -95,6 +98,7 @@ describe("claude-code permissions frontmatter (claude-permissions-adr v2 §3)", 
         "---",
         "name: orchestrator",
         'description: "Catenext orchestrator — plan, delegate, present human approvals. Read AGENTS.md first."',
+        "model: inherit",
         `disallowedTools: ${ORCHESTRATOR_DENY}`,
         "---\n",
       ].join("\n"),
@@ -164,6 +168,18 @@ describe("claude-code permissions frontmatter (claude-permissions-adr v2 §3)", 
     }
     // Implementers keep write tools; only read-only personas get the Edit/Write note.
     expect(impl).not.toContain("`NotebookEdit` are disallowed");
+  });
+
+  it("seeded scribe rules do not grant save_document where Boundaries deny it", () => {
+    const seeded = DEFAULT_PERSONAS.find((p) => p.alias === "scribe");
+    if (!seeded) throw new Error("Expected scribe in DEFAULT_PERSONAS");
+    const scribe = bodyOf(
+      renderSubagent({ ...seeded, scope: "project" as const }, ctx, "claude-code"),
+    );
+    expect(scribe).not.toMatch(/may `save_document`/i);
+    expect(scribe).toContain(
+      "- Do not call `save_document` (disallowed for subagents); hand doc text to the orchestrator, who saves it.",
+    );
   });
 
   it("codex body (shared renderer) keeps the cross-platform scribe save_document text", () => {

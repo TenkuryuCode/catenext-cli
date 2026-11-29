@@ -116,6 +116,7 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     let text = before;
     // Launcher of the primary entry; a missing secondary entry reuses it.
     let primaryBase: McpServerEntry | null = null;
+    let primaryExisting = false;
     for (const key of adapterServerKeys(adapter)) {
       const pinned = pinnedRole(key);
       const current = inspectMcp(text, adapter, key);
@@ -135,7 +136,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
           ? entryBase(current.entry)
           : null;
       const base: McpServerEntry = existing ?? primaryBase ?? opts.mcpCommand;
+      if (!primaryBase) primaryExisting = existing !== null;
       primaryBase ??= base;
+      const keep = existing !== null || (base === primaryBase && primaryExisting);
       if (
         current.entry &&
         existing &&
@@ -151,7 +154,12 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
         current.entry && existing
           ? (entryPlatform(current.entry) ?? adapter.ids[0])
           : adapter.ids[0];
-      text = changeMcp(text, adapter, scopedEntry(root, adapter, base, role, platform), key);
+      text = changeMcp(
+        text,
+        adapter,
+        scopedEntry(root, adapter, base, role, platform, process.platform, keep),
+        key,
+      );
     }
     if (text !== null) changes.push({ path: adapter.path, before, after: text });
   }

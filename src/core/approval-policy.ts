@@ -112,3 +112,10 @@ export function requireHumanEpicRunApproval(
     `Aksi epic_run start hanya lewat CLI setelah persetujuan manusia. Jalankan \`catenext epic run start ${epicId} --base ${base} --check ${check} --if-snapshot ${snapshot}\` dari terminal; agen MCP tidak boleh memulai epic run.`,
   );
 }
+
+/** Untrusted free text (summary, notes, branch) made safe to print: no control/bidi/C1 chars. */
+export function sanitizeDisplayText(value: string, max = 600): string {
+  const clean = sanitizeCliControlChars(value.replace(BIDI_CONTROLS, ""));
+  const chars = [...clean];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : clean;
+}

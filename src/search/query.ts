@@ -3,6 +3,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import { requireBin } from "../core/bin-resolve.js";
 import { scrubText } from "../core/scrubber.js";
 import { checkpointWalAndClose, openDatabaseAt } from "../db/open.js";
 import {
@@ -195,8 +196,10 @@ export async function keywordFallback(
     }
 
     try {
+      // Absolute rg from PATH, never the searched root; missing rg throws ENOENT -> Node fallback.
+      const rg = requireBin("rg", { cwd: realRoot, exclude: [target.absRoot] });
       const { stdout } = await execFileAsync(
-        "rg",
+        rg,
         [
           "-l",
           "--max-count",
@@ -226,7 +229,7 @@ export async function keywordFallback(
           query,
           ".",
         ],
-        { cwd: realRoot, maxBuffer: 5e6 },
+        { cwd: realRoot, maxBuffer: 5e6, shell: false },
       );
       for (const line of stdout.split(/\r?\n/)) {
         const rel = line.trim().replace(/^\.\//, "").replaceAll("\\", "/");

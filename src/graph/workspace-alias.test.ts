@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -16,6 +16,7 @@ import {
   symbolSearch,
 } from "../db/graph-index.js";
 import { openDatabaseAt } from "../db/open.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import { createGraphContext, ensureProject } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -275,7 +276,7 @@ describe("workspace package, tsconfig alias, barrel re-export & freshness", () =
         },
       ]);
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 
@@ -525,7 +526,7 @@ describe("workspace package, tsconfig alias, barrel re-export & freshness", () =
         },
       ]);
     } finally {
-      await rm(outside, { recursive: true, force: true });
+      await rmTemp(outside);
     }
   });
 });

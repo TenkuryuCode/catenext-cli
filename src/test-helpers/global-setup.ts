@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { rmTemp } from "./rm-temp.js";
 
 function resolveSharedEntry(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -39,10 +40,19 @@ export default async function setup(): Promise<() => Promise<void>> {
     },
   });
 
+  const prevSkipWin32Probes = process.env.CATENEXT_TEST_SKIP_WIN32_PROBES;
   process.env.CATENEXT_TEST_BUNDLE = entry;
+  // Skip redundant default win32 icacls/whoami/PowerShell spawns in temp DB & lock tests;
+  // tests that inject explicit probes (aclProbe / processInfo) still exercise those paths.
+  process.env.CATENEXT_TEST_SKIP_WIN32_PROBES = "1";
 
   return async () => {
     delete process.env.CATENEXT_TEST_BUNDLE;
-    await rm(scratch, { recursive: true, force: true });
+    if (prevSkipWin32Probes === undefined) {
+      delete process.env.CATENEXT_TEST_SKIP_WIN32_PROBES;
+    } else {
+      process.env.CATENEXT_TEST_SKIP_WIN32_PROBES = prevSkipWin32Probes;
+    }
+    await rmTemp(scratch);
   };
 }

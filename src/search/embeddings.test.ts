@@ -1,10 +1,11 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EmbeddingsConfigSchema, isValidEmbeddingEndpoint } from "@catenext/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigError, configuredEmbeddings, parseConfig } from "../core/config.js";
 import { openDatabaseAt } from "../db/open.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   createEmbeddingClient,
   decodeEmbeddingVector,
@@ -89,7 +90,7 @@ describe("indexCodeEmbeddings per-batch write lock", () => {
         }
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 });
@@ -135,7 +136,7 @@ describe("syncCodeSearchIndex lock scope", () => {
       // init section + ceil(5/2)=3 insert batches (+ optional fts backfill).
       expect(sections).toBeGreaterThanOrEqual(4);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 
@@ -164,7 +165,7 @@ describe("syncCodeSearchIndex lock scope", () => {
         db.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 });
@@ -597,7 +598,7 @@ embeddings:
         db.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rmTemp(root);
     }
   });
 

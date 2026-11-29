@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGitTemplate, type GitTemplate } from "../test-helpers/git-template.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -29,7 +30,7 @@ export function createWorktreeTestHarness() {
     },
     async teardownEach() {
       for (const path of tempDirs.splice(0)) {
-        await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        await rmTemp(path);
       }
     },
     async teardownAll() {

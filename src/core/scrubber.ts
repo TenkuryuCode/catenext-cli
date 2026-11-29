@@ -50,6 +50,41 @@ const RULES: Rule[] = [
     replace: (m, pre, tok) => (tok.includes("[REDACTED:") ? m : `${pre}${redact("bearer_token")}`),
   },
   {
+    // Azure storage / Service Bus connection strings: `AccountKey=<base64>`, `SharedAccessKey=...`.
+    kind: "azure_key",
+    pattern: /\b((?:Account|SharedAccess)Key\s*=\s*)([A-Za-z0-9+/]{16,}={0,2})/gi,
+    replace: (_m, pre) => `${pre}${redact("azure_key")}`,
+  },
+  {
+    // Azure SAS signature (`?sv=...&sig=<urlencoded base64>`). Requires `sig=` as a whole word so
+    // prose like "signature" or "sig" never matches.
+    kind: "azure_sas",
+    pattern: /\b(sig=)([A-Za-z0-9%+/_-]{16,}={0,2})/gi,
+    replace: (_m, pre) => `${pre}${redact("azure_sas")}`,
+  },
+  {
+    // `cmdkey /generic:host /user:me /pass:secret` (quoted or bare). Bounded window keeps it linear.
+    kind: "cmdkey_password",
+    pattern: /\b(cmdkey\b[^\r\n]{0,300}?[\s"']\/pass:)("[^"\r\n]*"|[^\s"]+)/gi,
+    replace: (m, pre, pw) => (pw.includes("[REDACTED:") ? m : `${pre}${redact("cmdkey_password")}`),
+  },
+  {
+    // `net use Z: \\server\share <password> /user:me` — positional password after the UNC share.
+    kind: "net_use_password",
+    pattern:
+      /\b(net\s+use\s+(?:(?:[A-Za-z]:|\*)\s+)?\\\\[^\s"]+\s+)("[^"\r\n]*"|[^\s"/*&|;][^\s"]*)/gi,
+    replace: (m, pre, pw) =>
+      pw.includes("[REDACTED:") ? m : `${pre}${redact("net_use_password")}`,
+  },
+  {
+    // `net use \\server\share /user:me <password>` — positional password right after /user.
+    kind: "net_use_password",
+    pattern:
+      /\b(net\s+use\b[^\r\n]{0,300}?\s\/u(?:ser)?:[^\s"]+\s+)("[^"\r\n]*"|[^\s"/*&|;][^\s"]*)/gi,
+    replace: (m, pre, pw) =>
+      pw.includes("[REDACTED:") ? m : `${pre}${redact("net_use_password")}`,
+  },
+  {
     // KEY=value / password: value / "api_key": "secret-val" / PASSWORD="my secret pass".
     // Nilai dianggap secret bila >= 12 karakter, atau >= 6 karakter dan mengandung angka/simbol
     // (agar prosa biasa tidak ikut tersensor).

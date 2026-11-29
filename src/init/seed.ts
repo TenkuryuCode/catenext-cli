@@ -69,7 +69,7 @@ export const DEFAULT_PERSONAS: LocalProject["personas"] = [
     rules: [
       "Own project documents hygiene: blueprint, orchestrator, permissions, sync-board, decisions.",
       "Load skill `docs-hygiene` before large tidy passes.",
-      "You may `save_document` for project docs only; no application code edits.",
+      "Project docs only; no application code edits. Boundaries say whether you save docs or hand the text to the orchestrator.",
       "Keep docs short; no secrets or code dumps.",
     ],
   },
@@ -194,7 +194,7 @@ export function starterDocuments(
         "7. Missing research/fetch/browser (or other access): ask the human with ACCESS NEEDED — never invent results.",
         "8. Never publish credentials or critical secrets (handoffs/docs/git/PR) — cite paths only.",
         "9. Keep tool outputs brief; no code dumps.",
-        "10. Present one task UUID and transition at a time. After an explicit direct human reply, build `catenext task|review approve <uuid> --if-snapshot <approval_snapshot>` from fixed names, validated UUID, and the original card's hex snapshot, and run it via Bash (host permission prompt asks human to Allow) or show it for the human's terminal on hosts without a Bash permission prompt; then verify the exact task on the board. Follow AGENTS.md. Ask separately before merging, tagging, or publishing.",
+        "10. Present one task UUID and transition at a time. After an explicit direct human reply, build `catenext task|review approve <uuid> --if-snapshot <approval_snapshot>` from fixed names, validated UUID, and the original card's hex snapshot, show it for the human to run in their own terminal app (agents cannot approve; never run it via Bash); then verify the exact task on the board. Follow AGENTS.md. Ask separately before merging, tagging, or publishing.",
       ].join("\n"),
     },
     {
@@ -206,13 +206,13 @@ export function starterDocuments(
         "",
         "| Action | Who |",
         "| --- | --- |",
-        "| approve_plan / approve | human only — via Claude Code permission prompt (`Allow`) after chat reply `1`, or in an interactive terminal (`--if-snapshot` required) |",
+        "| approve_plan / approve | human only — in the human's own terminal app (`--if-snapshot` required, `[y/N]`); refused under agent hosts and non-TTY stdin |",
         "| edit_setup | human, orchestrator |",
         "| manage_roots | human, orchestrator |",
         "| upsert_persona | human, orchestrator |",
         "| remove_persona (MCP) | same gate as upsert_persona |",
         "",
-        "MCP rejects both approvals for all roles. `catenext task approve` / `catenext review approve` require `--if-snapshot` (checked inside the SQLite write transaction) and have no `--yes` or env override. In Claude Code, `permissions.ask` prompts the user for `Allow`; in interactive terminals, the CLI asks `[y/N]`. The host still limits worker shell and SQLite access. A snapshot checks freshness, not authority.",
+        "MCP rejects both approvals for all roles. `catenext task approve` / `catenext review approve` require `--if-snapshot` (checked inside the SQLite write transaction) and have no `--yes` or env override. Agent hosts (Claude Code Bash, `!` input, Terminal panel) and non-TTY stdin are refused with `approval_requires_human`; the human runs the command in their own terminal and answers `[y/N]`. Host `permissions.ask` prompts are not trusted as the gate. The host still limits worker shell and SQLite access. A snapshot checks freshness, not authority.",
       ].join("\n"),
     },
     {

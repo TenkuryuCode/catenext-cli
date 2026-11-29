@@ -3,6 +3,7 @@ import { access, readFile, realpath } from "node:fs/promises";
 import { devNull } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { requireBin } from "../core/bin-resolve.js";
 import {
   type GitRunner,
   type GitWorktreeRegistration,
@@ -34,12 +35,14 @@ export async function gitAbortable(
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) {
     delete env[key];
   }
+  // Absolute path from PATH (never cwd/repo) and no shell: a planted git.exe/git.cmd cannot run.
   const result = await exec(
-    "git",
+    requireBin("git", { cwd, env }),
     ["--no-optional-locks", "-c", `core.hooksPath=${devNull}`, ...args],
     {
       cwd,
       env,
+      shell: false,
       timeout: 5000,
       maxBuffer: 8 * 1024 * 1024,
       ...(signal ? { signal, killSignal: "SIGKILL" as const } : {}),
@@ -50,9 +53,11 @@ export async function gitAbortable(
 
 export async function runGit(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
-  const child = exec("git", ["--no-optional-locks", ...args], {
+  const env = cleanGitEnv();
+  const child = exec(requireBin("git", { cwd, env }), ["--no-optional-locks", ...args], {
     cwd,
-    env: cleanGitEnv(),
+    env,
+    shell: false,
     encoding: "utf8",
     ...(signal ? { signal, killSignal: "SIGKILL" } : { timeout: 5000 }),
     // Bound parsing and file bookkeeping per command for best-effort hints only.
@@ -142,6 +147,11 @@ export async function readGitWorktreeRegistrations(
   return trees;
 }
 
+/**
+ * Parse `git worktree list --porcelain [-z]`. With `-z` (NUL in `raw`) fields end in NUL and
+ * stanzas in an extra NUL, so paths containing spaces or newlines stay intact. Without it the
+ * legacy newline format is parsed. Pure function: callers own spawning git.
+ */
 export function parseWorktreeListPorcelain(raw: string): RawGitWorktree[] {
   const entries: RawGitWorktree[] = [];
   let current: RawGitWorktree | null = null;
@@ -153,7 +163,7 @@ export function parseWorktreeListPorcelain(raw: string): RawGitWorktree[] {
     }
   };
 
-  for (const l of raw.split(/\r?\n/)) {
+  for (const l of raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/)) {
     if (l === "") {
       flush();
       continue;

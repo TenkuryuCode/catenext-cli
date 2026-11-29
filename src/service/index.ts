@@ -23,6 +23,7 @@ import {
 import { type EpicRun, epicRunAction, previewRun, readRun, saveRun } from "../epic-run/index.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
 import { callServiceTool } from "./call-tool.js";
+import { claimWithWorktree } from "./claim-worktree.js";
 import { ensureSeed } from "./context.js";
 import {
   archiveDoneEpics,
@@ -98,6 +99,27 @@ export class LocalService {
         undefined,
         this.resolveRuntime(),
       ).approvalPreview(taskId, action),
+    );
+  }
+
+  /** All pending approval cards for `catenext approve`; human-only, never an MCP tool. */
+  async pendingApprovals() {
+    if (this.caller !== "human")
+      fail("human_approval_required", "Approval queue requires a trusted local host.");
+    return await this.store.read(this.config.project_id, (project, db) =>
+      new LocalWorkflow(
+        project,
+        this.config,
+        this.repoRoot,
+        db,
+        Date.now(),
+        () => {
+          throw new Error("Unexpected state mutation in approval queue");
+        },
+        this.caller,
+        undefined,
+        this.resolveRuntime(),
+      ).pendingApprovalCards(),
     );
   }
 
@@ -267,6 +289,16 @@ export class LocalService {
       approvalSnapshot?: K extends "manage_task" ? string : never;
     },
   ): Promise<McpToolOutput<K>> {
+    if (name === "claim_task") {
+      const out = await claimWithWorktree(
+        this.ctx,
+        input,
+        local?.beforeClaim,
+        (next, beforeClaim) =>
+          callServiceTool(this.ctx, "claim_task", next, beforeClaim ? { beforeClaim } : undefined),
+      );
+      return out as McpToolOutput<K>;
+    }
     return callServiceTool(this.ctx, name, input, local);
   }
 }

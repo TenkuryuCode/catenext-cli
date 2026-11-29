@@ -2,6 +2,8 @@ import { checkBadge, createStyler, type Styler } from "../ui/index.js";
 
 export interface CheckLine {
   ok: boolean;
+  /** Passing but worth attention: shown with a `!` badge and its hint; never fails verify. */
+  warn?: boolean;
   label: string;
   hint?: string;
   /** Stable id for doctor JSON reports. */
@@ -48,8 +50,8 @@ export function formatChecks(lines: CheckLine[], opts: { styler?: Styler } = {})
   const styler = opts.styler ?? createStyler();
   const body = lines
     .map(
-      ({ ok, label, hint }) =>
-        `${checkBadge(ok, styler)} ${label}${hint && !ok ? `\n${styler.dim(`    → ${hint}`)}` : ""}`,
+      ({ ok, warn, label, hint }) =>
+        `${checkBadge(warn && ok ? "warn" : ok, styler)} ${label}${hint && (!ok || warn) ? `\n${styler.dim(`    → ${hint}`)}` : ""}`,
     )
     .join("\n");
   const nextFix = formatNextFixTips(lines);

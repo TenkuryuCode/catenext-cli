@@ -29,7 +29,7 @@ export function renderCodexOrchestratorToml(ctx: AgentRenderContext, stackText: 
     ...ctx.personas.map((p) => `- ${p.alias} (${p.role})`),
     "Parallel subagents → separate worktrees. Integrate then ask human: PR | merge | revise | next.",
     "Model selection: read runtime.platform from session_brief/get_project_context and personas[].platform_models (default inherit).",
-    "Present pending approvals as: approve / revise / next.",
+    "Pending approvals: summarize read-only and tell the human to run `catenext approve` (or --watch) in their own terminal; older CLI: `catenext task|review approve <uuid> --if-snapshot <hex>`. Approvals are human-only; never run approve yourself.",
     "Delegate with TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN.",
   ].join("\n");
   return [
