@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { renderTaskDelegatePrompt } from "../orchestrator.js";
+import {
+  CLI_FALLBACK_RULES,
+  ORCHESTRATOR_RULES,
+  renderTaskDelegatePrompt,
+} from "../orchestrator.js";
 
 describe("renderTaskDelegatePrompt", () => {
   it("menyusun prompt delegasi dengan persona, repo, dan worktree monorepo", () => {
@@ -35,5 +39,49 @@ describe("renderTaskDelegatePrompt", () => {
     expect(md).toContain("revision feedback:");
     expect(md).toContain("Tambah validasi email.");
     expect(md).not.toContain("Claim wajib mode worktree");
+  });
+});
+
+describe("orchestrator approval rules (1/2/3 only)", () => {
+  const text = [...ORCHESTRATOR_RULES, ...CLI_FALLBACK_RULES].join("\n");
+
+  it("describes only the 1/2/3 card flow and the direct approve command", () => {
+    expect(text).toContain("APPROVAL NEEDED");
+    expect(text).toContain("1) approve");
+    expect(text).toContain("2) revise");
+    expect(text).toContain("3) next");
+    expect(text).toContain("catenext task approve <id> --if-snapshot <approval_snapshot> --json");
+    expect(text).toContain("catenext review approve <id> --if-snapshot <approval_snapshot> --json");
+    expect(text).toContain("One explicit human reply covers only the card shown.");
+    expect(text).toContain("Subagents never run approve.");
+    expect(text).toContain("`snapshot_changed`");
+    expect(text).toContain("Merge, push, tag, and publish need a separate explicit human request");
+    expect(text).toContain("An auto-declined dialog is not a human decision.");
+  });
+
+  it("session start makes reading CATENEXT.md then AGENTS.md in full mandatory before any reply", () => {
+    const rules = ORCHESTRATOR_RULES.join("\n");
+    expect(rules).toContain(
+      "Mandatory: read `CATENEXT.md`, then this file in full, before any reply or tool call.",
+    );
+  });
+
+  it("ties running approve to the 1/approve reply in both rule sets", () => {
+    const rules = ORCHESTRATOR_RULES.join("\n");
+    const fallback = CLI_FALLBACK_RULES.join("\n");
+    expect(rules).toContain(
+      "in a direct human reply to that specific request (`1` or `approve`); `2` means revise and `3` means next, and neither runs approve.",
+    );
+    expect(rules).toContain("After that `1`/approve reply, the orchestrator runs");
+    expect(fallback).toContain(
+      "only on an explicit human `1`/approve reply (`2` and `3` never approve;",
+    );
+  });
+
+  it("never mentions the removed catenext approve queue, --watch or --bell", () => {
+    expect(text).not.toContain("catenext approve");
+    expect(text).not.toContain("--watch");
+    expect(text).not.toContain("--bell");
+    expect(text).not.toMatch(/human-terminal queue|human's terminal|own terminal/);
   });
 });

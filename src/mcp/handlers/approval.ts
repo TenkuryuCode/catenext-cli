@@ -16,7 +16,18 @@ import type { PendingApprovalCard } from "../../service/brief.js";
 import type { LocalService } from "../../service/index.js";
 import { ServerRequestError } from "../server.js";
 
-export const TERMINAL_FALLBACK_HINT = "Run `catenext approve` in your terminal.";
+export const TERMINAL_FALLBACK_HINT =
+  "Fall back to the 1/2/3 chat flow: present one card (1 approve / 2 revise / 3 next).";
+
+/** A decline/cancel answered faster than this (ms) is flagged as possibly automatic. */
+export const FAST_RESPONSE_THRESHOLD_MS = 1000;
+
+/** Static hint (no task text) attached to near-instant decline/cancel outcomes. */
+export const FAST_RESPONSE_MESSAGE =
+  "The client answered before a human could plausibly read the dialog; it may be automatic. Do not treat it as a human decision. Ask the human with the 1/2/3 chat flow (1 approve / 2 revise / 3 next).";
+
+/** Monotonic millisecond clock; injectable for tests. */
+export type NowFn = () => number;
 
 /** Strictly static elicitation form schema; never interpolated with untrusted task fields. */
 export const ELICITATION_REQUESTED_SCHEMA = {
@@ -122,8 +133,11 @@ export async function handleRequestApproval(opts: {
   hasElicitationCapability: boolean;
   elicit?: ElicitFn;
   runtime?: RuntimeContext;
+  /** Monotonic clock in ms (default `performance.now`); only used to time the client response. */
+  now?: NowFn;
 }): Promise<McpToolOutput<"request_approval">> {
   const { service, input } = opts;
+  const now: NowFn = opts.now ?? (() => performance.now());
   if (
     typeof service.assertChatApprovalEnabled !== "function" ||
     typeof service.prepareElicitationCards !== "function" ||
@@ -142,7 +156,7 @@ export async function handleRequestApproval(opts: {
   if (!opts.hasElicitationCapability || !opts.elicit) {
     throw new LocalServiceError(
       "elicitation_unsupported",
-      "MCP client does not advertise elicitation capability. Run `catenext approve` in your terminal.",
+      "MCP client does not advertise elicitation capability. Use the 1/2/3 chat flow (1 approve / 2 revise / 3 next).",
     );
   }
 
@@ -191,6 +205,7 @@ export async function handleRequestApproval(opts: {
     }
 
     let rawResponse: unknown;
+    const startedAt = now();
     try {
       rawResponse = await opts.elicit({
         mode: "form",
@@ -219,6 +234,7 @@ export async function handleRequestApproval(opts: {
       continue;
     }
 
+    const responseMs = Math.max(0, Math.round(now() - startedAt));
     const parsed = ElicitResultSchema.safeParse(rawResponse);
     if (!parsed.success) {
       results.push({
@@ -238,6 +254,8 @@ export async function handleRequestApproval(opts: {
         action: card.action,
         status: "declined",
         fallback_hint: TERMINAL_FALLBACK_HINT,
+        response_ms: responseMs,
+        ...(responseMs < FAST_RESPONSE_THRESHOLD_MS ? { message: FAST_RESPONSE_MESSAGE } : {}),
       });
       continue;
     }
@@ -248,6 +266,8 @@ export async function handleRequestApproval(opts: {
         action: card.action,
         status: "cancelled",
         fallback_hint: TERMINAL_FALLBACK_HINT,
+        response_ms: responseMs,
+        ...(responseMs < FAST_RESPONSE_THRESHOLD_MS ? { message: FAST_RESPONSE_MESSAGE } : {}),
       });
       if (isBatch) break;
       continue;

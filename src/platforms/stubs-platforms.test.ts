@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PlatformId } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import {
+  renderCodexOrchestrator,
   renderCodexSubagent,
   renderOrchestratorAgent,
   renderOrchestratorStub,
@@ -245,14 +246,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Hashes captured from the renderer (terminal approval-queue + opt-in chat approval orchestrator wording; deliberately re-frozen); any byte change fails here.
+  // Hashes captured from the renderer (1/2/3-only flow, no removed approve queue; deliberately re-frozen for 0.24.1); any byte change fails here.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "ab28b725b56342f0a9f161415c4d846a33e682d494e33a9cb887baf4a4c3f00a",
-    antigravity: "79df944beb602fa5b726b1badb9a57bfb0ad3da50b99f3844a752de3563171b7",
-    opencode: "404a5d30a6c4f27b53e8212cf8c683a382c06ffe8f16025ed1e5e9a924e51d94",
-    codex: "62f1d9b74484bade5a77127761302cf2f62b1d72dd8305c5a46726ac78cdc31a",
-    vscode: "3088d7e0b69bc451f30df490540865c7ba07cb4f312545ecacf38e6c20f3b50f",
-    windsurf: "b2769cad59b2b037775411b757d59fce22967e9d7504680d3ec2d3c60ac74471",
+    cursor: "61e68cf6074cd2cae6d8c1690048775db49ce2cd04e573c7432b143b6a13860d",
+    antigravity: "990836073eac61051ef9489b3fbe525d170f98e82afa35fb9989c90403f8aa44",
+    opencode: "c0b5040f19ecc0c859357207d59b521de195f4417eb52c5475f626c240d0e9ec",
+    codex: "c419195f103e8a9f305d6f631f76fa95a445eb3882a5a1a6effa6c6056464963",
+    vscode: "15e28c4d4a2bcebc73b0ec1c648a7429d9f256c56af37114b177ea6eeb3774a6",
+    windsurf: "bdc3774d869421cbbe28b15fc91bb7bfa5fa4635caad5d068ef559986b2de9d8",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -285,5 +286,49 @@ describe("non-claude stub output is frozen", () => {
   it("platform-less renderSubagentBody is byte-identical", () => {
     const body = personas.map((p) => renderSubagentBody(p, ctx)).join("\u0000");
     expect(sha(body)).toBe("46ae826d171925629b7bd3e7d6796831784308a73d5d31fcf1e97de79cfe598f");
+  });
+});
+
+describe("orchestrator stubs describe the 1/2/3 approval flow only", () => {
+  const ctx = { stack: ["node"], personas: [adel], repoName: "app", layout: "monorepo" as const };
+  const platforms = [
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "opencode",
+    "codex",
+    "vscode",
+    "windsurf",
+  ] as PlatformId[];
+
+  const norm = (t: string) => t.replace(/\\n/g, "\n");
+  const REPLY = /on explicit human `?1`?\/approve reply run `catenext task\|review approve/;
+  const ONLY = /Only `?1`?\/approve runs approve \(`?2`? revise and `?3`? next never do\)/;
+
+  it.each(platforms)("%s orchestrator stub", (platform) => {
+    const parts = [norm(renderOrchestratorStub(ctx, platform))];
+    if (platform === "codex") parts.push(norm(renderCodexOrchestrator(ctx)));
+    for (const stub of parts) {
+      expect(stub).toContain("1) approve / 2) revise / 3) next");
+      expect(stub).toContain("--if-snapshot <");
+      expect(stub).toMatch(REPLY);
+      expect(stub).toMatch(ONLY);
+      expect(stub).not.toContain("catenext approve");
+      expect(stub).not.toContain("--watch");
+      expect(stub).not.toContain("--bell");
+      expect(stub).not.toContain("human-terminal");
+    }
+  });
+
+  it("opencode orchestrator agent ties approve to the 1/approve reply", () => {
+    const agent = renderOrchestratorAgent(ctx);
+    expect(agent).toContain(
+      "On explicit human `1`/approve reply for that specific card, run `catenext task|review approve",
+    );
+    expect(agent).toContain(
+      "Only approve after an explicit human `1`/approve reply for that card.",
+    );
+    expect(agent).toContain("`2` means revise and `3` means next; neither runs approve.");
+    expect(agent).not.toContain("catenext approve");
   });
 });

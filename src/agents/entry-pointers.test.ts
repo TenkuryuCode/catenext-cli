@@ -36,8 +36,58 @@ describe("entry-pointers rendering", () => {
     expect(md).toContain("npm install -g catenext");
     expect(md).toContain("catenext brief");
     expect(md).not.toContain("APPROVAL NEEDED");
+    expect(md).toContain("1) approve / 2) revise / 3) next");
+    expect(md).toContain("`catenext task|review approve <id> --if-snapshot <hex> --json`");
+    expect(md).toContain(
+      "only on an explicit human `1`/approve reply for that card (`2` revises, `3` skips; neither approves;",
+    );
+    expect(md).toContain("subagents and MCP never approve");
+    expect(md).not.toContain("catenext approve");
+    expect(md).not.toContain("their own terminal");
     expect(md).not.toContain("ACCESS NEEDED");
     expect(md).not.toContain("INTEGRATE READY");
+  });
+
+  it("master prompt opens with the mandatory AGENTS.md-first orchestrator step and persona carve-out", () => {
+    const md = renderMasterPrompt();
+    const first = md.split("\n").find((l) => l.startsWith("**MANDATORY FIRST STEP:**")) ?? "";
+    expect(first).toContain(
+      "read **[AGENTS.md](./AGENTS.md)** in full before any reply or tool call",
+    );
+    expect(first).toContain("**orchestrator**");
+    expect(first).toContain("plan, delegate to persona subagents, present approvals");
+    expect(first).toContain("Do not implement persona tasks unless the human explicitly asks");
+    expect(md).toContain(
+      "Persona subagents: follow your own agent file and brief; never take the orchestrator role.",
+    );
+    expect(md.indexOf("MANDATORY FIRST STEP")).toBeLessThan(md.indexOf("## Bootstrap"));
+  });
+
+  it("every platform entry stub states the mandatory order, orchestrator role, and persona carve-out", () => {
+    const platforms = [
+      "claude-code",
+      "cursor",
+      "codex",
+      "opencode",
+      "antigravity",
+      "vscode",
+    ] as const;
+    for (const platform of platforms) {
+      const path = PLATFORM_ENTRY_FILES[platform] as string;
+      const md = renderEntryPointer(platform, path);
+      expect(md, platform).toMatch(
+        /\*\*MANDATORY order:\*\* 1\) read \*\*\[CATENEXT\.md\]\([^)]*\)\*\*, then 2\) read \*\*\[AGENTS\.md\]\([^)]*\)\*\* in full, before any reply or tool call\./,
+      );
+      expect(md, platform).toContain("Catenext **orchestrator**");
+      expect(md, platform).toContain(
+        "Persona subagents follow their own agent file and brief; they never take the orchestrator role.",
+      );
+      if (platform === "claude-code") {
+        expect(md.split("\n")).toEqual(expect.arrayContaining(["@CATENEXT.md", "@AGENTS.md"]));
+      } else {
+        expect(md, platform).not.toMatch(/^@(CATENEXT|AGENTS)\.md$/m);
+      }
+    }
   });
 
   it("renderEntryPointer resolves relative links for root, single-depth, and multi-depth paths", () => {

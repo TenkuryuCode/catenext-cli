@@ -111,27 +111,6 @@ export class LocalService {
     );
   }
 
-  /** All pending approval cards for `catenext approve`; human-only, never an MCP tool. */
-  async pendingApprovals() {
-    if (this.caller !== "human")
-      fail("human_approval_required", "Approval queue requires a trusted local host.");
-    return await this.store.read(this.config.project_id, (project, db) =>
-      new LocalWorkflow(
-        project,
-        this.config,
-        this.repoRoot,
-        db,
-        Date.now(),
-        () => {
-          throw new Error("Unexpected state mutation in approval queue");
-        },
-        this.caller,
-        undefined,
-        this.resolveRuntime(),
-      ).pendingApprovalCards(),
-    );
-  }
-
   /**
    * Re-read `.catenext/config.yaml` on every call (fail closed on ConfigError/unreadable config)
    * and enforce `approval.mode === "chat"`.
@@ -150,7 +129,7 @@ export class LocalService {
     if ((freshConfig.approval?.mode ?? "terminal") !== "chat") {
       fail(
         "chat_approval_disabled",
-        "Chat approval is disabled. Run `catenext approval mode chat` in your terminal or use `catenext approve`.",
+        "Chat approval is disabled. Run `catenext approval mode chat` in your terminal, or use the 1/2/3 chat flow.",
       );
     }
     return freshConfig;

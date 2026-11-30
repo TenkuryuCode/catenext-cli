@@ -33,7 +33,7 @@ const FRESH_LOCAL = `${JSON.stringify(
   null,
   2,
 )}\n`;
-const FRESH_SHARED = `${JSON.stringify({ permissions: { deny: CLAUDE_DENY_RULES } }, null, 2)}\n`;
+const FRESH_SHARED = `${JSON.stringify({ permissions: { deny: CLAUDE_DENY_RULES, ask: CLAUDE_SHARED_ASK_RULES } }, null, 2)}\n`;
 const NEVER_WRITTEN = [
   "defaultMode",
   "enableAllProjectMcpServers",
@@ -61,9 +61,10 @@ describe("editClaudeSettings (pure)", () => {
       expect(FRESH_SHARED).not.toContain(key);
     }
     expect(value(FRESH_SHARED).permissions).toEqual({
+      ask: CLAUDE_SHARED_ASK_RULES,
       deny: CLAUDE_DENY_RULES,
     });
-    expect(CLAUDE_SHARED_ASK_RULES).toEqual([]);
+    expect(CLAUDE_SHARED_ASK_RULES).toHaveLength(2);
   });
 
   it("is a no-op on re-run and compares managed lists as sets", () => {
@@ -205,7 +206,10 @@ describe("editClaudeSettings (pure)", () => {
     const parsed = value(shared(source).after);
     expect(parsed.enabledMcpjsonServers).toEqual(["anything"]);
     expect(parsed.permissions.allow).toEqual(["Bash(npm test)"]);
-    expect(parsed.permissions.ask).toEqual(["mcp__catenext__create_tasks"]);
+    expect(parsed.permissions.ask).toEqual([
+      "mcp__catenext__create_tasks",
+      ...CLAUDE_SHARED_ASK_RULES,
+    ]);
     expect(parsed.permissions.deny).toEqual(["Read(**/secrets/**)", ...CLAUDE_DENY_RULES]);
   });
 

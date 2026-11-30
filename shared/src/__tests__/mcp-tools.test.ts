@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ApprovalCardOutcomeSchema,
   ClaimContextPackSchema,
   ClaimTaskInput,
   ClaimTaskOutput,
@@ -798,5 +799,31 @@ describe("EpicRunOutput", () => {
         done_epics_unarchived_count: 3,
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("ApprovalCardOutcomeSchema response_ms", () => {
+  const base = {
+    task_id: "3c9f1e2d-8a7b-4c6d-9e5f-1a2b3c4d5e6f",
+    action: "approve_plan" as const,
+    status: "declined" as const,
+  };
+
+  it("accepts outcomes with and without response_ms", () => {
+    expect(ApprovalCardOutcomeSchema.parse(base)).not.toHaveProperty("response_ms");
+    expect(ApprovalCardOutcomeSchema.parse({ ...base, response_ms: 0 }).response_ms).toBe(0);
+    expect(
+      ApprovalCardOutcomeSchema.parse({
+        ...base,
+        status: "cancelled",
+        response_ms: 42,
+        message: "x",
+      }).response_ms,
+    ).toBe(42);
+  });
+
+  it("rejects negative or non-integer response_ms", () => {
+    expect(ApprovalCardOutcomeSchema.safeParse({ ...base, response_ms: -1 }).success).toBe(false);
+    expect(ApprovalCardOutcomeSchema.safeParse({ ...base, response_ms: 1.5 }).success).toBe(false);
   });
 });

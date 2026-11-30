@@ -64,9 +64,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
           id,
           digest,
         );
-        expect(prompts).toHaveLength(1);
-        expect(prompts[0]).toContain(`${id.slice(0, 8)} "Chat task"`);
-        expect(prompts[0]).toContain(`snapshot ${digest.slice(0, 12)}? [y/N] `);
+        expect(prompts).toEqual([]);
         return result;
       };
       const audit = (taskId: string) =>
@@ -105,32 +103,16 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       const noSnapshot = h.runCli(["task", "approve", id, "--json"]);
       expect(noSnapshot.status).toBe(1);
       expect(noSnapshot.stderr).toContain("--if-snapshot");
-      const yesFlag = h.runCli([...approve("task", plan), "--yes"]);
-      expect(yesFlag.status).toBe(1);
-      expect(yesFlag.stderr).toContain("--yes");
+      const forceFlag = h.runCli([...approve("task", plan), "--force"]);
+      expect(forceFlag.status).toBe(1);
+      expect(forceFlag.stderr).toContain("--force");
       expect(status()).toEqual([{ id, status: "DRAFT" }]);
-      const declined = await h
-        .approveWithTty("approve_plan", id, plan, "n")
-        .catch((err: unknown) => err);
-      expect(declined).toMatchObject({ code: "approval_declined" });
-      expect(status()).toEqual([{ id, status: "DRAFT" }]);
-      // Non-TTY outside Claude Code never approves silently.
-      const silent = h.runCli([...approve("task", plan), "--json"]);
-      expect(silent.status).toBe(1);
-      expect(JSON.parse(silent.stdout)).toMatchObject({
-        error: { code: "approval_requires_human" },
-      });
-      expect(status()).toEqual([{ id, status: "DRAFT" }]);
-      // Claude Code Bash (CLAUDECODE=1) is an agent host: refused even with permissions.ask.
-      const agentJson = h.runCli([...approve("task", plan), "--json"], undefined, {
+      // With --if-snapshot, orchestrator/agent-host CLI succeeds directly in non-TTY without --yes or prompt.
+      const agentDirect = h.runCli([...approve("task", plan), "--json"], undefined, {
         env: { CLAUDECODE: "1" },
       });
-      expect(agentJson.status).toBe(1);
-      expect(JSON.parse(agentJson.stdout)).toMatchObject({
-        error: { code: "approval_requires_human" },
-      });
-      expect(status()).toEqual([{ id, status: "DRAFT" }]);
-      expect((await approved("task", plan)).status).toBe("TODO");
+      expect(agentDirect.status).toBe(0);
+      expect(JSON.parse(agentDirect.stdout)).toMatchObject({ status: "TODO" });
       expect(status()).toEqual([{ id, status: "TODO" }]);
       // Replaying the same snapshot in non-TTY is refused.
       denied("task", plan, "snapshot_changed");
@@ -194,7 +176,11 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       ).toMatchObject({
         command_hint: `catenext review approve ${id} --if-snapshot ${fresh}`,
       });
-      expect((await approved("review", fresh)).status).toBe("DONE");
+      const reviewDirect = h.runCli([...approve("review", fresh), "--json"], undefined, {
+        env: { CLAUDECODE: "1" },
+      });
+      expect(reviewDirect.status).toBe(0);
+      expect(JSON.parse(reviewDirect.stdout)).toMatchObject({ status: "DONE" });
       denied("review", fresh, "snapshot_changed");
       expect(status()).toEqual([{ id, status: "DONE" }]);
       expect(audit(id).filter(({ detail }) => detail.dispatch === "conditional_cli")).toMatchObject(
@@ -211,9 +197,9 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
     slow(60_000),
   );
 
-  it("catenext approve (queue) in a real process never approves: non-TTY, agent env, tmux/screen", async () => {
+  it("catenext approve is an unknown command: exits non-zero and changes no task state", async () => {
     await h.initWorktreeProject();
-    const { epic } = h.cliJson("create_epic", ["epic", "create", "Queue gate"]);
+    const { epic } = h.cliJson("create_epic", ["epic", "create", "Removed queue"]);
     const {
       created: [task],
     } = h.cliJson("create_tasks", [
@@ -231,17 +217,13 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
     const board = () =>
       h.cliJson("get_project_board", ["board", "--task", id]).tasks.map((t) => t.status);
     expect(board()).toEqual(["DRAFT"]);
-    const envs: Record<string, string>[] = [
-      {},
-      { CLAUDECODE: "1" },
-      { TMUX: "/tmp/tmux-1/default,1,0" },
-      { STY: "1.pts-0.host" },
-    ];
-    for (const env of envs) {
-      for (const extra of [[], ["--watch"]]) {
-        const res = h.runCli(["approve", ...extra], "a\na\n", { env });
-        expect(res.status).toBe(1);
-        expect(`${res.stdout}${res.stderr}`).toContain("approval_requires_human");
+    for (const env of [{}, { CLAUDECODE: "1" }] as Record<string, string>[]) {
+      for (const args of [["approve"], ["approve", id], ["approve", "--watch"]]) {
+        const res = h.runCli(args, "a\na\n", { env });
+        expect(res.status).not.toBe(0);
+        expect(`${res.stdout}${res.stderr}`).toMatch(
+          /unknown command|too many arguments|unknown option/i,
+        );
       }
     }
     expect(board()).toEqual(["DRAFT"]);

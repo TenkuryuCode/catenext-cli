@@ -119,15 +119,16 @@ export function registerTaskCommands(program: Command) {
   task
     .command("approve")
     .description(
-      "Setujui rencana satu task lokal (DRAFT menjadi TODO); manusia, terminal interaktif, konfirmasi y/N",
+      "Setujui rencana satu task lokal (DRAFT menjadi TODO); langsung dijalankan dengan --if-snapshot",
     )
     .argument("<task_id>")
     .requiredOption(
       "--if-snapshot <sha256>",
       "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
     )
+    .option("-y, --yes", "No-op; persetujuan langsung dijalankan tanpa prompt")
     .option("--json", "Keluaran JSON")
-    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string }) =>
+    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string; yes?: boolean }) =>
       friendly(async () => approveWithHumanGate(await cliService(), "approve_plan", taskId, opts)),
     );
 

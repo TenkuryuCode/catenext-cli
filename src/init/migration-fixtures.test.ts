@@ -197,7 +197,7 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     expect(clean.stdout).not.toMatch(/tanpa --platform/);
   });
 
-  it("retired Bash approve rules are pruned from deny and ask; user wildcard rules survive", async () => {
+  it("retired Bash approve rules are pruned from deny and kept in ask; user wildcard rules survive", async () => {
     const shared = await readJson(SHARED);
     shared.permissions.deny.push(
       "Bash(catenext task approve *)",
@@ -224,25 +224,33 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     expect(s.permissions.deny).not.toContain("Bash(catenext review approve *)");
     expect(s.permissions.deny).toContain("Bash(npm run *)");
     expect(s.permissions.deny).toContain("Bash(catenext epic run start *)");
-    expect(s.permissions.ask).toEqual(["Bash(git push *)"]);
+    expect(s.permissions.ask).toEqual([
+      "Bash(catenext task approve *)",
+      "Bash(catenext review approve *)",
+      "Bash(git push *)",
+    ]);
     expect(s.permissions.allow).toEqual(["Bash(pnpm *)", "mcp__github__*"]);
     expect(s.model).toBe("opus");
 
     const l = JSON.parse(after[LOCAL] as string);
-    expect(l.permissions.ask).not.toContain("Bash(catenext task approve *)");
+    expect(l.permissions.ask).toContain("Bash(catenext task approve *)");
+    expect(l.permissions.ask).toContain("Bash(catenext review approve *)");
     expect(l.permissions.ask).toContain("WebFetch(domain:*.example.com)");
     expect(l.permissions.ask).toContain("mcp__catenext__manage_task");
     expect(l.permissions.allow).toContain("Read(./docs/**)");
     expect(verifyOutput().status).toBe(0);
   });
 
-  it("an ask list holding only retired rules is removed entirely", async () => {
+  it("missing shared ask list is restored with Bash approve rules", async () => {
     const shared = await readJson(SHARED);
-    shared.permissions.ask = ["Bash(catenext task approve *)", "Bash(catenext review approve *)"];
+    delete shared.permissions.ask;
     await writeJson(SHARED, shared);
     const { after } = await upgrade(["--fix"]);
     const s = JSON.parse(after[SHARED] as string);
-    expect(s.permissions).not.toHaveProperty("ask");
+    expect(s.permissions.ask).toEqual([
+      "Bash(catenext task approve *)",
+      "Bash(catenext review approve *)",
+    ]);
     expect(s.permissions.deny).toContain("Edit(/.mcp.json)");
   });
 
@@ -277,7 +285,11 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     const next = JSON.parse(after[MCP] as string);
     expect(next.mcpServers.keep).toEqual({ command: "keep", args: ["--x"] });
     expect(next.mcpServers["catenext-worker"]).toBeDefined();
-    expect(JSON.parse(after[SHARED] as string).permissions.ask).toEqual(["Bash(ls *)"]);
+    expect(JSON.parse(after[SHARED] as string).permissions.ask).toEqual([
+      "Bash(ls *)",
+      "Bash(catenext task approve *)",
+      "Bash(catenext review approve *)",
+    ]);
     expect(after["AGENTS.md"]).toContain("keep this paragraph.");
     expect(verifyOutput().status).toBe(0);
   });

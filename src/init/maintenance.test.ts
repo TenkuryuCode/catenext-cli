@@ -59,7 +59,8 @@ describe("local sync", () => {
     await applyFileEdits(root, edits);
     expect(await read(AGENTS_MD)).toContain("Team instructions");
     expect(await read(AGENTS_MD)).toContain("--if-snapshot");
-    expect(await read("CATENEXT.md")).toContain("catenext approve");
+    expect(await read("CATENEXT.md")).toContain("--if-snapshot <hex> --json");
+    expect(await read("CATENEXT.md")).not.toContain("catenext approve");
     expect((await planSync(opts)).edits).toEqual([]);
     await write("CATENEXT.md", "Custom master prompt\n");
     expect((await planSync(opts)).edits).toEqual([]);

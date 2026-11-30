@@ -10,7 +10,6 @@ import {
   APPROVAL_TRANSITIONS,
   type ApprovalAction,
   ApprovalSnapshotSchema,
-  approvalPrompt,
 } from "../core/approval-policy.js";
 import { ConfigError } from "../core/config.js";
 import { nodeLauncherWarning, stableNodeCommand } from "../core/node-command.js";
@@ -240,18 +239,18 @@ export function currentApprovalTty(): ApprovalTty {
   return approvalTtyOverride ?? processApprovalTty;
 }
 
-/** Shared human gate: refuse under an agent host or without an interactive stdin. */
+/** Human gate for `approval mode` and `unlock`: refuse under an agent host or without an interactive stdin. */
 export function assertHumanTty(tty: ApprovalTty): void {
   const agent = tty.agentHost?.();
   if (agent)
     gateError(
       "approval_requires_human",
-      `Persetujuan butuh manusia: perintah ini berjalan di lingkungan yang bisa dikendalikan agent (${agent}), jadi tidak bisa menyetujui. ${approvalHostHint(agent)} Status task tidak berubah.`,
+      `Persetujuan butuh manusia: perintah ini berjalan di lingkungan yang bisa dikendalikan agent (${agent}), jadi tidak bisa menyetujui. ${approvalHostHint(agent)} Status tidak berubah.`,
     );
   if (!tty.isTTY)
     gateError(
       "approval_requires_human",
-      "Persetujuan butuh manusia: stdin bukan terminal interaktif. Jalankan perintah approve yang sama di terminal Anda sendiri untuk prompt [y/N]. Status task tidak berubah.",
+      "Persetujuan butuh manusia: stdin bukan terminal interaktif. Jalankan ulang perintah ini (`approval mode` atau `unlock`) di terminal Anda sendiri. Status tidak berubah.",
     );
 }
 
@@ -260,21 +259,14 @@ function gateError(code: string, message: string): never {
 }
 
 /**
- * ADR claude-permissions-adr v3 §4: validate → snapshot_changed (no prompt) → human gate →
- * write with the snapshot re-checked inside the transaction. Human gate (no flag/env override):
- * - agent host or tmux/screen/zellij detected (env marker or process ancestry) →
- *   approval_requires_human, even
- *   with a TTY and whatever the invocation spelling (`npx`, `pnpm exec`, `node dist/index.js`);
- * - stdin not a TTY → approval_requires_human;
- * - otherwise stderr [y/N] (approval_declined unless yes).
- * Host permission prompts (`permissions.ask`) are not trusted as the gate: they match only one
- * command spelling, and user-level settings / session bypass mode are invisible to this process.
+ * Validate -> snapshot_changed -> write with snapshot re-checked inside the transaction.
+ * Runs directly in both TTY and non-TTY without `--yes` or a `[y/N]` prompt.
  */
 export async function approveWithHumanGate(
   service: LocalService,
   action: ApprovalAction,
   taskId: string,
-  opts: { ifSnapshot?: string; json?: boolean; confirmedByKeypress?: boolean },
+  opts: { ifSnapshot?: string; json?: boolean; yes?: boolean },
 ): Promise<void> {
   try {
     if (!IdSchema.safeParse(taskId).success)
@@ -295,13 +287,6 @@ export async function approveWithHumanGate(
     const { from } = APPROVAL_TRANSITIONS[action];
     if (card.status !== from)
       gateError("invalid_transition", `Aksi ${action} tidak berlaku untuk status ${card.status}.`);
-    const tty = currentApprovalTty();
-    assertHumanTty(tty);
-    if (!opts.confirmedByKeypress) {
-      const answer = await tty.ask(approvalPrompt({ action, ...card, snapshot }));
-      if (!/^(y|ya|yes)$/i.test(answer.trim()))
-        gateError("approval_declined", "Persetujuan dibatalkan; status task tidak berubah.");
-    }
     await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
   } catch (err) {
     if (opts.json && err instanceof LocalServiceError) {

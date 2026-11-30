@@ -87,7 +87,7 @@ export function requireHumanApproval(
   if (caller === "human" || (input.action !== "approve" && input.action !== "approve_plan")) return;
   throw new LocalServiceError(
     "human_approval_required",
-    `Aksi ${input.action} hanya lewat CLI setelah persetujuan manusia: \`${approvalCommand(input.action, input.task_id)}\` (snapshot dari kartu \`catenext brief --json\`); agen MCP tidak boleh menyetujui.`,
+    `Aksi ${input.action} tidak bisa lewat MCP; agen MCP tidak boleh menyetujui. Hanya setelah balasan manusia yang eksplisit (1) untuk kartu ini, orchestrator menjalankan lewat CLI: \`${approvalCommand(input.action, input.task_id)}\` (snapshot dari kartu \`catenext brief --json\`).`,
   );
 }
 

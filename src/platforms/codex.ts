@@ -29,7 +29,7 @@ export function renderCodexOrchestratorToml(ctx: AgentRenderContext, stackText: 
     ...ctx.personas.map((p) => `- ${p.alias} (${p.role})`),
     "Parallel subagents → separate worktrees. Integrate then ask human: PR | merge | revise | next.",
     "Model selection: read runtime.platform from session_brief/get_project_context and personas[].platform_models (default inherit).",
-    "Pending approvals: summarize read-only; when approval.mode=chat, offer request_approval for the chat dialog, otherwise (or on fallback) tell the human to run `catenext approve` (or --watch) in their own terminal; older CLI: `catenext task|review approve <uuid> --if-snapshot <hex>`. Approvals are human-only; never run approve yourself.",
+    "Pending approvals: present one at a time (APPROVAL NEEDED: 1) approve / 2) revise / 3) next); on explicit human 1/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when approval.mode=chat, may offer request_approval; fall back to 1/2/3). Only 1/approve runs approve (2 revise and 3 next never do); one reply covers one card; subagents never approve. manage_task MCP never approves.",
     "Delegate with TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN.",
   ].join("\n");
   return [

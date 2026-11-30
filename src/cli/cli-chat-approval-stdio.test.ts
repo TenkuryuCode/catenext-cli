@@ -299,7 +299,7 @@ describe("CLI & MCP stdio E2E — chat approval via elicitation", () => {
         expect(declined).toMatchObject({
           status: "declined",
           task_id: draftId,
-          fallback_hint: expect.stringContaining("catenext approve"),
+          fallback_hint: expect.stringContaining("1/2/3"),
         });
 
         nextReply = { action: "cancel" };
@@ -309,7 +309,7 @@ describe("CLI & MCP stdio E2E — chat approval via elicitation", () => {
         expect(cancelled).toMatchObject({
           status: "cancelled",
           task_id: draftId,
-          fallback_hint: expect.stringContaining("catenext approve"),
+          fallback_hint: expect.stringContaining("1/2/3"),
         });
 
         nextReply = { action: "accept", content: { decision: "skip" } };
@@ -385,7 +385,8 @@ describe("CLI & MCP stdio E2E — chat approval via elicitation", () => {
         const res = await callRequestApprovalRaw(client, { task_id: draftId });
         expect(res.isError).toBe(true);
         expect(res.text).toContain("does not advertise elicitation capability");
-        expect(res.text).toContain("catenext approve");
+        expect(res.text).toContain("1/2/3");
+        expect(res.text).not.toContain("catenext approve");
       });
 
       // 3. worker and reviewer roles cannot see or call request_approval

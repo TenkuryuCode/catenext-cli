@@ -7,7 +7,12 @@ import { CONFIG_PATH } from "../core/config.js";
 import { CLAUDE_ASK_RULES, MCP_DENY } from "../platforms/claude-code/rules.js";
 import { LocalService } from "../service/index.js";
 import { ROLE_TOOLS } from "./catalog.js";
-import { ELICITATION_REQUESTED_SCHEMA } from "./handlers/approval.js";
+import {
+  ELICITATION_REQUESTED_SCHEMA,
+  FAST_RESPONSE_MESSAGE,
+  FAST_RESPONSE_THRESHOLD_MS,
+  handleRequestApproval,
+} from "./handlers/approval.js";
 import { createCatenextMcpServer } from "./server.js";
 import type { JsonRpcMessage, JsonRpcRequest, McpTransport } from "./stdio.js";
 
@@ -409,5 +414,127 @@ describe("request_approval via MCP elicitation", () => {
     expect("result" in reply && JSON.stringify(reply.result)).toContain("Task berubah");
 
     await server.close();
+  });
+});
+
+describe("request_approval near-instant decline/cancel hint", () => {
+  /** Fake clock advanced by the elicit stub, so no real delay is involved. */
+  function timedElicit(elapsed: number[], responses: Array<{ action: string }>) {
+    let t = 5000;
+    let calls = 0;
+    const elicit = async () => {
+      const i = calls++;
+      t += elapsed[i] ?? 0;
+      return responses[i] ?? { action: "decline" };
+    };
+    return { elicit, now: () => t, calls: () => calls };
+  }
+
+  const cases: Array<[string, "declined" | "cancelled", number, boolean]> = [];
+  for (const [action, status] of [
+    ["decline", "declined"],
+    ["cancel", "cancelled"],
+  ] as const) {
+    for (const [ms, flagged] of [
+      [0, true],
+      [FAST_RESPONSE_THRESHOLD_MS - 1, true],
+      [FAST_RESPONSE_THRESHOLD_MS, false],
+      [FAST_RESPONSE_THRESHOLD_MS + 1, false],
+    ] as const) {
+      cases.push([action, status, ms, flagged]);
+    }
+  }
+
+  it.each(cases)("%s after %i ms -> %s, message=%s", async (action, status, ms, flagged) => {
+    const { agent, human, draftId } = await setupProject("chat");
+    const t = timedElicit([ms], [{ action }]);
+    const out = await handleRequestApproval({
+      service: agent,
+      input: { task_id: draftId, all: false },
+      hasElicitationCapability: true,
+      elicit: t.elicit,
+      now: t.now,
+    });
+    const r = out.results[0];
+    expect(out.status).toBe(status);
+    expect(r?.status).toBe(status);
+    expect(r?.response_ms).toBe(ms);
+    expect(r?.fallback_hint).toBeDefined();
+    if (flagged) expect(r?.message).toBe(FAST_RESPONSE_MESSAGE);
+    else expect(r?.message).toBeUndefined();
+    expect(t.calls()).toBe(1);
+    const board = (await human.callTool("get_project_board", {})) as {
+      tasks: Array<{ id: string; status: string }>;
+    };
+    expect(board.tasks.find((x) => x.id === draftId)?.status).toBe("DRAFT");
+  });
+
+  it("fast message is static and contains no task text", async () => {
+    const { agent, draftId } = await setupProject("chat");
+    const t = timedElicit([1], [{ action: "decline" }]);
+    const out = await handleRequestApproval({
+      service: agent,
+      input: { task_id: draftId, all: false },
+      hasElicitationCapability: true,
+      elicit: t.elicit,
+      now: t.now,
+    });
+    const msg = out.results[0]?.message ?? "";
+    expect(msg).toBe(FAST_RESPONSE_MESSAGE);
+    expect(msg).not.toContain(draftId);
+    expect(msg).not.toContain("Plan task");
+  });
+
+  it("over a real MCP round trip a fast decline stays DRAFT with exactly one elicitation", async () => {
+    const { root, human, agent, draftId } = await setupProject("chat");
+    const { server, transport } = await initServer(agent, root);
+    let elicitations = 0;
+    transport.setServerRequestHandler((req) => {
+      if ("method" in req && req.method === "elicitation/create") {
+        elicitations++;
+        transport.receive({ jsonrpc: "2.0", id: req.id, result: { action: "decline" } });
+      }
+    });
+    const reply = await callToolRpc(transport, 2, "request_approval", { task_id: draftId });
+    expect("result" in reply && reply.result.isError).toBeUndefined();
+    const text = "result" in reply ? JSON.stringify(reply.result) : "";
+    expect(text).toContain("declined");
+    expect(text).toContain("response_ms");
+    expect(elicitations).toBe(1);
+    const board = (await human.callTool("get_project_board", {})) as {
+      tasks: Array<{ id: string; status: string }>;
+    };
+    expect(board.tasks.find((x) => x.id === draftId)?.status).toBe("DRAFT");
+    await server.close();
+  });
+
+  it("batch: fast decline continues to the next card", async () => {
+    const { agent } = await setupProject("chat");
+    const t = timedElicit([1, 1], [{ action: "decline" }, { action: "decline" }]);
+    const out = await handleRequestApproval({
+      service: agent,
+      input: { all: true },
+      hasElicitationCapability: true,
+      elicit: t.elicit,
+      now: t.now,
+    });
+    expect(t.calls()).toBe(2);
+    expect(out.results.map((r) => r.status)).toEqual(["declined", "declined"]);
+    expect(out.results.every((r) => r.message === FAST_RESPONSE_MESSAGE)).toBe(true);
+  });
+
+  it("batch: fast cancel stops the batch", async () => {
+    const { agent } = await setupProject("chat");
+    const t = timedElicit([1, 1], [{ action: "cancel" }, { action: "decline" }]);
+    const out = await handleRequestApproval({
+      service: agent,
+      input: { all: true },
+      hasElicitationCapability: true,
+      elicit: t.elicit,
+      now: t.now,
+    });
+    expect(t.calls()).toBe(1);
+    expect(out.results.map((r) => r.status)).toEqual(["cancelled"]);
+    expect(out.results[0]?.message).toBe(FAST_RESPONSE_MESSAGE);
   });
 });

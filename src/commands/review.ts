@@ -12,15 +12,16 @@ export function registerReviewCommands(program: Command) {
   review
     .command("approve")
     .description(
-      "Catat persetujuan akhir lokal (NEEDS_REVIEW menjadi DONE); manusia, terminal interaktif, konfirmasi y/N; tidak memverifikasi merge PR",
+      "Catat persetujuan akhir lokal (NEEDS_REVIEW menjadi DONE); langsung dijalankan dengan --if-snapshot; tidak memverifikasi merge PR",
     )
     .argument("<task_id>")
     .requiredOption(
       "--if-snapshot <sha256>",
       "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
     )
+    .option("-y, --yes", "No-op; persetujuan langsung dijalankan tanpa prompt")
     .option("--json", "Keluaran JSON")
-    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string }) =>
+    .action((taskId: string, opts: { json?: boolean; ifSnapshot: string; yes?: boolean }) =>
       friendly(async () => approveWithHumanGate(await cliService(), "approve", taskId, opts)),
     );
 

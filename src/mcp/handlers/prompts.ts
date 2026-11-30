@@ -1,3 +1,5 @@
+import { IdSchema } from "@catenext/shared";
+import { sanitizeDisplayText } from "../../core/approval-policy.js";
 import { isPlainObject, JSONRPC_INVALID_PARAMS } from "./protocol.js";
 import type { GetPromptResult, HandlerResult, McpPrompt, McpPromptArgument } from "./types.js";
 
@@ -29,6 +31,15 @@ function renderPrompt(spec: PromptSpec, args: Record<string, string>): GetPrompt
   };
 }
 
+/** Single-line, control-char-free rendering of an untrusted argument for the split notice. */
+function quoteWord(value: string | undefined): string {
+  return sanitizeDisplayText(value ?? "", 120);
+}
+
+/** Shown when a goal is present: clients may split slash-command text on whitespace. */
+const FULL_TEXT_HINT =
+  "If the user's full typed command text is visible and differs from these arguments, prefer it as the goal; confirm with the user if still unclear.";
+
 const PROMPT_SPECS: PromptSpec[] = [
   {
     name: "kickoff-brainstorm",
@@ -54,7 +65,8 @@ const PROMPT_SPECS: PromptSpec[] = [
       },
     ],
     buildLines: (args) => {
-      const personas = args.personas || "involved personas";
+      const epicSplit = Boolean(args.epic_id) && !IdSchema.safeParse(args.epic_id).success;
+      const personas = (epicSplit ? undefined : args.personas) || "involved personas";
       const header = args.goal
         ? `Run a Catenext kickoff brainstorm for: ${args.goal}`
         : "No `goal` argument was provided for the Catenext kickoff brainstorm.";
@@ -63,7 +75,11 @@ const PROMPT_SPECS: PromptSpec[] = [
         : "Ask the user what feature or epic goal they want to align on (or inspect `session_brief` / `get_project_board` for active epics and tasks), then proceed with:";
       return [
         header,
-        args.epic_id ? `Epic: ${args.epic_id}` : undefined,
+        epicSplit
+          ? `Note: arguments look split on whitespace (goal="${quoteWord(args.goal)}", personas="${quoteWord(args.personas)}", epic_id="${quoteWord(args.epic_id)}"); ignoring personas and epic.`
+          : undefined,
+        args.goal ? FULL_TEXT_HINT : undefined,
+        args.epic_id && !epicSplit ? `Epic: ${args.epic_id}` : undefined,
         `Personas: ${personas}`,
         "",
         stepsHeading,
@@ -214,6 +230,7 @@ const PROMPT_SPECS: PromptSpec[] = [
       args.goal
         ? `Plan a Catenext epic for: ${args.goal}`
         : "Plan a new Catenext epic (ask the user for the goal if not yet clear).",
+      args.goal ? FULL_TEXT_HINT : undefined,
       args.personas ? `Target personas: ${args.personas}` : undefined,
       "",
       "Steps:",

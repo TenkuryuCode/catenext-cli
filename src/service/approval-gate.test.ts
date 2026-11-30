@@ -4,8 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { detectAgentHost, type ProcessRow } from "../commands/approval-host.js";
-import { runApprovalQueue } from "../commands/approve.js";
-import { type ApprovalTty, approveWithHumanGate, injectApprovalTty } from "../commands/shared.js";
+import {
+  type ApprovalTty,
+  approveWithHumanGate,
+  assertHumanTty,
+  injectApprovalTty,
+} from "../commands/shared.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { assertAllowedWorkspaceRoot, assertRootPathPolicy } from "./context.js";
 import { LocalService } from "./index.js";
@@ -272,11 +276,20 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       ["approve_plan", "approve"].includes(event),
     );
 
-  it("reports pending_approvals_total and an info-only terminal hint", async () => {
+  it("reports pending_approvals_total and v0.20.0 1/2/3 approval hint and lines", async () => {
     const { id } = await ctx.draft([plan("total")]);
     const brief = await ctx.service.callTool("session_brief", {});
     expect(brief.pending_approvals_total).toBeGreaterThanOrEqual(1);
-    expect(brief.approval_hint).toContain("catenext approve --watch");
+    expect(brief.approval_hint).toContain("1/2/3");
+    expect(brief.approval_hint).toContain("approve/revise/next");
+    expect(brief.approval_hint).toContain("on human 1/approve reply run");
+    expect(brief.approval_hint?.length ?? 0).toBeLessThanOrEqual(120);
+    expect(brief.approval_hint).toContain("catenext task|review approve <id>");
+    expect(brief.approval_hint).not.toContain("catenext approve");
+    expect(brief.approval_hint).toContain("--if-snapshot <hex> --json");
+    expect(brief.approval_hint).not.toContain("--watch");
+    expect(brief.approval_hint).not.toContain("--yes");
+    expect(brief.lines.some((l) => l.kind === "decision" && l.text.includes("1/2/3"))).toBe(true);
     expect(brief.pending_approvals.some((row) => row.task_id === id("total"))).toBe(true);
   });
 
@@ -337,64 +350,49 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     expect(await approvals(id("moved"))).toEqual([]);
   });
 
-  it("refuses non-TTY approve with approval_requires_human (no host-prompt exception)", async () => {
-    const { id } = await ctx.draft([plan("tty")]);
-    const { approval_snapshot } = await card(id("tty"));
+  it("approves directly in non-TTY without --yes and without prompting, and accepts --yes as no-op", async () => {
+    const { id } = await ctx.draft([plan("tty"), plan("tty-yes")]);
+    const snap1 = (await card(id("tty"))).approval_snapshot;
     const asked = vi.fn(async () => "y");
     injectApprovalTty({ isTTY: false, ask: asked });
-    await expect(
-      approveWithHumanGate(ctx.service, "approve_plan", id("tty"), {
-        ifSnapshot: approval_snapshot,
-      }),
-    ).rejects.toMatchObject({ code: "approval_requires_human" });
     await approveWithHumanGate(ctx.service, "approve_plan", id("tty"), {
-      ifSnapshot: approval_snapshot,
+      ifSnapshot: snap1,
       json: true,
     });
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
-      error: { code: "approval_requires_human" },
+      task_id: id("tty"),
+      status: "TODO",
     });
-    process.exitCode = undefined;
     expect(asked).not.toHaveBeenCalled();
-    expect(await status(id("tty"))).toBe("DRAFT");
-    expect(await approvals(id("tty"))).toEqual([]);
+    expect(await status(id("tty"))).toBe("TODO");
+
+    const snap2 = (await card(id("tty-yes"))).approval_snapshot;
+    await approveWithHumanGate(ctx.service, "approve_plan", id("tty-yes"), {
+      ifSnapshot: snap2,
+      yes: true,
+      json: true,
+    });
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+      task_id: id("tty-yes"),
+      status: "TODO",
+    });
+    expect(asked).not.toHaveBeenCalled();
+    expect(await status(id("tty-yes"))).toBe("TODO");
   });
 
-  it("refuses under an agent host even with a TTY (pty-wrapped `y` cannot approve)", async () => {
+  it("allows task|review approve under an agent host without --yes or TTY", async () => {
     const { id } = await ctx.draft([plan("agent")]);
     const { approval_snapshot } = await card(id("agent"));
     const asked = vi.fn(async () => "y");
-    injectApprovalTty({ isTTY: true, ask: asked, agentHost: () => "env:CLAUDECODE" });
-    await expect(
-      approveWithHumanGate(ctx.service, "approve_plan", id("agent"), {
-        ifSnapshot: approval_snapshot,
-      }),
-    ).rejects.toMatchObject({
-      code: "approval_requires_human",
-      message: expect.stringContaining("env:CLAUDECODE"),
+    injectApprovalTty({ isTTY: false, ask: asked, agentHost: () => "env:CLAUDECODE" });
+    await approveWithHumanGate(ctx.service, "approve_plan", id("agent"), {
+      ifSnapshot: approval_snapshot,
     });
     expect(asked).not.toHaveBeenCalled();
-    expect(await status(id("agent"))).toBe("DRAFT");
-    expect(await approvals(id("agent"))).toEqual([]);
+    expect(await status(id("agent"))).toBe("TODO");
   });
 
-  it("records approval_declined unless the human types y/ya/yes", async () => {
-    const { id } = await ctx.draft([plan("declined")]);
-    const { approval_snapshot } = await card(id("declined"));
-    for (const answer of ["", "n", "no", "yess", "y es", "approve"]) {
-      injectApprovalTty(tty(answer));
-      await expect(
-        approveWithHumanGate(ctx.service, "approve_plan", id("declined"), {
-          ifSnapshot: approval_snapshot,
-        }),
-      ).rejects.toMatchObject({ code: "approval_declined" });
-    }
-    expect(prompts).toHaveLength(6);
-    expect(await status(id("declined"))).toBe("DRAFT");
-    expect(await approvals(id("declined"))).toEqual([]);
-  });
-
-  it("approves plan and handoff after an injected TTY yes, prompting with the exact card", async () => {
+  it("approves plan and handoff directly without prompting, and rejects snapshot replay", async () => {
     const { id } = await ctx.draft([
       plan("ok", { title: 'Ship "it"\n\u202eevil\u001b[2J' }),
       plan("other"),
@@ -406,9 +404,7 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       ifSnapshot: planCard.approval_snapshot,
       json: true,
     });
-    expect(prompts).toEqual([
-      `Approve plan ${taskId.slice(0, 8)} "Ship \\"it\\"\\nevil[2J" (DRAFT->TODO), snapshot ${planCard.approval_snapshot?.slice(0, 12)}? [y/N] `,
-    ]);
+    expect(prompts).toEqual([]);
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({ task_id: taskId, status: "TODO" });
     // The same snapshot cannot be replayed.
     await expect(
@@ -431,7 +427,7 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     await approveWithHumanGate(ctx.service, "approve", taskId, {
       ifSnapshot: reviewCard.approval_snapshot,
     });
-    expect(prompts.at(-1)).toMatch(/^Approve handoff [0-9a-f]{8} ".*" \(NEEDS_REVIEW->DONE\), /);
+    expect(prompts).toEqual([]);
     expect(await status(taskId)).toBe("DONE");
     expect(await approvals(taskId)).toMatchObject([
       { event: "approve", actor: "human", detail: { dispatch: "conditional_cli" } },
@@ -440,21 +436,16 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     expect(await status(id("other"))).toBe("DRAFT");
   });
 
-  it("re-checks the snapshot inside the write when the task changes during the prompt", async () => {
+  it("re-checks the snapshot inside the write when the task changes before approval", async () => {
     const { id } = await ctx.draft([plan("race")]);
     const { approval_snapshot } = await card(id("race"));
-    injectApprovalTty(
-      tty(async () => {
-        await ctx.service.callTool("update_task", { task_id: id("race"), title: "Swapped" });
-        return "y";
-      }),
-    );
+    await ctx.service.callTool("update_task", { task_id: id("race"), title: "Swapped" });
     await expect(
       approveWithHumanGate(ctx.service, "approve_plan", id("race"), {
         ifSnapshot: approval_snapshot,
       }),
     ).rejects.toMatchObject({ code: "snapshot_changed" });
-    expect(prompts).toHaveLength(1);
+    expect(prompts).toEqual([]);
     expect(await status(id("race"))).toBe("DRAFT");
     expect(await approvals(id("race"))).toEqual([]);
   });
@@ -471,7 +462,7 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
   });
 });
 
-describe("human gate matrix (real detectAgentHost, injected env/process table)", () => {
+describe("human gate matrix (assertHumanTty for `approval mode` and `unlock`; real detectAgentHost, injected env/process table)", () => {
   const row = (pid: number, ppid: number, comm: string): ProcessRow => ({ pid, ppid, comm });
   const SELF = 500;
   const cleanTree = [row(1, 0, "launchd"), row(400, 1, "/bin/zsh"), row(SELF, 400, "node")];
@@ -524,51 +515,24 @@ describe("human gate matrix (real detectAgentHost, injected env/process table)",
     },
   ];
 
-  const answers = vi.fn(async () => "y");
-  beforeEach(() => answers.mockClear());
-  afterEach(() => injectApprovalTty(undefined));
-  const status = async (taskId: string) =>
-    (await ctx.service.callTool("get_project_board", { task_id: taskId })).tasks[0]?.status;
-
-  const snapshotOf = async (taskId: string) => {
-    const brief = await ctx.service.callTool("session_brief", { verbose: true });
-    const found = brief.pending_approvals.find((r) => r.task_id === taskId)?.approval_snapshot;
-    if (!found) throw new Error("Missing approval card");
-    return found;
-  };
+  const ask = async () => "y";
 
   for (const c of refused) {
-    it(`refuses ${c.name} for the single-card gate and the queue; state unchanged`, async () => {
-      const { id } = await ctx.draft([plan("m1")]);
-      const snap = await snapshotOf(id("m1"));
-      const tty: ApprovalTty = { isTTY: c.isTTY, ask: answers, agentHost: c.agentHost };
-      injectApprovalTty(tty);
-      await expect(
-        approveWithHumanGate(ctx.service, "approve_plan", id("m1"), { ifSnapshot: snap }),
-      ).rejects.toMatchObject({
-        code: "approval_requires_human",
-        message: expect.stringMatching(c.reason),
-      });
-      await expect(
-        runApprovalQueue({
-          service: ctx.service,
-          tty,
-          out: () => undefined,
-          load: () => ctx.service.pendingApprovals(),
+    it(`refuses ${c.name} with approval_requires_human`, () => {
+      const tty: ApprovalTty = { isTTY: c.isTTY, ask, agentHost: c.agentHost };
+      expect(() => assertHumanTty(tty)).toThrow(
+        expect.objectContaining({
+          code: "approval_requires_human",
+          message: expect.stringMatching(c.reason),
         }),
-      ).rejects.toMatchObject({ code: "approval_requires_human" });
-      expect(answers).not.toHaveBeenCalled();
-      expect(await status(id("m1"))).toBe("DRAFT");
-      expect(await ctx.service.readTaskEvents({ taskId: id("m1") })).toEqual([]);
+      );
     });
   }
 
-  it("control: a clean human terminal with a TTY is accepted", async () => {
-    const { id } = await ctx.draft([plan("m2")]);
-    const snap = await snapshotOf(id("m2"));
-    injectApprovalTty({ isTTY: true, ask: answers, agentHost: host({}, cleanTree) });
-    await approveWithHumanGate(ctx.service, "approve_plan", id("m2"), { ifSnapshot: snap });
-    expect(await status(id("m2"))).toBe("TODO");
+  it("control: a clean human terminal with a TTY is accepted", () => {
+    expect(() =>
+      assertHumanTty({ isTTY: true, ask, agentHost: host({}, cleanTree) }),
+    ).not.toThrow();
   });
 });
 

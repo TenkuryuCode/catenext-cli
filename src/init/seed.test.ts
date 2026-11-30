@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LocalProject } from "../core/state.js";
 import { DEFAULT_SKILLS, ensureDefaultSkills } from "../skills/seed-skills.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { applyProjectSeed, personasForSeed, recommendPersonaAliases } from "./seed.js";
+import {
+  applyProjectSeed,
+  personasForSeed,
+  recommendPersonaAliases,
+  starterDocuments,
+} from "./seed.js";
 
 function emptyProject(): LocalProject {
   return {
@@ -120,5 +125,40 @@ describe("DEFAULT_SKILLS & ensureDefaultSkills", () => {
     const secondRun = await ensureDefaultSkills(root, new Date("2026-01-02T00:00:00.000Z"));
     expect(secondRun).toEqual([]);
     expect(await readFile(quickStartPath, "utf8")).toBe("custom-content\n");
+  });
+});
+
+describe("seed docs and skills describe the 1/2/3 approval flow only", () => {
+  it("starter docs and default skills drop catenext approve and the old terminal-only claims", () => {
+    const docs = starterDocuments()
+      .map((d) => d.content)
+      .join("\n");
+    const skills = DEFAULT_SKILLS.map((k) => k.content).join("\n");
+    for (const text of [docs, skills]) {
+      expect(text).not.toContain("catenext approve");
+      expect(text).not.toContain("--watch");
+      expect(text).not.toContain("--bell");
+      expect(text).not.toContain("human-terminal");
+      expect(text).not.toContain("approval_requires_human");
+      expect(text).not.toMatch(/non-TTY|own terminal|human's terminal/);
+      expect(text).toContain("--if-snapshot");
+    }
+    expect(docs).toContain(
+      "After an explicit human `1`/approve reply for that card (`2` means revise and `3` means next; neither runs approve), build",
+    );
+    expect(docs).toContain(
+      "the human's explicit `1`/approve reply for the card shown (`2` and `3` never approve)",
+    );
+    expect(skills).toContain("On explicit human `1`/approve reply for that specific card, run");
+    expect(skills).toContain(
+      "only after an explicit human `1`/approve reply for that card (`2` means revise and `3` means next; neither runs approve)",
+    );
+    expect(skills).toContain("`2` (revise) or `3` (next) never runs approve");
+    expect(docs).toContain("| human `1`/approve reply only (`2`/`3` never), then orchestrator CLI");
+    expect(docs).toContain("snapshot_changed");
+    expect(docs).toContain("`catenext unlock` still need a human terminal");
+    expect(skills).toContain("1) approve / 2) revise / 3) next");
+    expect(skills).toContain("subagents never run approve");
+    expect(skills).toContain("an auto-declined dialog is not a human decision");
   });
 });

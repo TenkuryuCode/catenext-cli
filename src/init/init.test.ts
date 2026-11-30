@@ -166,10 +166,17 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
     expect(pointer).not.toContain("--if-snapshot");
   }
   const master = await readFile(join(root, "CATENEXT.md"), "utf8");
-  expect(master).toContain("run `catenext approve` in their own terminal");
+  expect(master).toContain("1) approve / 2) revise / 3) next");
+  expect(master).toContain("`catenext task|review approve <id> --if-snapshot <hex> --json`");
+  expect(master).not.toContain("catenext approve");
   const rules = await readFile(join(root, "AGENTS.md"), "utf8");
-  expect(rules).toContain("informs; the human decides in their own terminal");
-  expect(rules).toContain("no `--yes` or env override");
+  expect(rules).toContain(
+    "Act only on a fresh, explicit approval in a direct human reply to that specific request (`1` or `approve`); `2` means revise and `3` means next, and neither runs approve.",
+  );
+  expect(rules).toContain("1) approve");
+  expect(rules).toContain("2) revise");
+  expect(rules).toContain("3) next");
+  expect(rules).toContain("--if-snapshot <approval_snapshot>");
   expect(rules).toContain("board --task <id> --json");
   expect(rules).toContain("never authorizes any PR, push, merge, tag, or publication");
   const vscodeEntry = await readFile(join(root, ".vscode/CATENEXT.md"), "utf8");

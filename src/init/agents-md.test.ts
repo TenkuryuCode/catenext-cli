@@ -33,38 +33,47 @@ describe("blok AGENTS.md", () => {
     const block = upsertAgentsBlock(null);
     expect(block).toContain("**orchestrator**");
     expect(block).toContain("CATENEXT.md");
+    expect(block).toContain("then this file in full, before any reply or tool call");
     expect(block).toContain("pending_approvals");
     expect(block).toContain("session_brief");
     expect(block).toContain("catenext revise");
-    expect(block).toContain("catenext approve");
+    expect(block).not.toContain("catenext approve");
     expect(block).toContain("ACCESS NEEDED");
   });
 
-  it("orchestrator builds --if-snapshot command for the human own terminal only", () => {
+  it("orchestrator builds --if-snapshot command for terminal or orchestrator CLI", () => {
     const block = upsertAgentsBlock(null);
+    expect(block).toContain("1) approve");
+    expect(block).toContain("2) revise");
+    expect(block).toContain("3) next");
     expect(block).toContain(
-      "`catenext task approve <id> --if-snapshot <approval_snapshot>` (draft) or `catenext review approve <id> --if-snapshot <approval_snapshot>` (handoff)",
+      "`catenext task approve <id> --if-snapshot <approval_snapshot> --json` for a draft or `catenext review approve <id> --if-snapshot <approval_snapshot> --json` for a handoff",
     );
-    expect(block).toContain("fixed command names, the validated task UUID");
-    expect(block).toContain("refuse under an agent host");
-    expect(block).toContain("Never run them through Bash");
+    expect(block).toContain("these fixed names, the validated task UUID");
+    expect(block).not.toContain("human-terminal queue");
+    expect(block).not.toContain("approve --watch");
+    expect(block).not.toContain("--bell");
+    expect(block).not.toContain("catenext approve");
+    expect(block).toContain("One explicit human reply covers only the card shown.");
+    expect(block).toContain("Subagents never run approve.");
+    expect(block).toContain("`snapshot_changed`");
     expect(block).not.toContain("click Allow");
     expect(block).not.toContain("Execute that command via Bash");
-    expect(block).toContain("snapshot_changed");
+    expect(block).toContain("If a snapshot or status changed, stop and present a fresh decision.");
     expect(block).toContain("catenext board --task <id> --json");
     expect(block).toContain("MCP never approves");
     expect(block).toContain("reviewer recommendation only");
     expect(block).toContain("Merge, tag, or publish need a separate explicit human request");
+    expect(block).toContain("Merge, push, tag, and publish need a separate explicit human request");
     expect(block).not.toContain("human_tty_required");
-    expect(block).not.toMatch(/approve <id> --if-snapshot <approval_snapshot> --json/);
   });
 
   it("tidak menduplikasi template panjang di CATENEXT.md", () => {
     const master = renderMasterPrompt();
     const agents = upsertAgentsBlock(null);
     expect(master.length).toBeLessThan(agents.length * 0.45);
-    expect(agents).toContain("terminal approval queue");
-    expect(master).not.toContain("terminal approval queue");
+    expect(agents).toContain("One explicit human reply covers only the card shown.");
+    expect(master).not.toContain("One explicit human reply covers only the card shown.");
     expect(master).not.toContain("Then read **`AGENTS.md`**");
   });
 

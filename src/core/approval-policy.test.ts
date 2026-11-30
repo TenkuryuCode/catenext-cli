@@ -81,7 +81,7 @@ describe("approval-policy", () => {
       }
     });
 
-    it("tells the human to run the --if-snapshot command in their own terminal", () => {
+    it("names the --if-snapshot command to run only after an explicit human reply", () => {
       for (const action of ["approve_plan", "approve"] as const) {
         expect(() => requireHumanApproval("agent", { action, task_id: taskId })).toThrowError(
           `${HUMAN_APPROVAL_COMMANDS[action]} ${taskId} --if-snapshot <approval_snapshot>`,

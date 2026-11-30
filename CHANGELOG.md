@@ -11,6 +11,24 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.24.1] - 2026-11-30
+
+### BREAKING
+- **`catenext approve` dihapus** (termasuk `--watch` dan `--bell`, serta tombol antrean a/r/s/v/q). Perintah dari 0.23.0/0.24.0 itu tidak ada lagi; skrip yang memanggilnya harus diganti `catenext task|review approve <id> --if-snapshot <hex>`. (96a93431)
+- **Stub persona dan orkestrator berubah (semua platform):** hash isi stub Claude Code ikut berubah dan `catenext verify` melaporkan drift sampai Anda menjalankan `catenext sync --platform claude-code --fix --yes` (untuk platform lain: `catenext sync --platform <id> --fix --yes`). (9516635e, 5bc1791f)
+
+### Diubah
+- **Persetujuan hanya lewat alur chat `1/2/3`** (1 approve / 2 revise / 3 next): orkestrator menjalankan `catenext task|review approve <id> --if-snapshot <hex> --json` hanya pada balasan eksplisit manusia `1`/approve untuk kartu itu; `2` dan `3` tidak pernah menyetujui. Stub, prompt boot, seed skill, instruksi MCP, dan `approval_hint` di `session_brief` memakai kalimat yang sama. (96a93431, 9516635e, 6c3952e)
+- **`catenext task|review approve --if-snapshot` langsung dijalankan tanpa prompt `[y/N]`** (`--yes` hanya no-op); `--if-snapshot` tetap wajib dan snapshot diperiksa ulang di dalam transaksi. Gerbang terminal manusia hanya tersisa untuk `catenext approval mode` dan `catenext unlock`. (96a93431)
+- **Aturan `Bash(catenext task approve *)` dan `Bash(catenext review approve *)` kembali di `permissions.ask`** (lokal dan `.claude/settings.json` bersama). (ea6a93a, 4f00039)
+- **Prompt MCP menoleransi argumen slash-command yang terpecah per spasi** (tidak lagi gagal validasi; catatan pemecahan ditampilkan satu baris). (755d7db, 597e08f)
+- **Titik masuk sesi:** `CATENEXT.md` dibuka dengan MANDATORY FIRST STEP (baca `AGENTS.md` penuh; peran orkestrator, persona subagen dikecualikan); setiap file entri platform menyatakan urutan wajib `CATENEXT.md` lalu `AGENTS.md`, dan `CLAUDE.md` Claude Code menambah impor `@CATENEXT.md` / `@AGENTS.md`. (5bc1791f)
+- README, mirror README, dan STATUS diselaraskan dengan alur ini.
+- **Risiko residual:** persetujuan kini bergantung pada orkestrator yang menaati balasan eksplisit manusia dan pada aturan `ask` host, bukan pada gerbang terminal. Jangan jalankan orkestrator dalam mode izin auto/bypass.
+
+### Diubah
+- **`request_approval`:** hasil `declined`/`cancelled` kini memuat `response_ms`; bila klien menjawab < 1000 ms, `message` statis menandainya mungkin otomatis (bukan keputusan manusia) dan mengarahkan ke balasan `1/2/3` di chat. Hanya petunjuk tambahan; tidak mengubah status atau gerbang.
+
 ## [0.24.0] - 2026-11-30
 
 ### Ditambahkan

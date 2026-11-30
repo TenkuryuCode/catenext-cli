@@ -31,6 +31,8 @@ export const ApprovalCardOutcomeSchema = z.object({
   stale_task_ids: z.array(IdSchema).optional(),
   fallback_hint: z.string().optional(),
   message: z.string().optional(),
+  /** Milliseconds between elicitation/create and the client response (declined/cancelled only). */
+  response_ms: z.number().int().nonnegative().optional(),
 });
 
 export type ApprovalCardOutcome = z.infer<typeof ApprovalCardOutcomeSchema>;

@@ -199,7 +199,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
     ]);
-    expect(CLAUDE_ASK_RULES).toHaveLength(12);
+    expect(CLAUDE_ASK_RULES).toHaveLength(14);
     expect(CLAUDE_DENY_RULES).toHaveLength(8);
     expect(CLAUDE_DENY_RULES_RETIRED).toEqual([...CLAUDE_ASK_BASH_RULES]);
 
@@ -283,7 +283,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
         })
         .parse(JSON.parse(await readFile(join(root, ".claude/settings.json"), "utf8")));
       expect(sharedSettings.permissions.deny).toEqual([...CLAUDE_DENY_RULES]);
-      expect(sharedSettings.permissions.ask ?? []).toEqual([]);
+      expect(sharedSettings.permissions.ask ?? []).toEqual([...CLAUDE_ASK_BASH_RULES]);
       for (const retired of CLAUDE_DENY_RULES_RETIRED) {
         expect(sharedSettings.permissions.deny).not.toContain(retired);
       }
@@ -344,10 +344,9 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
 
       const snap1 = getSnapshot();
 
-      // 1. Missing --if-snapshot and bypass flags (--yes / --force / env overrides) must fail.
+      // 1. Missing --if-snapshot and unsupported bypass flags (--force / env overrides) must fail.
       expect(runCli(["task", "approve", taskId, "--json"]).status).toBe(1);
       expect(runCli(["review", "approve", taskId, "--json"]).status).toBe(1);
-      expect(runCli(["task", "approve", taskId, "--if-snapshot", snap1, "--yes"]).status).toBe(1);
       expect(runCli(["task", "approve", taskId, "--if-snapshot", snap1, "--force"]).status).toBe(1);
       expect(
         runCli(["task", "approve", taskId, "--json"], { CATENEXT_APPROVE: "1", CI: "true" }).status,
@@ -389,36 +388,31 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       expect(wrongPhase.status).toBe(1);
       expect(wrongPhase.stderr).toContain("[snapshot_changed]");
 
-      // 5. Non-TTY approve outside a host-gated Claude Code Bash never approves silently.
-      const silent = runCli(["task", "approve", taskId, "--if-snapshot", snap2, "--json"]);
-      expect(silent.status).toBe(1);
-      expect(JSON.parse(silent.stdout)).toMatchObject({
-        error: { code: "approval_requires_human" },
-      });
+      // 5. The removed `catenext approve` queue is an unknown command and never changes state.
+      for (const env of [{}, { CLAUDECODE: "1" }] as Record<string, string>[]) {
+        const queueRes = runCli(["approve"], env);
+        expect(queueRes.status).not.toBe(0);
+        expect(`${queueRes.stdout}${queueRes.stderr}`).toMatch(/unknown command/i);
+      }
       expect(getStatus()).toBe("DRAFT");
 
-      // 5b. Under an agent host every invocation spelling is refused, even with permissions.ask
-      // present: `node dist/index.js` directly, and a node launcher in between (npx / pnpm exec).
-      const approveArgs = ["task", "approve", taskId, "--if-snapshot", snap2, "--json"];
-      const refused = (res: ReturnType<typeof spawnSync>) => {
-        expect(res.status).toBe(1);
-        expect(JSON.parse(String(res.stdout))).toMatchObject({
-          error: { code: "approval_requires_human" },
-        });
-      };
-      for (const marker of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT"]) {
-        refused(runCli(approveArgs, { [marker]: "1" }));
-      }
-      const launcher = `const r=require("node:child_process").spawnSync(process.execPath,process.argv.slice(1),{stdio:"inherit"});process.exit(r.status??1);`;
-      const viaNpx = spawnSync(process.execPath, ["-e", launcher, entry, ...approveArgs], {
-        cwd: root,
-        env: { ...env, CLAUDECODE: "1", npm_command: "exec", npm_lifecycle_event: "npx" },
-        encoding: "utf8",
-        timeout: slow(15_000),
+      // 5b. With --if-snapshot, task approve runs directly in non-TTY / agent host without --yes or prompt.
+      const approvedCli = runCli(["task", "approve", taskId, "--if-snapshot", snap2, "--json"], {
+        CLAUDECODE: "1",
       });
-      if (viaNpx.error) throw viaNpx.error;
-      refused(viaNpx);
-      expect(getStatus()).toBe("DRAFT");
+      expect(approvedCli.status).toBe(0);
+      expect(JSON.parse(approvedCli.stdout)).toMatchObject({ status: "TODO" });
+      expect(getStatus()).toBe("TODO");
+
+      // 5c. Replaying the same snapshot is refused even with --yes.
+      const replayRes = runCli(
+        ["task", "approve", taskId, "--if-snapshot", snap2, "--yes", "--json"],
+        { CLAUDECODE: "1" },
+      );
+      expect(replayRes.status).toBe(1);
+      expect(JSON.parse(replayRes.stdout)).toMatchObject({
+        error: { code: "snapshot_changed" },
+      });
 
       // 6. sync --fix prunes retired approve deny rules from .claude/settings.json.
       const settingsPath = join(root, ".claude/settings.json");

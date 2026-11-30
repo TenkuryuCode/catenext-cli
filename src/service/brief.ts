@@ -25,7 +25,8 @@ import {
   type WorkflowContext,
 } from "./types.js";
 
-const APPROVAL_HINT = "run catenext approve --watch in your terminal";
+const APPROVAL_HINT =
+  "1/2/3 (approve/revise/next); on human 1/approve reply run catenext task|review approve <id> --if-snapshot <hex> --json";
 
 /** Bind decision to project, action, task content and its latest audit event (including ABA). */
 export function approvalSnapshot(
@@ -391,7 +392,7 @@ export function buildSessionBriefFromSlice(args: {
     lines.push({
       kind: "decision",
       text: briefText(
-        `${pendingTotal} pending approval(s) — info only; human runs \`catenext approve --watch\` in their terminal`,
+        `${pendingTotal} pending approval(s) — present 1/2/3 (approve/revise/next) in chat, one card at a time`,
       ),
     });
   }
@@ -403,9 +404,7 @@ export function buildSessionBriefFromSlice(args: {
   } else if (pending_approvals[0]) {
     lines.push({
       kind: "ask",
-      text: briefText(
-        `Tell human: run \`catenext approve --watch\` in your terminal (pending: ${pending_approvals[0].task_id})`,
-      ),
+      text: briefText(`Ask human: 1/2/3 (approve/revise/next) for ${pending_approvals[0].task_id}`),
       task_id: pending_approvals[0].task_id,
     });
   } else if (ready[0]) {

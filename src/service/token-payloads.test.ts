@@ -151,7 +151,7 @@ describe("token-optimized MCP & ctx.service payloads", () => {
     const draftCard = brief.pending_approvals.find((c) => c.status === "DRAFT");
     expect(draftCard).not.toHaveProperty("files_modified_count");
     expect(draftCard).not.toHaveProperty("notes_excerpt");
-    expect(JSON.stringify(brief)).not.toMatch(/catenext approve --(?!watch)/);
+    expect(JSON.stringify(brief)).not.toMatch(/catenext approve/);
   });
 
   it("keeps the display cap (5 DRAFT cards) while per-epic counts cover every pending task", async () => {
