@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions (v0.24.x → v0.25.0)](#9-upgrading-from-earlier-versions-v024x--v0250)
+9. [Upgrading from earlier versions (v0.24.x / v0.25.0 → v0.25.1)](#9-upgrading-from-earlier-versions-v024x--v0250--v0251)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -57,21 +57,21 @@ Imagine you have a small team of AI assistants working on your code. Catenext is
 - **Nothing moves forward without your approval.** You stay the boss.
 - Everything stays on your own computer in `.catenext/catenext.sqlite` — no account, no cloud API, and no transcript copy-pasting.
 
-### Why it saves tokens & makes agents decide faster (measured on v0.25.0)
+### Benchmark results on v0.25.1
 
 Normally, an AI coding agent wastes time and tokens by running repeated `grep` searches, opening whole files (`2,000–6,000+` tokens each), and re-reading long chat history to remember past decisions. Catenext replaces guesswork with indexed, role-scoped answers from local SQLite:
 
-| Measured proof (`v0.25.0`, proxy tokens `ceil(bytes / 4)`) | Result |
+| Measurement (proxy tokens `ceil(bytes / 4)`) | Result |
 | --- | --- |
-| **Live repo (`catenext benchmark` on Catenext)** | **`86.5%` tokens saved** (`3,255` vs `24,027` baseline); `session_brief` **`93%`** saved, `graph_impact` **`97.7%`** saved |
+| **Live repo (`catenext benchmark` on Catenext)** | **93.8% saved** (2,810 vs 45,615 baseline), with 96.8% for `graph_neighbors` and 97.7% for `graph_impact` |
 | **A/B eval (`150` files, `50` tasks, `15` queries)** | **`92.01%` tokens saved** (`258.27` vs `3,232.27` avg) · **`62.25%`** saved on `20`-file repo |
 | **Fewer wasted agent turns** | **`2.33` turns saved/query** on average, up to **`5` turns saved** on impact analysis (`Recall@5: 0.91–0.93`) |
-| **Sub-10 ms local lookups (`150`-file repo)** | `get_document --outline` **`1.75 ms`** · `get_project_board` **`2.47 ms`** · `search_context` **`4.30 ms`** · `graph_impact` **`7.26 ms`** (`p50`) |
-| **Slimmer agent startup & tool schemas** | `worker` `tools/list` page 1: **`587` tok** (`2,347 B`) vs **`5,192` tok** (`20,765 B`) unscoped · confirmed persona stubs **`<= 400` tok** |
+| **New read-only graph tools (150-file fixture)** | `code_map` 11.16 ms · `find_files` 2.21 ms · `symbol_references` 11.58 ms (p50) |
+| **Slimmer agent startup & tool schemas** | First-page `tools/list` proxy tokens by role are 587 for `worker`, 566 for `reviewer`, 701 for `orchestrator`, and 5,752 unscoped |
 
 **Why agents stop "thinking too long" and act faster:**
 
-1. **Exact answers instead of blind file reads:** `graph_impact`, `graph_neighbors`, and `symbol_search` return callers, impacted files, and start line numbers in `3–9 ms` instead of 4–6 rounds of `grep` + opening whole files (`99.64%` saved on `symbol_lookup`, `90.17%` on `impact_analysis` at 150 files).
+1. **Exact answers instead of blind file reads:** `graph_impact`, `graph_neighbors`, and `symbol_search` return callers, impacted files, and start line numbers from the index (`99.64%` saved on `symbol_lookup`, `90.17%` on `impact_analysis` at 150 files).
 2. **No noise flooding the model's context window:** Role-scoped paginated `tools/list`, compact single-card `session_brief`, `DONE`-epic hiding on `get_project_board`, and `<= 400`-token persona stubs keep prompts small so the LLM spends less time sifting through irrelevant text.
 3. **1-shot `claim_task` & instant memory recall:** Claiming a task delivers instructions, `scope_files`, `verify_command`, dependency handoffs, and a `<= 4,096 B` `context_pack` in one call (`3 → 2` calls), while `search_context` recalls past decisions from SQLite FTS5 (`0.56`–`0.67` Recall@5 vs `0.00` for raw `rg` + `git`).
 
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.25.0`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.25.1`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -188,11 +188,11 @@ Run this once after step 4:
 catenext index
 ```
 
-What happens: Catenext reads your repository locally and builds a symbol/import map in SQLite so agents quickly find related files. Everything runs 100% offline on your machine.
+What happens: Catenext reads your repository locally and builds a symbol/import map in SQLite (schema v16 with `symbols_fts` and named symbol references) so agents quickly find related files via `code_map`, `find_files`, `symbol_references`, and `catenext graph`. Everything runs 100% offline on your machine.
 
 When to run it again:
 
-- After major code changes.
+- After major code changes (for small dirty-file edits, graph queries auto micro-reindex automatically).
 - When `session_brief` shows `Code graph index is stale`.
 
 > **Workspace isolation in v0.25.0:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. Existing configs without an `isolation` block keep legacy **`task`** mode (separate worktree per parallel task). Re-running `init` never overwrites an existing mode. Review approvals integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
@@ -247,7 +247,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.25.0)
+### How one feature goes from idea to `main` (v0.25.1)
 
 ```text
 1. You ask for a feature in chat
@@ -289,14 +289,15 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions (v0.24.x → v0.25.0)
+## 9. Upgrading from earlier versions (v0.24.x / v0.25.0 → v0.25.1)
 
-### What changed since `0.24.1` (and what stays the same)
+### What changed in `0.25.1` (and since `0.24.1`)
 
-- **Your existing data is safe:** `.catenext/catenext.sqlite` (tasks, handoffs, docs, skills) is preserved automatically.
+- **Your existing data is safe:** `.catenext/catenext.sqlite` (tasks, handoffs, docs, skills) is preserved and migrates automatically to schema v16 (identifier-token `symbols_fts` with backfill, plus named `imports_symbol` and `references` edges).
+- **New code-graph tools & auto-context (`0.25.1`):** added `code_map`, `find_files`, and `symbol_references` across roles; git-aware auto micro-reindex on graph queries; automatic `claim_task` `context_pack` delivery; optional `overrides.max_scope_files` guardrail; and new CLI commands `catenext graph`, `catenext task brief <id>`, and `catenext search --path --compact`.
 - **Existing projects keep legacy `task` worktree mode:** if your `.catenext/config.yaml` was created before `0.25.0` and has no `isolation` section, Catenext keeps `task` mode automatically. Only fresh `catenext init` defaults to `epic` mode (`isolation.mode: epic`).
-- **Existing persona stubs stay intact until you confirm repo context:** if you only run `sync --fix`, unconfirmed legacy stubs keep working; if you add/confirm repo facts via `catenext init --answers`, stubs switch to the new token-lean format (`<= 400` tokens) and `AGENTS.md` gains a compact `Repo context` block.
-- **Compact MCP is automatic:** role-based MCP (`orchestrator`, `worker`, `reviewer`) now paginates `tools/list` and returns compact single-card `session_brief` responses (set `CATENEXT_MCP_COMPACT=0` if an older client needs the full unpaginated catalog).
+- **Existing persona stubs stay intact until you confirm repo context:** if you only run `sync --fix`, unconfirmed legacy stubs keep working; if you add/confirm repo facts via `catenext init --answers`, stubs switch to the token-lean format (`<= 400` tokens) and `AGENTS.md` gains a compact `Repo context` block.
+- **Compact MCP is automatic:** role-based MCP (`orchestrator`, `worker`, `reviewer`) paginates `tools/list` and returns compact single-card `session_brief` responses (set `CATENEXT_MCP_COMPACT=0` if an older client needs the full unpaginated catalog).
 - **Coming from `0.24.0` or `0.23.x`?** Remember `0.24.1` removed the top-level `catenext approve` terminal queue command (approvals use the chat `1/2/3` flow), and `0.23.0` raised the minimum Node.js version to **22.16.0**.
 
 ### How to update step by step
@@ -351,6 +352,9 @@ Replace `<id>` with your AI app's platform ID from step 4.
 | Verify setup | `catenext verify --platform <id>` | Checks MCP config & agent stubs |
 | Verify repo context | `catenext context verify` | Checks `project_context` against the repo |
 | Build code map | `catenext index` | Indexes local files, symbols & imports |
+| Query code graph | `catenext graph <subcommand>` | Runs `search`, `neighbors`, `impact`, `summary`, `map`, or `files` locally |
+| Search local context | `catenext search <query> [--path <prefix>] [--compact]` | Searches docs, skills, tasks, epic summaries, and code |
+| Delegation brief | `catenext task brief <id>` | Generates a ready-to-paste delegation brief (goal, scope, graph, verify) |
 | Start working | Restart AI app, open new chat at root | Connects MCP mode |
 | Daily summary | `catenext brief` | Shows ready tasks & pending approvals |
 | Full task board | `catenext board` | Shows active epics/tasks (`--all` for done) |
@@ -404,8 +408,8 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 ## 13. Links
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
-- [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.0` benchmark tables, why agents decide faster, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — what changed in `v0.25.0`, upgrading from `v0.24.x` / `v0.23.x` / older, and optional opt-ins.
+- [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — what changed in `v0.25.1` and `v0.25.0`, upgrading from `v0.25.0` / `v0.24.x` / `v0.23.x` / older, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

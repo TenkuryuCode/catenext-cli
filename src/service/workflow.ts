@@ -1,12 +1,19 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { CatenextConfig, McpToolName, RuntimeContext } from "@catenext/shared";
+import {
+  type CatenextConfig,
+  type McpToolName,
+  type RuntimeContext,
+  SYMBOL_REFERENCES_MAX_BYTES,
+} from "@catenext/shared";
 import type { z } from "zod";
 import type { ApprovalAction } from "../core/approval-policy.js";
+import { scrubText } from "../core/scrubber.js";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import { queryGraphNeighbors, symbolSearch } from "../db/graph-index.js";
 import { analyzeGraphImpact, summarizeProjectGraph } from "../db/graph-summary.js";
 import type { NewTaskEvent } from "../db/task-events.js";
 import type { EpicRun, epicRunAction } from "../epic-run/index.js";
+import { buildCodeMap, findFiles, querySymbolReferences } from "../graph/query.js";
 import { buildInterviewSetup } from "../init/interview.js";
 import type { EmbeddingClient } from "../search/embeddings-client.js";
 import { loadCatalogSkill, saveSkill } from "../skills/index.js";
@@ -234,14 +241,48 @@ export class LocalWorkflow {
     symbol_search: (input) => {
       const rootDirs = graphRootDirs(this.ctx);
       return {
-        hits: symbolSearch(this.db, this.config.project_id, input.query, input.limit),
+        hits: symbolSearch(this.db, this.config.project_id, input),
         ...graphFreshness(this.ctx, rootDirs),
       };
+    },
+    symbol_references: (input) => {
+      const raw = querySymbolReferences(
+        this.db,
+        this.config.project_id,
+        input,
+        graphRootDirs(this.ctx),
+      );
+      const out = {
+        ...raw,
+        symbol: scrubText(raw.symbol),
+        ...(raw.stale_reason !== undefined ? { stale_reason: scrubText(raw.stale_reason) } : {}),
+        definitions: raw.definitions.map((def) => ({
+          ...def,
+          name: scrubText(def.name),
+          path: scrubText(def.path),
+        })),
+        references: raw.references.map((ref) => ({
+          ...ref,
+          path: scrubText(ref.path),
+          ...(ref.from_symbol !== undefined ? { from_symbol: scrubText(ref.from_symbol) } : {}),
+          target: scrubText(ref.target),
+        })),
+      };
+      while (Buffer.byteLength(JSON.stringify(out), "utf8") > SYMBOL_REFERENCES_MAX_BYTES) {
+        out.truncated = true;
+        if (out.references.length > 0) out.references.pop();
+        else if (out.definitions.length > 0) out.definitions.pop();
+        else break;
+      }
+      return out;
     },
     graph_summary: (input) =>
       summarizeProjectGraph(this.db, this.config.project_id, input, graphRootDirs(this.ctx)),
     graph_impact: (input) =>
       analyzeGraphImpact(this.db, this.config.project_id, input, graphRootDirs(this.ctx)),
+    code_map: (input) =>
+      buildCodeMap(this.db, this.config.project_id, input, graphRootDirs(this.ctx)),
+    find_files: (input) => findFiles(this.db, this.config.project_id, input),
     worktree_status: (input) =>
       readWorktreeStatus(this.root, {
         leases: snapshotWorktreeLeases(this.project.tasks, this.config.repo_name),

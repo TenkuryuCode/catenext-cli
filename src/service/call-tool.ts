@@ -7,10 +7,13 @@ import {
   type ReviewResult,
 } from "@catenext/shared";
 import { requireHumanApproval, requireHumanEpicRunApproval } from "../core/approval-policy.js";
+import { LocalServiceError } from "../core/errors.js";
 import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep } from "../core/scrubber.js";
 import { loadSessionBriefSlice } from "../db/project-codec.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { saveRun } from "../epic-run/index.js";
+import { checkGraphFreshness } from "../graph/freshness.js";
+import { microReindexModifiedFiles } from "../graph/micro-reindex.js";
 import { enrichReviewResult, type PreparedReviewResult } from "../review/workflow.js";
 import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { formatBoardSlice } from "./board.js";
@@ -27,10 +30,37 @@ import {
   fail,
   isReadOnlyMcpTool,
   isSingleTaskMutationTool,
+  type ReadOnlyMcpToolName,
   type ServiceContext,
-  type SessionBriefHintSnapshot,
 } from "./types.js";
 import { LocalWorkflow } from "./workflow.js";
+
+const AUTO_MICRO_REINDEX_TOOLS = new Set<McpToolName>([
+  "code_map",
+  "graph_neighbors",
+  "symbol_search",
+  "symbol_references",
+  "graph_summary",
+  "graph_impact",
+]);
+
+function isServiceReadOnlyTool(
+  name: McpToolName,
+): name is ReadOnlyMcpToolName | "code_map" | "find_files" | "symbol_references" {
+  return (
+    isReadOnlyMcpTool(name) ||
+    name === "code_map" ||
+    name === "find_files" ||
+    name === "symbol_references"
+  );
+}
+
+function isLockContentionError(err: unknown): boolean {
+  return (
+    err instanceof LocalServiceError &&
+    (err.code === "lock_timeout" || err.code === "busy" || err.code === "locked")
+  );
+}
 
 export async function callServiceTool<K extends McpToolName>(
   ctx: ServiceContext,
@@ -70,7 +100,7 @@ export async function callServiceTool<K extends McpToolName>(
   const isCodeSearch =
     toolName === "search_context" &&
     (parsed.data as { sources?: readonly string[] }).sources?.includes("code");
-  if (isReadOnlyMcpTool(toolName) && leaseId === undefined && !isCodeSearch) {
+  if (isServiceReadOnlyTool(toolName) && leaseId === undefined && !isCodeSearch) {
     if (toolName === "list_epics") {
       const parsedInput = MCP_TOOLS.list_epics.input.parse(parsed.data);
       const epics = await ctx.store.readEpicSummaries(
@@ -112,35 +142,85 @@ export async function callServiceTool<K extends McpToolName>(
       }
       return out;
     }
-    const { out, hintSnapshot } = await ctx.store.read(
-      ctx.config.project_id,
-      async (project, db) => {
-        const tools = new LocalWorkflow(
-          project,
-          ctx.config,
-          ctx.repoRoot,
-          db,
-          Date.now(),
-          () => {
-            throw new Error(`Unexpected state mutation in read-only tool: ${toolName}`);
-          },
-          ctx.caller,
-          undefined,
-          ctx.resolveRuntime(),
-        );
-        const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
-        const result = await run(parsed.data);
-        return {
-          out: contract.output.parse(result) as McpToolOutput<K>,
-          hintSnapshot: undefined as SessionBriefHintSnapshot | undefined,
-        };
-      },
-    );
-    if (hintSnapshot) {
-      const hints = await sessionBriefHints(ctx, hintSnapshot);
-      if (hints.length > 0) return { ...out, hints };
+
+    const readPhase = await ctx.store.read(ctx.config.project_id, async (project, db) => {
+      if (AUTO_MICRO_REINDEX_TOOLS.has(toolName) && existsSync(ctx.stateFile)) {
+        const rootDirs = [
+          { rootId: null, dir: ctx.repoRoot },
+          ...(project.workspace_roots ?? []).map((r) => ({ rootId: r.id, dir: r.path })),
+        ];
+        const freshness = checkGraphFreshness(db, ctx.config.project_id, rootDirs, {
+          includeStaleFiles: toolName === "code_map",
+        });
+        if (
+          freshness.stale &&
+          (freshness.reason === "modified_files" || freshness.reason === "missing_files") &&
+          freshness.modified_files?.length &&
+          !existsSync(`${ctx.stateFile}.lock`)
+        ) {
+          return {
+            needsMicroReindex: true as const,
+            rootDirs,
+            modifiedFiles: freshness.modified_files,
+          };
+        }
+      }
+      const tools = new LocalWorkflow(
+        project,
+        ctx.config,
+        ctx.repoRoot,
+        db,
+        Date.now(),
+        () => {
+          throw new Error(`Unexpected state mutation in read-only tool: ${toolName}`);
+        },
+        ctx.caller,
+        undefined,
+        ctx.resolveRuntime(),
+      );
+      const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
+      const result = await run(parsed.data);
+      return {
+        needsMicroReindex: false as const,
+        out: contract.output.parse(result) as McpToolOutput<K>,
+      };
+    });
+
+    if (!readPhase.needsMicroReindex) {
+      return readPhase.out;
     }
-    return out;
+
+    try {
+      await ctx.store.writeRaw(async (db) => {
+        await microReindexModifiedFiles(
+          db,
+          ctx.config.project_id,
+          readPhase.rootDirs,
+          readPhase.modifiedFiles,
+        );
+      });
+    } catch (err) {
+      if (!isLockContentionError(err)) throw err;
+    }
+
+    return await ctx.store.read(ctx.config.project_id, async (project, db) => {
+      const tools = new LocalWorkflow(
+        project,
+        ctx.config,
+        ctx.repoRoot,
+        db,
+        Date.now(),
+        () => {
+          throw new Error(`Unexpected state mutation in read-only tool: ${toolName}`);
+        },
+        ctx.caller,
+        undefined,
+        ctx.resolveRuntime(),
+      );
+      const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
+      const result = await run(parsed.data);
+      return contract.output.parse(result) as McpToolOutput<K>;
+    });
   }
   const existed = existsSync(ctx.stateFile);
   const { out, hintSnapshot, claimContext, reviewContext, epicApproval } =

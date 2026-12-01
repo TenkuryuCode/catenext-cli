@@ -203,7 +203,7 @@ catenext watch --interval 2000 --epic <epic_id>
 catenext doctor
 catenext doctor --fix
 
-# MCP latency & token-savings micro-benchmark (see docs/BENCHMARKS.md for v0.25.0 results)
+# MCP latency & token-savings micro-benchmark (see docs/BENCHMARKS.md for v0.25.1 results)
 catenext benchmark [--iterations 3] [--root <path>] [--json] [--pretty] [--save [path]]
 
 # Two-tier retention for long-lived repos
@@ -224,28 +224,34 @@ catenext restore ./catenext-backup.sqlite --force
 
 ## Local code graph, FTS5 & optional embeddings
 
-Catenext includes a polyglot code graph (JS/TS + monorepo workspaces & `tsconfig.json`, `.vue`/`.svelte`, Python, Go, Rust, PHP PSR-4, and `.java`/`.kt` symbols) and SQLite FTS5 search running **100% offline**:
+Catenext includes a polyglot code graph (JS/TS + monorepo workspaces & `tsconfig.json`, `.vue`/`.svelte`, Python, Go, Rust, PHP PSR-4, and `.java`/`.kt` symbols), SQLite schema v16 `symbols_fts` identifier-token search with backfill and named `imports_symbol`/`references` edges, and SQLite FTS5 search running **100% offline**:
 
 ```bash
 catenext index
 catenext index --summary --depth 2 --max-hubs 12
 catenext index --impact src/auth/login.ts --depth 2 --limit 20
 catenext index --write-doc architecture
-catenext search "login handler" --source code
+catenext graph search loginHandler --kind function --path src/auth --compact
+catenext graph neighbors src/auth/login.ts --hops 1 --direction both --compact
+catenext graph impact src/auth/login.ts --hops 2 --limit 20 --compact
+catenext graph summary --depth 2 --prefix src/auth --compact
+catenext graph map src/auth/login.ts --hops 1 --max-bytes 4096 --compact
+catenext graph files src/auth --glob "**/*.ts" --limit 50 --compact
+catenext search "login handler" --source code --path src/auth --compact
 ```
 
-`catenext index` skips rebuilding when fresh (pass `--force` to rebuild). When stale, `catenext brief` prints `Code graph index is stale (…) — run catenext index`.
+`catenext index` skips rebuilding when fresh (pass `--force` to rebuild). Graph queries automatically run a git-aware **micro-reindex** for small dirty-file sets; when a full rebuild is needed, `catenext brief` prints `Code graph index is stale (…) — run catenext index`.
 
-Graph MCP tools (`graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`).
+Graph MCP tools (`graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, `symbol_references`, `code_map`, `find_files`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`). `graph_impact` traverses one or several seed paths with a recursive CTE. `graph_neighbors` supports `direction` and deduplicates `files` for single-path requests. The `catenext benchmark` baseline counts additional files discovered from graph edges.
 
 **MCP tools per role** (`catenext mcp --role <role>`):
 
 | Role | Tools | With `--allow-crud` |
 | --- | --- | --- |
-| `orchestrator` | 27 | 31 |
-| `worker` | 14 | 14 (CRUD unavailable for workers) |
-| `reviewer` | 11 | 11 (CRUD unavailable for reviewers) |
-| without `--role` | 32 | 36 |
+| `orchestrator` | 30 | 34 |
+| `worker` | 17 | 17 (CRUD unavailable for workers) |
+| `reviewer` | 14 | 14 (CRUD unavailable for reviewers) |
+| without `--role` | 35 | 39 |
 
 Role-scoped `tools/list` is cursor-paginated within byte budgets (`4096 B` orchestrator, `2560 B` worker/reviewer); set `CATENEXT_MCP_COMPACT=0` to restore the legacy unpaginated list.
 
@@ -294,7 +300,7 @@ catenext template import team.json [--dry-run] [--personas-only] [--skills-only]
 | --- | --- |
 | `.catenext/config.yaml` | Project, repo, layout, isolation, `state_file`, `embeddings`, and `retention` settings |
 | `.catenext/init-answers.yaml` | Confirmed v1 setup answers (optional; created on first confirmed wizard apply) |
-| `.catenext/catenext.sqlite` | Tasks, handoffs, personas, docs, code graph, FTS5, `epic_summary_fts`, `embedding_chunks`, `epic_runs` |
+| `.catenext/catenext.sqlite` | Tasks, handoffs, personas, docs, code graph (schema v16), `symbols_fts`, FTS5, `epic_summary_fts`, `embedding_chunks`, `epic_runs` |
 | `.catenext/skills/` | Project Markdown skills |
 | `.catenext/cache/` | Session & local search index caches |
 | `CATENEXT.md` / `AGENTS.md` | Master prompt & orchestrator rules |
@@ -326,6 +332,7 @@ retention:                # optional
 overrides:                # optional
   default_agent_alias: be
   default_role: backend
+  max_scope_files: 8      # optional: 1-20 or null; task slicing guardrail
   extra_rules:
     - "Always run pnpm test before handoff."
 ```
@@ -343,7 +350,8 @@ overrides:                # optional
 | `brief` | `session_brief` | Compact session brief & pending approval card (`--verbose`, `--pretty`) |
 | `board` | `get_project_board` | Active-first task board (`--all`, `--verbose`, `--pretty`) |
 | `watch` | - | Read-only board/lease/approval/event monitor |
-| `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Pick up & hand off tasks |
+| `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Pick up (auto-includes `context_pack`) & hand off tasks |
+| `task brief <id>` | - | Generate ready-to-paste delegation brief (goal, scope, graph, verify) |
 | `worktree list\|status\|prune` | `worktree_status` | Worktree inventory, dirty/overlap status, and cleanup |
 | `template export\|import` | - | Cross-repo persona + skill bundles (secret-scrubbed) |
 | `block` / `release` / `unblock` | `report_blocker` / `release_task` | Mark blocked / release lease / reopen `BLOCKED` tasks |
@@ -360,7 +368,7 @@ overrides:                # optional
 | `backup` / `restore` | - | Consistent SQLite snapshots (`0600`) & safe restore |
 | `unlock` | - | Clear stale state lock (human terminal only) |
 | `mcp` | - | Stdio MCP server (`--role orchestrator\|worker\|reviewer`, `--allow-crud`) |
-| `index` / `search` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `search_context` | Polyglot code graph, impact analysis, & FTS5 search |
+| `index` / `graph search\|neighbors\|impact\|summary\|map\|files` / `search [--path <prefix>] [--compact]` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `symbol_references` / `code_map` / `find_files` / `search_context` | Polyglot code graph, symbol references, code maps, & FTS5 search |
 | `log` / `permission …` / `root …` | `manage_roots` | Audit log, permissions, & external workspace roots |
 | - | `interview_setup` / `get_project_context` | Agent-driven setup interview & project context |
 
@@ -377,7 +385,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details (`0.22.x`–`0.24.x` → `0.25.0`).
+Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details (`0.22.x`–`0.25.0` → `0.25.1`).
 
 ---
 

@@ -1,10 +1,11 @@
-import { mkdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as graphIndex from "../db/graph-index.js";
 import { checkpointWalAndClose, openDatabaseAt } from "../db/open.js";
 import { LocalStore } from "../db/store.js";
 import { type EmbeddingClient, EmbeddingError } from "../search/embeddings-client.js";
+import { clearCodeSearchSyncCache, syncCodeSearchIndex } from "../search/fts-index.js";
 import { indexCodeEmbeddings } from "../search/index.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, handoff, plan } from "./test-helpers.js";
@@ -351,5 +352,71 @@ describe("LocalService graph freshness and hybrid search", () => {
     expect(cleared.persona.platform_models).toBeUndefined();
     const afterClear = await new LocalService(ctx.root, ctx.config).callTool("list_personas", {});
     expect(afterClear.personas.find((p) => p.alias === "be")?.platform_models).toBeUndefined();
+  });
+
+  it("routes code_map and find_files through store.read and gates syncCodeSearchIndex behind git/mtime TTL", async () => {
+    await mkdir(join(ctx.root, ".git"), { recursive: true });
+    await writeFile(join(ctx.root, ".git/index"), "idx-1");
+    await writeFile(join(ctx.root, ".git/HEAD"), "ref: refs/heads/main\n");
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    const aPath = join(ctx.root, "src/a.ts");
+    await writeFile(aPath, "export function alphaSearchToken() { return 1; }\n");
+
+    await ctx.service.callTool("create_epic", { title: "Read routing" });
+    await graphIndex.indexProjectGraph(ctx.service.stateFile, ctx.config.project_id, ctx.root);
+
+    const readSpy = vi.spyOn(LocalStore.prototype, "read");
+    const writeRawSpy = vi.spyOn(LocalStore.prototype, "writeRaw");
+
+    const files = await ctx.service.callTool("find_files", { prefix: "src" });
+    expect(files.indexed).toBe(true);
+    const map = await ctx.service.callTool("code_map", { paths: ["src/a.ts"] });
+    expect(map.indexed).toBe(true);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+    expect(writeRawSpy).not.toHaveBeenCalled();
+
+    // Lock contention during dirty code_map falls back cleanly with stale_files.
+    await writeFile(aPath, "export function alphaSearchToken() { return 2; }\n");
+    const future = new Date(Date.now() + 5_000);
+    await utimes(aPath, future, future);
+    await utimes(join(ctx.root, ".git/index"), future, future);
+    await writeFile(`${ctx.service.stateFile}.lock`, "locked");
+    try {
+      const contended = await ctx.service.callTool("code_map", { paths: ["src/a.ts"] });
+      expect(contended.stale).toBe(true);
+      expect(contended.stale_files).toEqual(["src/a.ts"]);
+    } finally {
+      await rm(`${ctx.service.stateFile}.lock`, { force: true });
+    }
+
+    // syncCodeSearchIndex skips full walk within git/mtime TTL and invalidates on file mtime change.
+    clearCodeSearchSyncCache(ctx.config.project_id);
+    const db = openDatabaseAt(ctx.service.stateFile);
+    try {
+      await syncCodeSearchIndex(db, ctx.config.project_id, ctx.root, [], 1024 * 1024, true, {
+        ttlMs: 5_000,
+      });
+      await syncCodeSearchIndex(db, ctx.config.project_id, ctx.root, [], 1024 * 1024, true, {
+        ttlMs: 5_000,
+      });
+      const countRow = db
+        .prepare("SELECT COUNT(*) AS c FROM code_search_files WHERE project_id = ?")
+        .get(ctx.config.project_id) as { c: number };
+      expect(countRow.c).toBe(1);
+
+      // Update file mtime + content -> sampled mtime check invalidates TTL even before .git/index changes.
+      await writeFile(aPath, "export function betaUpdatedToken() { return 3; }\n");
+      const later = new Date(Date.now() + 15_000);
+      await utimes(aPath, later, later);
+      await syncCodeSearchIndex(db, ctx.config.project_id, ctx.root, [], 1024 * 1024, true, {
+        ttlMs: 5_000,
+      });
+      const contentRow = db
+        .prepare("SELECT content FROM code_search_files WHERE project_id = ? AND path = ?")
+        .get(ctx.config.project_id, "src/a.ts") as { content: string };
+      expect(contentRow.content).toContain("betaUpdatedToken");
+    } finally {
+      checkpointWalAndClose(db);
+    }
   });
 });

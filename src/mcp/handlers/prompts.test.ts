@@ -149,6 +149,11 @@ describe("MCP server — workflow prompts & instructions", () => {
     const kickoffText = (kickoffRendered.messages[0]?.content as { text?: string } | undefined)
       ?.text;
     expect(kickoffText).toContain("worktree_status");
+    expect(kickoffText).toContain("graph_summary");
+    expect(kickoffText).toContain("code_map");
+    expect(kickoffText).toContain("catenext index");
+    expect(kickoffText).toContain("search_context");
+    expect(kickoffText).toContain('sources: ["code", "document"]');
   });
 
   it("renders beginner and daily prompts (quick-start, status, plan-epic, impact-check)", async () => {

@@ -168,6 +168,43 @@ describe("analyzeGraphImpact", () => {
     expect(md).toContain("stale (modified_files)");
     expect(md).toContain("| `src/service.ts` | 1 | direct | - | 1 |");
   });
+
+  it("supports batched paths[] in SQL WITH RECURSIVE impact analysis with shortest-distance dedup", async () => {
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    await writeFile(join(ctx.root, "src/a.ts"), "export function fnA() {}\n");
+    await writeFile(
+      join(ctx.root, "src/b.ts"),
+      `import { fnA } from "./a.js";\nexport function fnB() { return fnA(); }\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/shared.ts"),
+      `import { fnA } from "./a.js";\nimport { fnB } from "./b.js";\nexport function useBoth() { fnA(); fnB(); }\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/leaf.ts"),
+      `import { useBoth } from "./shared.js";\nexport function leaf() { return useBoth(); }\n`,
+    );
+    await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+
+    const batched = analyzeGraphImpact(ctx.dbPath, ctx.projectId, {
+      paths: ["src/a.ts", "src/b.ts"],
+      depth: 2,
+      include_tests: false,
+    });
+    expect(GraphImpactOutput.parse(batched)).toEqual(batched);
+    expect(batched.target).toBe("src/a.ts, src/b.ts");
+    expect(batched.total_affected).toBe(2);
+    expect(batched.impacted).toEqual([
+      { path: "src/shared.ts", distance: 1, kind: "direct", symbols_count: 1 },
+      {
+        path: "src/leaf.ts",
+        distance: 2,
+        kind: "transitive",
+        via: "src/shared.ts",
+        symbols_count: 1,
+      },
+    ]);
+  });
 });
 
 describe("mapScopeFilesToTests & ClaimContextPack", () => {
@@ -232,7 +269,7 @@ describe("mapScopeFilesToTests & ClaimContextPack", () => {
     ]);
   });
 
-  it("populates pack.test_files in snapshotClaimContext and stays within 4096 B cap", async () => {
+  it("populates pack.test_files in snapshotClaimContext and stays within byte cap", async () => {
     await mkdir(join(ctx.root, "src"), { recursive: true });
     await writeFile(
       join(ctx.root, "src/engine.ts"),
@@ -291,10 +328,28 @@ describe("mapScopeFilesToTests & ClaimContextPack", () => {
         CLAIM_CONTEXT_PACK_MAX_BYTES,
       );
 
-      // When pack exceeds 4096 B, boundClaimContextPack drops test_files to stay within cap.
+      // When sync_board_excerpt alone exceeds CLAIM_CONTEXT_PACK_MAX_BYTES, priority truncation shrinks excerpt first and keeps test_files.
+      const oversizedExcerptPack = {
+        ...snap.pack,
+        sync_board_excerpt: "x".repeat(CLAIM_CONTEXT_PACK_MAX_BYTES + 100),
+      };
+      const boundedExcerpt = boundClaimContextPack(oversizedExcerptPack);
+      expect(boundedExcerpt.truncated).toBe(true);
+      expect(boundedExcerpt.test_files).toEqual(["src/engine.test.ts"]);
+      expect(boundedExcerpt.sync_board_excerpt?.length ?? 0).toBeLessThanOrEqual(400);
+      expect(Buffer.byteLength(JSON.stringify(boundedExcerpt), "utf8")).toBeLessThanOrEqual(
+        CLAIM_CONTEXT_PACK_MAX_BYTES,
+      );
+
+      // When non-excerpt fields also fill the cap, boundClaimContextPack drops test_files to stay within cap.
       const oversizedPack = {
         ...snap.pack,
-        sync_board_excerpt: "x".repeat(4050),
+        graph_slice: Array.from({ length: 80 }, (_, i) => ({
+          path: `src/mod-${i}/index.ts`,
+          symbols: [`fn_${i}`, `helper_${i}`],
+          edges: [{ kind: "imports", from: `src/mod-${i}/index.ts`, to: `src/mod-${i}/dep.ts` }],
+        })),
+        sync_board_excerpt: "x".repeat(CLAIM_CONTEXT_PACK_MAX_BYTES + 100),
       };
       const bounded = boundClaimContextPack(oversizedPack);
       expect(bounded.truncated).toBe(true);

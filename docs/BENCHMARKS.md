@@ -1,23 +1,39 @@
-# Token Savings & Decision Speed Proof (v0.25.0)
+# MCP benchmark results (v0.25.1)
 
-This page shows **measured evidence** of how Catenext reduces token usage, eliminates wasted agent turns, and helps AI coding agents reach decisions faster — plus **how you can verify the numbers on your own repository** with `catenext benchmark`.
+These measurements cover the Catenext checkout and the synthetic repositories used by `pnpm bench`. Token counts are estimates based on UTF-8 payload size (`ceil(bytes / 4)`). Latency is from a local run with three calls per tool.
 
-> **Measurement honesty:** All token numbers below report **proxy tokens** (`ceil(utf8_bytes / 4)`) measured directly from real MCP JSON responses (`result.content[0].text`) and tool-schema payloads, without attaching cloud LLM billing telemetry.
+## 1. Summary
 
----
+| Benchmark | Result |
+| --- | --- |
+| Live checkout, five core tools | **93.8%** proxy tokens saved (2,810 vs 45,615 baseline) |
+| A/B eval, small (20 files, 10 tasks, 14 queries) | **62.25%** saved (260.86 vs 691.07 average), 2.36 turns saved per query, Recall@5 0.93 |
+| A/B eval, medium (150 files, 50 tasks, 15 queries) | **92.01%** saved (258.27 vs 3,232.27 average), 2.33 turns saved per query, Recall@5 0.91 |
+| Stdio cold start | 160.15 ms on small and 168.50 ms on medium, including the first `session_brief` |
 
-## 1. Summary of measured results (`v0.25.0`)
+### MCP tool schema payload
 
-| Benchmark | What was compared | Measured result on `v0.25.0` |
-| --- | --- | --- |
-| **Live repo probe (`catenext benchmark` on `catenext`)** | 5 core MCP tools vs reading raw files, verbose board, and verbose context | **`86.5%` proxy tokens saved** (`3,255` vs `24,027` tokens); `session_brief` **`93%`** saved, `graph_impact` **`97.7%`** saved |
-| **A/B eval — Small repo** (`20` files, `10` tasks, `14` queries) | Catenext MCP (`Arm A`) vs `rg` + full `read_file` + `git` (`Arm B`) | **`62.25%` tokens saved** (`260.86` vs `691.07` avg), **`2.36` turns saved/query**, `Recall@5: 0.93`, `Drift Catch: 100%` |
-| **A/B eval — Medium repo** (`150` files, `50` tasks, `15` queries) | Catenext MCP (`Arm A`) vs `rg` + full `read_file` + `git` (`Arm B`) | **`92.01%` tokens saved** (`258.27` vs `3,232.27` avg), **`2.33` turns saved/query**, `Recall@5: 0.91`, `Drift Catch: 100%` |
-| **MCP schema overhead (`tools/list`, paginated first page)** | Role-scoped paginated `worker` / `orchestrator` vs unscoped `all` | `worker`: **`2,347 B` (`587` tok, 3 tools on page 1)** · `orchestrator`: **`2,803 B` (`701` tok, 6 tools on page 1)** vs `all`: **`20,765 B` (`5,192` tok, 32 tools)** |
-| **Local lookup latency (`medium` scale, 3x)** | Real stdio MCP subprocess calls against local SQLite | Cold start **`194.68 ms`**; warm `p50`: `get_document --outline` **`1.75 ms`**, `get_project_board` **`2.47 ms`**, `search_context` **`4.30 ms`**, `symbol_search` **`6.20 ms`**, `graph_impact` **`7.26 ms`** |
-| **Confirmed persona & prompt budgets (`v0.25.0`)** | Hard CI-enforced token limits in `@catenext/shared` | `persona_stub <= 400` tok, `core <= 1,200` tok, `repo_context <= 600` tok, `bootstrap <= 600` tok |
+`tools/list` starts with the payload below. The catalog count includes all pages in the default configuration.
 
----
+| Role | First-page tools | First-page bytes | First-page proxy tokens | Catalog tools |
+| --- | ---: | ---: | ---: | ---: |
+| `worker` | 3 | 2,347 | 587 | 17 |
+| `reviewer` | 4 | 2,264 | 566 | 14 |
+| `orchestrator` | 6 | 2,803 | 701 | 30 |
+| Unscoped | 35 | 23,005 | 5,752 | 35 |
+
+### New read-only graph tools
+
+Schema v16 adds the identifier-token FTS5 `symbols_fts` index with backfill and named `imports_symbol` and `references` edges. Each new tool is available in every role and returned three successful responses on each scale.
+
+| Tool | Fixture | p50 (ms) | p95 (ms) | Response bytes | Proxy tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `code_map` | Small | 5.41 | 6.28 | 756 | 189 |
+| `code_map` | Medium | 11.16 | 13.24 | 1,281 | 321 |
+| `find_files` | Small | 1.84 | 3.90 | 1,379 | 345 |
+| `find_files` | Medium | 2.21 | 3.88 | 1,376 | 344 |
+| `symbol_references` | Small | 5.64 | 8.50 | 2,630 | 658 |
+| `symbol_references` | Medium | 11.58 | 11.95 | 2,631 | 658 |
 
 ## 2. Why token savings grow as your codebase grows (`62.25%` → `92.01%`)
 
@@ -34,22 +50,24 @@ Notice what happened when the synthetic repository grew from **20 files** (`smal
 | `impact_analysis` | `472.67` | `4,808.67` | **`90.17%`** | **`5.00`** | `1.00` vs `0.44` |
 | `decision_recall` | `476.67` | `2,162.33` | **`77.96%`** | **`3.00`** | `0.56` vs `0.00` |
 | `doc_section` | `213.33` | `494.33` | **`56.84%`** | `-1.00` | `1.00` vs `1.00` |
-| `stale_worktree_drift` | `146.00` | `95.00` | `-53.68%` | **`2.00`** | `1.00` vs `1.00` (100% drift caught) |
+| `stale_worktree_drift` | `146.00` | `95.00` | `-53.68%` | **`2.00`** | `1.00` vs `1.00` |
 
-*(Note: on `stale_worktree_drift`, MCP sends richer structured lease + dirty-file + ahead-commit metadata in 1 call instead of raw `git` lines, saving `2` turns while costing `~51` extra tokens; on `doc_section`, reading `outline_only` + `section` takes one extra turn vs reading a small file directly while cutting payload bytes by `56.84%`.)*
+For `stale_worktree_drift`, one `worktree_status` call returned 51 more proxy tokens than the three Git commands combined, or 53.68% more. Both arms scored 2/2 on the fixture, where the same linked worktree is dirty and one commit behind `main`. In isolated reruns, MCP missed the clean worktree that was behind `main` and the evaluator credited the dirty-only worktree for the behind query. The combined fixture score reports detection under those fixture conditions.
+
+For `doc_section`, fetching the outline and section took one additional call and cut the measured payload by 56.84%.
 
 ### Real run on Catenext's own repository (`catenext benchmark --iterations 3`)
 
 ```text
 MCP Benchmark (catenext, 3x)
-TOOL               CALLS  P50 (ms)  P95 (ms)  AVG TOKENS  BASELINE    SAVED
-─────────────────  ─────  ────────  ────────  ──────────  ────────  ───────
-session_brief          3      24.8      37.0         115      1633      93%
-get_project_board      3       1.7       2.1          22        22       0%
-search_context         3      14.7      19.5        1210      1586    23.7%
-graph_neighbors        3       5.7       7.5        1428       234  -510.3%
-graph_impact           3       8.2      10.4         480     20552    97.7%
-✓ strong — 86.5% saved (3255/24027 tokens)
+TOOL               CALLS  P50 (ms)  P95 (ms)  AVG TOKENS  BASELINE  SAVED
+─────────────────  ─────  ────────  ────────  ──────────  ────────  ─────
+session_brief          3     313.9     315.7         205      1943  89.4%
+get_project_board      3       1.6       1.8         228       228     0%
+search_context         3      13.5      18.6        1210      1586  23.7%
+graph_neighbors        3       8.8      12.3         687     21189  96.8%
+graph_impact           3      14.0      14.4         480     20669  97.7%
+✓ strong — 93.8% saved (2810/45615 tokens)
 ```
 
 ---
@@ -59,11 +77,11 @@ graph_impact           3       8.2      10.4         480     20552    97.7%
 When an AI coding agent seems slow or "stuck thinking", the bottleneck is rarely raw typing speed — it is **context overload and multi-turn guessing**:
 
 1. **No blind `grep` → open 8 files → re-read loop:**
-   Without an index, an agent searches text, opens several candidate files in full (`2,000–6,000+` tokens), discovers half are unrelated, and runs more searches. With Catenext's pre-built SQLite code graph (`graph_impact`, `graph_neighbors`, `symbol_search`), the agent gets exact callers, impacted files, and 1-based `symbol_locations` start lines in **1 call (`3–9 ms`)** — saving up to **5 round-trip turns** on impact analysis.
+   Without an index, an agent searches text, opens several candidate files in full (`2,000–6,000+` tokens), discovers half are unrelated, and runs more searches. With Catenext's pre-built SQLite code graph (`graph_impact`, `graph_neighbors`, `symbol_search`), the agent gets exact callers, impacted files, and 1-based `symbol_locations` start lines in one call, saving up to five tool calls on the medium impact-analysis fixture.
 2. **Smaller prompt = faster LLM attention & less hallucination:**
    Every extra kilobyte of unrelated tool schemas, completed task history, or full-file dumps forces the model to spend reasoning tokens filtering noise. Catenext removes noise at every layer:
-   - **Paginated, role-filtered `tools/list`:** a worker session only loads worker tools on page 1 (`587` proxy tokens vs `5,192` unscoped), with `<= 12`-word descriptions and stripped regex boilerplate.
-   - **Compact defaults everywhere:** `session_brief` returns 1 pending approval card at a time (`115` tokens vs `1,633` verbose on this repo); `get_project_board` hides `100%`-`DONE` epics by default.
+   - **Paginated, role-filtered `tools/list`:** a worker session only loads worker tools on page 1 (587 proxy tokens on page one versus 5,752 unscoped), with `<= 12`-word descriptions and stripped regex boilerplate.
+   - **Compact defaults everywhere:** `session_brief` returns 1 pending approval card at a time (205 proxy tokens versus a 1,943-token baseline in this repo run); `get_project_board` hides `100%`-`DONE` epics by default.
    - **Confirmed `<= 400`-token persona stubs:** after repo context is verified (`catenext init` / `init --answers`), each subagent starts with a crisp stub (`<= 400` tokens) instead of repeating long generic checklists.
 3. **1-shot task context (`claim_task`) instead of multi-turn archaeology:**
    When a worker claims a task (`claim_task(compact: true, include_context: true)`), it receives instructions, `scope_files`, `verify_command`, dependency `compact_handoff` notes, and a capped `<= 4,096 B` `context_pack` (epic summary + `sync-board` excerpt + `test_files` + `symbol_locations`) in **one call** (`~4 ms` p50). Benchmark tests confirm this cuts claim/doc round-trips from **3 calls → 2 calls** (`-13.9%` to `-29.5%` bytes).
@@ -94,5 +112,5 @@ catenext benchmark --iterations 5 --json --pretty --save .catenext/benchmarks/la
 
 - [Main README & quick start](../README.md)
 - [Beginner Workflow Guide](WORKFLOW.md)
-- [Upgrade Guide (v0.24.x → v0.25.0)](UPGRADE.md)
+- [Upgrade Guide](UPGRADE.md)
 - [Technical Reference (CLI & MCP)](REFERENCE.md)

@@ -47,7 +47,7 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("one coding task per epic at a time");
     expect(block).toContain("parks it detached after handoff");
     expect(block).toContain("exact handoff SHA into the epic integration branch");
-    expect(block).toContain("human authorization before applying manual cleanup");
+    expect(block).toContain("Ask human before manual cleanup.");
   });
 
   it("orchestrator builds --if-snapshot command for terminal or orchestrator CLI", () => {
@@ -72,8 +72,12 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("catenext board --task <id> --json");
     expect(block).toContain("MCP never approves");
     expect(block).toContain("reviewer recommendation only");
-    expect(block).toContain("Merge, tag, or publish need a separate explicit human request");
-    expect(block).toContain("Merge, push, tag, and publish need a separate explicit human request");
+    expect(block).toContain(
+      "Merge, push, tag, and publish need a separate explicit human request even after PR review",
+    );
+    expect(block).toContain(
+      "task approval never authorizes any PR, push, merge, tag, or publication",
+    );
     expect(block).not.toContain("human_tty_required");
   });
 

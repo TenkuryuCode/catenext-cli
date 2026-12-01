@@ -68,4 +68,12 @@ describe("claude-code stub drift", () => {
     const line = await inspectClaudeStubDrift(root, refs, md.match(/version (\S+)/)?.[1]);
     expect(line?.ok).toBe(true);
   });
+
+  it("claude-code orchestrator stub includes create_tasks target-location and GRAPH_HINTS brief contract", () => {
+    const orch = renderOrchestratorStub(ctx, "claude-code");
+    expect(orch).toContain("create_tasks");
+    expect(orch).toContain("code_map");
+    expect(orch).toContain("scope_files");
+    expect(orch).toContain("GRAPH_HINTS");
+  });
 });

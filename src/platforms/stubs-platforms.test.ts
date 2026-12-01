@@ -247,14 +247,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Frozen after adding epic isolation guidance; approval and authorization assertions remain above.
+  // Frozen after adding epic isolation & Fase 1 GRAPH_HINTS/code_map orchestrator guidance; budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "35086e36cd11f67c795a3209de8225b7c10dbdc539270988fb31842524041598",
-    antigravity: "dc339baf41bcbffe7353b08b28a45f42a725a01ae73bb546126406ed3e45038a",
-    opencode: "33fe8bd82c78eb93403b669b10de9eb3767361cdb26c94fbe094585e517985a4",
+    cursor: "1e85734f18091417a098c0c09ca1a0f7db2b5e382d808cb00c2def79e702e7ee",
+    antigravity: "e88cf88ab20ce86ec67db121106f9b8acbf414fda5fe19af5d341b27f9bbcd28",
+    opencode: "7b34eeb823d059579124c24d278b4b16fdd6c477fd048c1ef740ecc8fa4cad97",
     codex: "18c75227b7b48bfa00cee812ec3c3d482b2e114de78ca58e9f15c070be61401e",
-    vscode: "4e23d1d1609e5184b69e1269d66f2753a1ef1505128033347f66faaf9a8be59b",
-    windsurf: "df1af64658fd596adcdfce20e0e5995c4e89dbaacf60bdd4e5b80973cb276bca",
+    vscode: "dacc5a0996fa9e5b278d1dc2d71cfc8a7abb64065d4477c6ba5f0e151e4dfef7",
+    windsurf: "30986fa83bdb9d20ea479660da51d02051863f3c5bc3a8912018ff5f7edfbaae",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(

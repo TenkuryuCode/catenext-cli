@@ -116,8 +116,8 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(JSON.parse(textOf(neighborsRes))).toEqual({
       edges: [edge],
       files: [
-        { path: "src/mod/a.ts", edges: [edge], symbols: ["aFn"] },
-        { path: "src/mod/b.ts", edges: [edge], symbols: ["bFn"] },
+        { path: "src/mod/a.ts", edges: [edge], symbols: ["aFn"], in_count: 0, out_count: 1 },
+        { path: "src/mod/b.ts", edges: [edge], symbols: ["bFn"], in_count: 1, out_count: 0 },
       ],
     });
 
@@ -129,7 +129,6 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(JSON.parse(textOf(legacyNeighborsRes))).toEqual({
       path: "src/mod/a.ts",
       edges: [edge],
-      files: [{ path: "src/mod/a.ts", edges: [edge] }],
     });
 
     const summaryRes = await client.callTool({

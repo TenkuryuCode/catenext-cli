@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentAliasSchema, IdSchema, IsoDateTimeSchema, RepoNameSchema } from "./common.js";
 import { PlatformIdSchema } from "./config.js";
+import { SearchHitSchema } from "./search.js";
 import { TaskStatusSchema, TaskVerifyCommandSchema } from "./task.js";
 
 /** Cap free-form strings in compact MCP payloads. */
@@ -380,10 +381,15 @@ export const ManageRootsOutput = z.object({
   roots: z.array(WorkspaceRootSchema),
 });
 
+export const GRAPH_DIRECTIONS = ["both", "in", "out"] as const;
+export const GraphDirectionSchema = z.enum(GRAPH_DIRECTIONS);
+export type GraphDirection = z.infer<typeof GraphDirectionSchema>;
+
 export const GraphNeighborsInput = z
   .object({
     path: z.string().min(1).max(500).optional(),
     paths: z.array(z.string().min(1).max(500)).min(1).max(5).optional(),
+    direction: GraphDirectionSchema.default("both"),
     depth: z.number().int().min(1).max(2).default(1),
     limit: z.number().int().min(1).max(40).default(20),
     include_symbols: z.boolean().optional(),
@@ -404,6 +410,7 @@ export const GraphNeighborsInput = z
       });
     }
   });
+export const GraphNeighborsInputSchema = GraphNeighborsInput;
 export const GraphEdgeSchema = z.object({
   kind: z.string(),
   from: z.string(),
@@ -414,6 +421,8 @@ export const GraphNeighborFileSchema = z.object({
   path: z.string(),
   edges: z.array(GraphEdgeSchema),
   symbols: z.array(z.string()).optional(),
+  in_count: z.number().int().min(0).optional(),
+  out_count: z.number().int().min(0).optional(),
 });
 export const MAX_CLAIM_SYMBOL_LOCATIONS = 3;
 export const ClaimGraphFileSchema = GraphNeighborFileSchema.extend({
@@ -423,6 +432,7 @@ export const ClaimGraphFileSchema = GraphNeighborFileSchema.extend({
     .min(1)
     .max(MAX_CLAIM_SYMBOL_LOCATIONS)
     .optional(),
+  impact_count: z.number().int().min(0).optional(),
 });
 export type ClaimGraphFile = z.infer<typeof ClaimGraphFileSchema>;
 
@@ -433,11 +443,20 @@ export const GraphNeighborsOutput = z.object({
   stale: z.boolean().optional(),
   stale_reason: z.string().optional(),
 });
+export const GraphNeighborsOutputSchema = GraphNeighborsOutput;
+
+export const SYMBOL_MATCH_MODES = ["exact", "prefix", "contains"] as const;
+export const SymbolMatchModeSchema = z.enum(SYMBOL_MATCH_MODES);
+export type SymbolMatchMode = z.infer<typeof SymbolMatchModeSchema>;
 
 export const SymbolSearchInput = z.object({
   query: z.string().min(1).max(120),
   limit: z.number().int().min(1).max(40).default(20),
+  kind: z.string().trim().min(1).max(40).optional(),
+  path_prefix: z.string().trim().min(1).max(300).optional(),
+  match: SymbolMatchModeSchema.default("contains"),
 });
+export const SymbolSearchInputSchema = SymbolSearchInput;
 export const SymbolHitSchema = z.object({
   name: z.string(),
   kind: z.string(),
@@ -449,13 +468,26 @@ export const SymbolSearchOutput = z.object({
   stale: z.boolean().optional(),
   stale_reason: z.string().optional(),
 });
+export const SymbolSearchOutputSchema = SymbolSearchOutput;
 
-export const GraphImpactInput = z.object({
-  path: z.string().min(1).max(500),
-  depth: z.number().int().min(1).max(3).default(2),
-  limit: z.number().int().min(1).max(40).default(20),
-  include_tests: z.boolean().default(false),
-});
+export const GraphImpactInput = z
+  .object({
+    path: z.string().min(1).max(500).optional(),
+    paths: z.array(z.string().min(1).max(500)).min(1).max(5).optional(),
+    depth: z.number().int().min(1).max(3).default(2),
+    limit: z.number().int().min(1).max(40).default(20),
+    include_tests: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    if (!v.path && (!v.paths || v.paths.length === 0)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["path"],
+        message: "Provide path or paths (1..5 file paths).",
+      });
+    }
+  });
+export const GraphImpactInputSchema = GraphImpactInput;
 export type GraphImpactInputType = z.infer<typeof GraphImpactInput>;
 
 export const GraphImpactHitSchema = z.object({
@@ -475,7 +507,140 @@ export const GraphImpactOutput = z.object({
   truncated: z.boolean(),
   impacted: z.array(GraphImpactHitSchema).max(40),
 });
+export const GraphImpactOutputSchema = GraphImpactOutput;
 export type GraphImpactOutputType = z.infer<typeof GraphImpactOutput>;
+
+export const CODE_MAP_INCLUDES = [
+  "symbols",
+  "edges",
+  "impact",
+  "tests",
+  "docs",
+  "code_hits",
+] as const;
+export const CodeMapIncludeSchema = z.enum(CODE_MAP_INCLUDES);
+export type CodeMapInclude = z.infer<typeof CodeMapIncludeSchema>;
+
+export const CODE_MAP_DEFAULT_MAX_BYTES = 4096;
+export const CODE_MAP_MAX_BYTES = 6144;
+
+export const CodeMapInput = z.object({
+  query: z.string().trim().min(1).max(200).optional(),
+  paths: z.array(z.string().min(1).max(500)).min(1).max(5).optional(),
+  symbols: z.array(z.string().trim().min(1).max(120)).min(1).max(5).optional(),
+  include: z.array(CodeMapIncludeSchema).min(1).max(6).optional(),
+  direction: GraphDirectionSchema.default("both"),
+  depth: z.number().int().min(1).max(2).default(1),
+  max_bytes: z.number().int().min(1).max(CODE_MAP_MAX_BYTES).default(CODE_MAP_DEFAULT_MAX_BYTES),
+});
+export const CodeMapInputSchema = CodeMapInput;
+export type CodeMapInputType = z.infer<typeof CodeMapInput>;
+
+export const CodeMapSymbolSchema = z.object({
+  name: z.string(),
+  kind: z.string(),
+  line: z.number().int().min(1),
+});
+export type CodeMapSymbol = z.infer<typeof CodeMapSymbolSchema>;
+
+export const CodeMapFileSchema = z.object({
+  path: z.string(),
+  symbols: z.array(CodeMapSymbolSchema),
+  imports: z.array(z.string()),
+  imported_by: z.array(z.string()),
+  impact_count: z.number().int().min(0).optional(),
+});
+export type CodeMapFile = z.infer<typeof CodeMapFileSchema>;
+
+export const CodeMapOutput = z.object({
+  indexed: z.boolean(),
+  stale: z.boolean().optional(),
+  stale_reason: z.string().optional(),
+  stale_files: z.array(z.string()).optional(),
+  files: z.array(CodeMapFileSchema),
+  tests: z.array(z.string()),
+  hits: z.array(SearchHitSchema).optional(),
+  truncated: z.boolean(),
+});
+export const CodeMapOutputSchema = CodeMapOutput;
+export type CodeMapOutputType = z.infer<typeof CodeMapOutput>;
+
+export const FindFilesInput = z.object({
+  prefix: z.string().trim().min(1).max(300).optional(),
+  pattern: z.string().trim().min(1).max(200).optional(),
+  ext: z.string().trim().min(1).max(20).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export const FindFilesInputSchema = FindFilesInput;
+export type FindFilesInputType = z.infer<typeof FindFilesInput>;
+
+export const FindFileEntrySchema = z.object({
+  path: z.string(),
+  symbol_count: z.number().int().min(0),
+  is_test: z.boolean(),
+});
+export type FindFileEntry = z.infer<typeof FindFileEntrySchema>;
+
+export const FindFilesOutput = z.object({
+  indexed: z.boolean(),
+  files: z.array(FindFileEntrySchema),
+  truncated: z.boolean(),
+});
+export const FindFilesOutputSchema = FindFilesOutput;
+export type FindFilesOutputType = z.infer<typeof FindFilesOutput>;
+
+export const SYMBOL_REFERENCES_DEFAULT_LIMIT = 20;
+export const SYMBOL_REFERENCES_MAX_LIMIT = 50;
+/** Serialized UTF-8 response budget for producers; schema caps row counts separately. */
+export const SYMBOL_REFERENCES_MAX_BYTES = 6144;
+export const SYMBOL_REFERENCE_KINDS = ["imports_symbol", "references"] as const;
+export const SymbolReferenceKindSchema = z.enum(SYMBOL_REFERENCE_KINDS);
+export type SymbolReferenceKind = z.infer<typeof SymbolReferenceKindSchema>;
+
+export const SymbolReferencesInput = z.object({
+  symbol: z.string().trim().min(1).max(120),
+  file_path: z.string().trim().min(1).max(500).optional(),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(SYMBOL_REFERENCES_MAX_LIMIT)
+    .default(SYMBOL_REFERENCES_DEFAULT_LIMIT),
+  include_imports: z.boolean().default(true),
+});
+export const SymbolReferencesInputSchema = SymbolReferencesInput;
+export type SymbolReferencesInputType = z.infer<typeof SymbolReferencesInput>;
+
+export const SymbolDefinitionSchema = z.object({
+  name: z.string(),
+  kind: z.string(),
+  path: z.string(),
+  line: z.number().int().min(1).optional(),
+});
+
+export const SymbolReferenceHitSchema = z.object({
+  path: z.string(),
+  kind: SymbolReferenceKindSchema,
+  /** Referencing symbol name (caller/importer side) when known. */
+  from_symbol: z.string().optional(),
+  line: z.number().int().min(1).optional(),
+  /** Definition path of the referenced symbol. */
+  target: z.string(),
+});
+export type SymbolReferenceHit = z.infer<typeof SymbolReferenceHitSchema>;
+
+export const SymbolReferencesOutput = z.object({
+  symbol: z.string(),
+  indexed: z.boolean(),
+  stale: z.boolean().optional(),
+  stale_reason: z.string().optional(),
+  definitions: z.array(SymbolDefinitionSchema).max(10),
+  references: z.array(SymbolReferenceHitSchema).max(SYMBOL_REFERENCES_MAX_LIMIT),
+  total: z.number().int().min(0),
+  truncated: z.boolean(),
+});
+export const SymbolReferencesOutputSchema = SymbolReferencesOutput;
+export type SymbolReferencesOutputType = z.infer<typeof SymbolReferencesOutput>;
 
 export const GraphSummaryInput = z.object({
   depth: z.number().int().min(1).max(5).default(2),

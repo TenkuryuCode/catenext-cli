@@ -420,7 +420,7 @@ describe("repo planning", () => {
     );
     const plan = await planClaudeSettings(root, { prune: true });
     expect(plan.warnings).toEqual([
-      expect.stringContaining('"mcp__catenext" memblokir 15 izin allow'),
+      expect.stringContaining('"mcp__catenext" memblokir 18 izin allow'),
       expect.stringContaining('"mcp__catenext-worker__claim_task" memblokir 1 izin allow'),
       expect.stringContaining('disabledMcpjsonServers berisi "catenext-worker"'),
       expect.stringContaining(`${CLAUDE_SHARED_SETTINGS}: permissions.allow berisi 1 aturan`),

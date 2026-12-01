@@ -1,4 +1,4 @@
-# Catenext Workflow: From Zero to Merged Code (v0.25.0)
+# Catenext Workflow: From Zero to Merged Code (v0.25.1)
 
 This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
 
@@ -74,7 +74,7 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.25.0`:
+Here is the full lifecycle of a feature in Catenext `v0.25.1`:
 
 ```text
 1. You ask for a feature in chat
@@ -128,9 +128,10 @@ Transition: DRAFT → TODO
 
 #### Step 3 — Specialists work in an isolated checkout
 
-Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `tester`, etc.):
+Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `tester`, etc.) — optionally printing a ready-to-paste delegation brief with `catenext task brief <task_id>`:
 
-- **In `epic` mode (default for fresh `v0.25.0` projects):** all tasks in one epic share **one managed epic worktree** sequentially. Your `main` branch is never dirtied mid-feature.
+- **Automatic context on claim (`v0.25.1`):** `claim_task` auto-includes a priority-truncated `context_pack` (epic summary, `sync-board` excerpt, skills, and code-graph slice with fallback seeds) so specialists start with the right files immediately.
+- **In `epic` mode (default for fresh `v0.25.0+` projects):** all tasks in one epic share **one managed epic worktree** sequentially. Your `main` branch is never dirtied mid-feature.
 - **Parallel epics:** if you run two unrelated epics at the same time, each epic gets its own isolated checkout (up to `isolation.max_worktrees`, default `2`).
 
 #### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
@@ -172,8 +173,10 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean over time (`v0.25.0`)
+## 5. Keeping context lean over time (`v0.25.1`)
 
+- **Auto micro-reindex & targeted graph lookups:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) automatically run a fast git-aware micro-reindex for small dirty-file edits and use SQLite schema v16 `symbols_fts` so agents stay fresh without full re-indexes.
+- **Task slicing guardrail:** set `overrides.max_scope_files` (`1–20`, or `null`) in `.catenext/config.yaml` to keep each task focused on a small set of files, and rotate long chats between epics.
 - **Section-level document updates:** working docs like `sync-board` and `blueprint` can be updated or archived per Markdown section via `save_document`, avoiding noisy full-document rewrites.
 - **Archiving completed epics:** when finished epics pile up on your board, run:
 
@@ -196,8 +199,8 @@ No. Just chat normally with the orchestrator, or use your app's `quick-start` / 
 **3. What if a task changes while I'm reviewing an approval card?**
 Catenext checks the card's snapshot hash (`--if-snapshot`). If anything mutated meanwhile, approval fails safely with `snapshot_changed` so you can review the updated card before deciding.
 
-**4. Will upgrading to `v0.25.0` wipe my tasks or break my setup?**
-No. Your database (`.catenext/catenext.sqlite`) and existing `task` isolation config stay intact. See the [Upgrade Guide](UPGRADE.md) for the exact 4-step update.
+**4. Will upgrading to `v0.25.1` wipe my tasks or break my setup?**
+No. Your database (`.catenext/catenext.sqlite`) migrates automatically to schema v16 and your existing `task` isolation config stays intact. See the [Upgrade Guide](UPGRADE.md) for the exact 4-step update.
 
 **5. When should I run `catenext context verify`?**
 Right after setup or whenever you update `.catenext/init-answers.yaml` (commands, folder ownership, or docs index), to confirm your recorded repo context still matches the repository.
@@ -207,5 +210,5 @@ Right after setup or whenever you update `.catenext/init-answers.yaml` (commands
 ## Next reading
 
 - [Main README & quick start](../README.md)
-- [Upgrade Guide (v0.24.x → v0.25.0)](UPGRADE.md)
+- [Upgrade Guide (v0.24.x / v0.25.0 → v0.25.1)](UPGRADE.md)
 - [Technical Reference (CLI & MCP)](REFERENCE.md)

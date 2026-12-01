@@ -1,6 +1,18 @@
+import {
+  CODE_MAP_MAX_BYTES,
+  CodeMapInput,
+  type CodeMapOutputType,
+  FindFilesInput,
+  type GraphDirection,
+  GraphImpactInput,
+  GraphNeighborsInput,
+  GraphSummaryInput,
+  type SymbolMatchMode,
+  SymbolSearchInput,
+} from "@catenext/shared";
 import { configuredEmbeddings, readConfig, stateFilePath } from "../../core/config.js";
-import { LocalServiceError } from "../../service/index.js";
-import { cliService, requireRoot } from "./planning-context.js";
+import { type LocalService, LocalServiceError } from "../../service/index.js";
+import { cliService, prepare, requireRoot } from "./planning-context.js";
 
 export interface IndexCommandOpts {
   summary?: boolean;
@@ -215,5 +227,375 @@ export async function runIndexCommand(opts: IndexCommandOpts): Promise<void> {
     console.log(
       `✓ Dokumen "${savedDoc.document.slug}" ${savedDoc.created ? "dibuat" : "diperbarui"} (v${savedDoc.document.version}).`,
     );
+  }
+}
+
+function normalizeCliPathPrefix(raw: string): string {
+  return raw.replaceAll("\\", "/").trim().replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function matchesCliPathPrefix(path: string, prefix: string): boolean {
+  const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
+  return normalized === prefix || normalized.startsWith(`${prefix}/`);
+}
+
+function staleHintLine(stale?: boolean, reason?: string): string | undefined {
+  if (!stale) return undefined;
+  return `! Graph stale${reason ? ` (${reason})` : ""}. Jalankan \`catenext index\` untuk memperbarui.`;
+}
+
+export async function graphSearchCommand(
+  service: LocalService,
+  query: string,
+  opts: {
+    kind?: string;
+    path?: string;
+    match?: SymbolMatchMode;
+    limit?: number;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  const body = prepare(
+    SymbolSearchInput,
+    {
+      query,
+      ...(opts.kind !== undefined ? { kind: opts.kind } : {}),
+      ...(opts.path !== undefined ? { path_prefix: opts.path } : {}),
+      ...(opts.match !== undefined ? { match: opts.match } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+    },
+    ["query", "kind", "path_prefix", "match", "limit"],
+  );
+  const res = await service.callTool("symbol_search", body);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (!opts.compact) {
+    const stale = staleHintLine(res.stale, res.stale_reason);
+    if (stale) console.error(stale);
+  }
+  if (res.hits.length === 0) {
+    console.log("Tidak ada symbol yang cocok.");
+    return;
+  }
+  for (const hit of res.hits) {
+    const loc = hit.line !== undefined ? `:${hit.line}` : "";
+    if (opts.compact) {
+      console.log(`${hit.path}${loc}  ${hit.kind}  ${hit.name}`);
+    } else {
+      console.log(`${hit.name}  [${hit.kind}]  ${hit.path}${loc}`);
+    }
+  }
+}
+
+export async function graphNeighborsCommand(
+  service: LocalService,
+  paths: string[],
+  opts: {
+    hops?: number;
+    direction?: GraphDirection;
+    limit?: number;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  const body = prepare(
+    GraphNeighborsInput,
+    {
+      paths,
+      ...(opts.hops !== undefined ? { depth: opts.hops } : {}),
+      ...(opts.direction !== undefined ? { direction: opts.direction } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      include_symbols: true,
+    },
+    ["paths", "depth", "direction", "limit"],
+  );
+  const res = await service.callTool("graph_neighbors", body);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (!opts.compact) {
+    const stale = staleHintLine(res.stale, res.stale_reason);
+    if (stale) console.error(stale);
+  }
+  if (opts.compact) {
+    if (res.edges.length === 0) {
+      if (res.files && res.files.length > 0) {
+        for (const f of res.files) {
+          console.log(
+            `${f.path}  in=${f.in_count ?? 0}  out=${f.out_count ?? 0}  syms=${f.symbols?.slice(0, 4).join(",") || "-"}`,
+          );
+        }
+      } else {
+        console.log("Tidak ada edge tetangga.");
+      }
+      return;
+    }
+    for (const edge of res.edges) {
+      console.log(`${edge.from} -> ${edge.to}  [${edge.kind}]`);
+    }
+    return;
+  }
+  if (res.files && res.files.length > 0) {
+    for (const f of res.files) {
+      const syms = f.symbols?.length ? `  syms=${f.symbols.slice(0, 6).join(", ")}` : "";
+      console.log(`${f.path}  (in=${f.in_count ?? 0}, out=${f.out_count ?? 0})${syms}`);
+    }
+  }
+  if (res.edges.length === 0) {
+    console.log("Tidak ada edge tetangga.");
+    return;
+  }
+  for (const edge of res.edges) {
+    console.log(`  ${edge.from} -> ${edge.to} [${edge.kind}]`);
+  }
+}
+
+export async function graphImpactCommand(
+  service: LocalService,
+  paths: string[],
+  opts: {
+    hops?: number;
+    limit?: number;
+    includeTests?: boolean;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  const body = prepare(
+    GraphImpactInput,
+    {
+      paths,
+      ...(opts.hops !== undefined ? { depth: opts.hops } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      ...(opts.includeTests !== undefined ? { include_tests: opts.includeTests } : {}),
+    },
+    ["paths", "depth", "limit", "include_tests"],
+  );
+  const res = await service.callTool("graph_impact", body);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (opts.compact) {
+    if (!res.indexed) {
+      console.log("Graf belum diindeks. Jalankan `catenext index`.");
+      return;
+    }
+    if (res.impacted.length === 0) {
+      console.log(`Tidak ada file terdampak untuk ${res.target}.`);
+      return;
+    }
+    for (const hit of res.impacted) {
+      const via = hit.via ? `  via=${hit.via}` : "";
+      console.log(`d=${hit.distance}  ${hit.kind}  ${hit.path}${via}`);
+    }
+    return;
+  }
+  const { renderImpactMarkdown } = await import("../../db/graph-summary.js");
+  console.log(renderImpactMarkdown(res).trimEnd());
+}
+
+export async function graphSummaryCommand(
+  service: LocalService,
+  opts: {
+    depth?: number;
+    prefix?: string;
+    includeTests?: boolean;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  const body = prepare(
+    GraphSummaryInput,
+    {
+      ...(opts.depth !== undefined ? { depth: opts.depth } : {}),
+      ...(opts.prefix !== undefined ? { prefix: opts.prefix } : {}),
+      ...(opts.includeTests !== undefined ? { include_tests: opts.includeTests } : {}),
+      include_mermaid: !opts.compact && !opts.json ? true : !opts.compact,
+    },
+    ["depth", "prefix", "include_tests"],
+  );
+  const res = await service.callTool("graph_summary", body);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (opts.compact) {
+    if (!res.indexed) {
+      console.log("Graf belum diindeks. Jalankan `catenext index`.");
+      return;
+    }
+    console.log(
+      `totals  files=${res.totals.files}  symbols=${res.totals.symbols}  edges=${res.totals.edges}${res.stale ? `  stale=${res.stale_reason ?? "true"}` : ""}`,
+    );
+    for (const g of res.groups) {
+      console.log(
+        `group  ${g.group}  files=${g.files}  symbols=${g.symbols}  in=${g.edges_in}  out=${g.edges_out}`,
+      );
+    }
+    for (const h of res.hubs) {
+      console.log(
+        `hub  ${h.path}  in=${h.in_edges}  out=${h.out_edges}  symbols=${h.symbol_count}`,
+      );
+    }
+    return;
+  }
+  const { renderArchitectureMarkdown } = await import("../../db/graph-summary.js");
+  console.log(
+    renderArchitectureMarkdown(res, {
+      depth: body.depth,
+      includeTests: body.include_tests,
+      prefix: body.prefix,
+    }).trimEnd(),
+  );
+}
+
+export async function graphMapCommand(
+  service: LocalService,
+  paths: string[],
+  opts: {
+    prefix?: string;
+    maxBytes?: number;
+    hops?: number;
+    direction?: GraphDirection;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  let targetPaths = [...paths];
+  let indexedFallback = true;
+
+  if (opts.prefix !== undefined) {
+    const cleanPrefix = normalizeCliPathPrefix(opts.prefix);
+    if (!cleanPrefix) {
+      throw new LocalServiceError("invalid_input", "--prefix tidak boleh kosong.");
+    }
+    if (targetPaths.length > 0) {
+      targetPaths = targetPaths.filter((p) => matchesCliPathPrefix(p, cleanPrefix));
+    } else {
+      const found = await service.callTool("find_files", { prefix: cleanPrefix, limit: 5 });
+      indexedFallback = found.indexed;
+      targetPaths = found.files.map((f) => f.path);
+    }
+  } else if (targetPaths.length === 0) {
+    const found = await service.callTool("find_files", { limit: 5 });
+    indexedFallback = found.indexed;
+    targetPaths = found.files.map((f) => f.path);
+  }
+
+  let res: CodeMapOutputType;
+  if (targetPaths.length === 0) {
+    res = { indexed: indexedFallback, files: [], tests: [], truncated: false };
+  } else {
+    const body = prepare(
+      CodeMapInput,
+      {
+        paths: targetPaths,
+        ...(opts.hops !== undefined ? { depth: opts.hops } : {}),
+        ...(opts.direction !== undefined ? { direction: opts.direction } : {}),
+        ...(opts.maxBytes !== undefined
+          ? { max_bytes: Math.min(CODE_MAP_MAX_BYTES, opts.maxBytes) }
+          : {}),
+      },
+      ["paths", "depth", "direction", "max_bytes"],
+    );
+    res = await service.callTool("code_map", body);
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (!res.indexed) {
+    console.log("Graf belum diindeks. Jalankan `catenext index`.");
+    return;
+  }
+  if (!opts.compact) {
+    const stale = staleHintLine(res.stale, res.stale_reason);
+    if (stale) console.error(stale);
+  }
+  if (res.files.length === 0) {
+    console.log("Tidak ada file graf yang cocok.");
+    return;
+  }
+  if (opts.compact) {
+    for (const f of res.files) {
+      const syms = f.symbols
+        .slice(0, 4)
+        .map((s) => s.name)
+        .join(",");
+      console.log(
+        `${f.path}  syms=${syms || "-"}  in=${f.imported_by.length}  out=${f.imports.length}${f.impact_count !== undefined ? `  impact=${f.impact_count}` : ""}`,
+      );
+    }
+    if (res.tests.length > 0) {
+      console.log(`tests  ${res.tests.join(", ")}`);
+    }
+    return;
+  }
+  for (const f of res.files) {
+    console.log(`${f.path}`);
+    if (f.symbols.length > 0) {
+      console.log(
+        `  symbols: ${f.symbols.map((s) => `${s.name}(${s.kind}:${s.line})`).join(", ")}`,
+      );
+    }
+    if (f.imports.length > 0) console.log(`  imports: ${f.imports.join(", ")}`);
+    if (f.imported_by.length > 0) console.log(`  imported_by: ${f.imported_by.join(", ")}`);
+  }
+  if (res.tests.length > 0) {
+    console.log(`tests: ${res.tests.join(", ")}`);
+  }
+  if (res.truncated) {
+    console.log("(truncated to max_bytes)");
+  }
+}
+
+export async function graphFilesCommand(
+  service: LocalService,
+  prefix: string | undefined,
+  opts: {
+    glob?: string;
+    limit?: number;
+    json?: boolean;
+    compact?: boolean;
+  } = {},
+): Promise<void> {
+  const body = prepare(
+    FindFilesInput,
+    {
+      ...(prefix !== undefined ? { prefix } : {}),
+      ...(opts.glob !== undefined ? { pattern: opts.glob } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+    },
+    ["prefix", "pattern", "limit"],
+  );
+  const res = await service.callTool("find_files", body);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (!res.indexed) {
+    console.log("Graf belum diindeks. Jalankan `catenext index`.");
+    return;
+  }
+  if (res.files.length === 0) {
+    console.log("Tidak ada file yang cocok.");
+    return;
+  }
+  for (const f of res.files) {
+    const tag = f.is_test ? "  [test]" : "";
+    if (opts.compact) {
+      console.log(`${f.path}  syms=${f.symbol_count}${tag}`);
+    } else {
+      console.log(`${f.path}  (${f.symbol_count} symbols)${tag}`);
+    }
+  }
+  if (!opts.compact && res.truncated) {
+    console.log("(hasil terpotong; naikkan --limit)");
   }
 }

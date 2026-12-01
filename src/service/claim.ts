@@ -12,7 +12,11 @@ import { allowsRepo, type LocalTask } from "../core/state.js";
 import { assertDescends, assertRunCheckout, localCommit } from "../epic-run/git.js";
 import { assertRunHealthy, readRun, runBranch, runPrefix } from "../epic-run/index.js";
 import { type PreparedReviewResult, prepareReviewPullRequest } from "../review/workflow.js";
-import { type ClaimContextSnapshot, snapshotClaimContext } from "./claim-context.js";
+import {
+  type ClaimContextSnapshot,
+  resolveClaimSeedPaths,
+  snapshotClaimContext,
+} from "./claim-context.js";
 import { claimResponse } from "./claim-response.js";
 import { graphRootDirs } from "./context.js";
 import {
@@ -340,18 +344,31 @@ export function claimTask(
       ...(worktree ? { branch: worktree.branch, session: worktree.session_id } : {}),
     },
   });
-  const context =
-    input.include_context === true
-      ? snapshotClaimContext({
-          project: wf.project,
-          task,
+  const checkoutDir = worktree?.worktree_path ?? prepared?.worktree.path;
+  const shouldIncludeContext =
+    input.include_context === false
+      ? false
+      : input.include_context === true ||
+        input.compact !== false ||
+        Boolean(task.scope_files?.length) ||
+        resolveClaimSeedPaths({
           db: wf.db,
           projectId: wf.config.project_id,
-          graphRootDirs: () => graphRootDirs(wf),
-          repoContext: wf.config.project_context,
-          personaAlias: (actor.persona ?? actor.owner)?.alias,
-        })
-      : undefined;
+          task,
+          tasks: wf.tasks,
+        }).length > 0;
+  const context = shouldIncludeContext
+    ? snapshotClaimContext({
+        project: wf.project,
+        task,
+        tasks: wf.tasks,
+        db: wf.db,
+        projectId: wf.config.project_id,
+        graphRootDirs: () => graphRootDirs(wf, checkoutDir),
+        repoContext: wf.config.project_context,
+        personaAlias: (actor.persona ?? actor.owner)?.alias,
+      })
+    : undefined;
   wf.dirty();
   const result = claimResponse({
     task,

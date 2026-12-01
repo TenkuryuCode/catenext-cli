@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { ReleaseTaskInput } from "../api.js";
 import {
+  CodeMapInput,
+  CodeMapOutput,
+  FindFilesInput,
+  FindFilesOutput,
   GraphImpactInput,
   GraphImpactOutput,
   GraphNeighborsInput,
@@ -13,6 +17,8 @@ import {
   ManageRootsOutput,
   SessionBriefInput,
   SessionBriefOutput,
+  SymbolReferencesInput,
+  SymbolReferencesOutput,
   SymbolSearchInput,
   SymbolSearchOutput,
 } from "../brief.js";
@@ -257,6 +263,11 @@ export const MCP_TOOLS = {
     SymbolSearchInput,
     SymbolSearchOutput,
   ),
+  symbol_references: tool(
+    "List indexed import and reference locations for a symbol. Read-only.",
+    SymbolReferencesInput,
+    SymbolReferencesOutput,
+  ),
   graph_summary: tool(
     "Compact SQLite code-graph architecture map: module groups, inter-module edges, top hub files, and Mermaid diagram.",
     GraphSummaryInput,
@@ -266,6 +277,16 @@ export const MCP_TOOLS = {
     "Trace reverse transitive dependents of a file before editing or refactoring.",
     GraphImpactInput,
     GraphImpactOutput,
+  ),
+  code_map: tool(
+    "One-shot code map: symbols, import edges, impact counts, tests, and doc/code hits for paths, symbols, or query.",
+    CodeMapInput,
+    CodeMapOutput,
+  ),
+  find_files: tool(
+    "List indexed repo files by path prefix, glob/substring pattern, or extension with symbol counts.",
+    FindFilesInput,
+    FindFilesOutput,
   ),
   worktree_status: tool(
     "Read-only snapshot of local git worktrees, dirty/ahead counts, active task leases, and file overlaps.",

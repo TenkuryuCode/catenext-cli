@@ -145,3 +145,70 @@ it("restores approval once integration is back at the expected SHA", async () =>
   git(root, "update-ref", `refs/heads/${integration}`, i0, foreign);
   await expect(approve()).resolves.toMatchObject({ status: "DONE" });
 });
+
+it("emits soft warnings in create_tasks for missing/empty scope_files and respects overrides.max_scope_files", async () => {
+  const { root, service } = await fixture();
+  const { epic } = await service.callTool("create_epic", { title: "Scope warnings" });
+
+  // Default (unset) is unlimited for scope_files length.
+  const files12 = Array.from({ length: 12 }, (_, i) => `src/f${i}.ts`);
+  const cleanDefault = await service.callTool("create_tasks", {
+    epic_id: epic.id,
+    tasks: [{ ...plan("ok-unlimited"), scope_files: files12 }],
+  });
+  expect(cleanDefault.created).toHaveLength(1);
+  expect("warnings" in cleanDefault).toBe(false);
+
+  // Omitted or empty scope_files still emits a soft warning and creates the task.
+  const warnedMissing = await service.callTool("create_tasks", {
+    epic_id: epic.id,
+    tasks: [plan("missing-scope"), { ...plan("empty-scope"), scope_files: [] }],
+  });
+  expect(warnedMissing.created).toHaveLength(2);
+  expect(warnedMissing.created.every((t) => t.status === "DRAFT")).toBe(true);
+  expect(warnedMissing.warnings).toHaveLength(2);
+  expect(warnedMissing.warnings?.[0]).toContain("missing-scope");
+  expect(warnedMissing.warnings?.[1]).toContain("empty-scope");
+
+  // Explicit null is also unlimited.
+  const nullConfig = CatenextConfigSchema.parse({
+    schema_version: 1,
+    project_id: randomUUID(),
+    repo_name: "test",
+    overrides: { max_scope_files: null },
+  });
+  const nullService = new LocalService(root, nullConfig);
+  const { epic: nullEpic } = await nullService.callTool("create_epic", { title: "Null limit" });
+  const cleanNull = await nullService.callTool("create_tasks", {
+    epic_id: nullEpic.id,
+    tasks: [{ ...plan("ok-null"), scope_files: files12 }],
+  });
+  expect("warnings" in cleanNull).toBe(false);
+
+  // Configured limit (e.g., 8) warns only when > 8.
+  const limitedConfig = CatenextConfigSchema.parse({
+    schema_version: 1,
+    project_id: randomUUID(),
+    repo_name: "test",
+    overrides: { max_scope_files: 8 },
+  });
+  const limitedService = new LocalService(root, limitedConfig);
+  const { epic: limitedEpic } = await limitedService.callTool("create_epic", {
+    title: "Configured limit",
+  });
+  const okAtLimit = await limitedService.callTool("create_tasks", {
+    epic_id: limitedEpic.id,
+    tasks: [{ ...plan("ok-8"), scope_files: files12.slice(0, 8) }],
+  });
+  expect("warnings" in okAtLimit).toBe(false);
+
+  const overLimit = await limitedService.callTool("create_tasks", {
+    epic_id: limitedEpic.id,
+    tasks: [{ ...plan("wide-9"), scope_files: files12.slice(0, 9) }],
+  });
+  expect(overLimit.created).toHaveLength(1);
+  expect(overLimit.created[0]?.status).toBe("DRAFT");
+  expect(overLimit.warnings).toHaveLength(1);
+  expect(overLimit.warnings?.[0]).toContain("wide-9");
+  expect(overLimit.warnings?.[0]).toContain("9 scope_files (> overrides.max_scope_files=8)");
+});

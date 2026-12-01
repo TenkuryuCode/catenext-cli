@@ -111,10 +111,20 @@ export async function docSave(
 
 const CONTEXT_SOURCES = new Set<string>(SEARCH_SOURCES);
 
+function normalizeSearchPathPrefix(raw: string): string {
+  return raw.replaceAll("\\", "/").trim().replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function matchesSearchPathPrefix(ref: string, prefix: string): boolean {
+  const normalizedRef = ref.replaceAll("\\", "/").replace(/^\.\//, "");
+  return normalizedRef === prefix || normalizedRef.startsWith(`${prefix}/`);
+}
+
 /** `catenext search` — dokumen, skill, task, dan/atau kode lokal. */
 export async function searchShow(
   query: string,
-  opts: { source?: string[]; limit?: number; json?: boolean },
+  opts: { source?: string[]; limit?: number; path?: string; compact?: boolean; json?: boolean },
+  serviceOverride?: LocalService,
 ) {
   const wanted = [...new Set(opts.source?.length ? opts.source : SEARCH_SOURCES)];
   for (const source of wanted) {
@@ -122,13 +132,25 @@ export async function searchShow(
       throw new PlanningInputError(`Sumber pencarian tidak valid: ${source}.`);
     }
   }
+  const pathPrefix = opts.path !== undefined ? normalizeSearchPathPrefix(opts.path) : undefined;
+  if (opts.path !== undefined && !pathPrefix) {
+    throw new PlanningInputError("--path tidak boleh kosong.");
+  }
   const body = prepare(SearchContextInput, { query, sources: wanted, limit: opts.limit }, [
     "sources",
     "limit",
   ]);
-  const root = await requireRoot();
-  const context = await (await cliService(root)).callTool("search_context", body);
-  const hits = context.hits.map((hit) => ({ ...hit, origin: "local" as const }));
+  const service = serviceOverride ?? (await cliService(await requireRoot()));
+  const context = await service.callTool("search_context", {
+    ...body,
+    ...(pathPrefix ? { limit: 20 } : {}),
+  });
+  const filteredHits = pathPrefix
+    ? context.hits
+        .filter((hit) => matchesSearchPathPrefix(hit.ref, pathPrefix))
+        .slice(0, body.limit)
+    : context.hits;
+  const hits = filteredHits.map((hit) => ({ ...hit, origin: "local" as const }));
   const payload = {
     hits,
     reranked: context.reranked,
@@ -137,8 +159,14 @@ export async function searchShow(
   if (opts.json) return console.log(JSON.stringify(payload, null, 2));
   if (hits.length === 0) return console.log("Tidak ada hasil.");
   for (const h of hits) {
-    console.log(
-      `${h.score.toFixed(3)}  [${h.source}]  ${h.ref}  ${h.title}\n    ${h.snippet.slice(0, 120)}`,
-    );
+    if (opts.compact) {
+      const label = h.title && h.title !== h.ref ? `${h.ref} (${h.title})` : h.ref;
+      const snippet = h.snippet.replace(/\s+/g, " ").trim().slice(0, 80);
+      console.log(`${h.score.toFixed(3)}  [${h.source}]  ${label}  ${snippet}`);
+    } else {
+      console.log(
+        `${h.score.toFixed(3)}  [${h.source}]  ${h.ref}  ${h.title}\n    ${h.snippet.slice(0, 120)}`,
+      );
+    }
   }
 }

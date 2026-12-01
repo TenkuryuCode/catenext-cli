@@ -72,9 +72,24 @@ export function renderClaim(res: McpToolOutput<"claim_task">): string {
   if (res.context_pack) {
     const cp = res.context_pack;
     const cpLines: string[] = [];
+    if (cp.repo_slice) cpLines.push(`- Repo slice: ${cp.repo_slice.replace(/\s*\n+\s*/g, "; ")}`);
     if (cp.epic_summary) cpLines.push(`- Epic: ${cp.epic_summary}`);
     if (cp.sync_board_excerpt) cpLines.push(`- Sync board: ${cp.sync_board_excerpt}`);
+    if (cp.skills_hint?.length) cpLines.push(`- Skills hint: ${cp.skills_hint.join(", ")}`);
+    if (cp.doc_hints?.length) {
+      const docs = cp.doc_hints.map((d) => {
+        const meta = [d.section ? `#${d.section}` : null, d.title ?? null]
+          .filter(Boolean)
+          .join(" — ");
+        const base = meta ? `${d.slug} (${meta})` : d.slug;
+        const excerpt = d.excerpt?.replace(/\s+/g, " ").trim();
+        return excerpt ? `${base}: ${excerpt}` : base;
+      });
+      cpLines.push(`- Doc hints: ${docs.join("; ")}`);
+    }
     if (cp.test_files?.length) cpLines.push(`- Test files: ${cp.test_files.join(", ")}`);
+    const graphStale =
+      (cp as { stale?: boolean }).stale === true || res.warnings.some((w) => /\bstale\b/i.test(w));
     if (cp.graph_slice?.length) {
       const files = cp.graph_slice.map((f) => {
         const syms =
@@ -82,6 +97,15 @@ export function renderClaim(res: McpToolOutput<"claim_task">): string {
         return syms?.length ? `${f.path} (${syms.join(", ")})` : f.path;
       });
       cpLines.push(`- Graph slice: ${files.join("; ")}`);
+      if (graphStale) {
+        cpLines.push(
+          '- Graph stale: indeks code graph stale — jalankan `catenext index` atau `catenext search "<term>" --source code`.',
+        );
+      }
+    } else {
+      cpLines.push(
+        '- Graph slice: kosong atau stale — jalankan `catenext index` atau `catenext search "<term>" --source code`.',
+      );
     }
     if (cpLines.length > 0) {
       out.push("## Konteks ringkas", "", ...cpLines, "");

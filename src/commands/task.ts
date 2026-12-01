@@ -14,7 +14,13 @@ import {
   prepare,
   requireRoot,
 } from "../cli/handlers/planning-context.js";
-import { taskCancel, taskCreate, taskDeps, taskUpdate } from "../cli/handlers/planning-task.js";
+import {
+  taskBrief,
+  taskCancel,
+  taskCreate,
+  taskDeps,
+  taskUpdate,
+} from "../cli/handlers/planning-task.js";
 import { readConfig } from "../core/config.js";
 import { LocalService } from "../service/index.js";
 import { approveWithHumanGate, collect, confirm, friendly } from "./shared.js";
@@ -131,6 +137,19 @@ export function registerTaskCommands(program: Command) {
     .option("--json", "Keluaran JSON")
     .action((taskId: string, opts: { json?: boolean; ifSnapshot: string; yes?: boolean }) =>
       friendly(async () => approveWithHumanGate(await cliService(), "approve_plan", taskId, opts)),
+    );
+
+  task
+    .command("brief")
+    .description("Hasilkan brief delegasi siap-tempel untuk satu task (goal, scope, graf, verify)")
+    .argument("<task_id>")
+    .option("--json", "Keluaran JSON")
+    .action((taskId: string, opts: { json?: boolean }) =>
+      friendly(async () => {
+        const root = await requireRoot(true);
+        const config = await readConfig(root);
+        return taskBrief(root, config, taskId, opts);
+      }),
     );
 
   program

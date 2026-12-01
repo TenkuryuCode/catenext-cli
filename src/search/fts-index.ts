@@ -1,6 +1,9 @@
+import { lstatSync } from "node:fs";
+import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { scrubText } from "../core/scrubber.js";
 import { hasCodeSearchFts, tryEnableCodeSearchFts } from "../db/migrate.js";
+import { readGitStateMtimes } from "../graph/freshness.js";
 import { DEFAULT_SKIP_DIRS, readBoundedUtf8File, walkWorkspaceFiles } from "../workspace/index.js";
 import { collectRootTargets, type RegisteredRoot } from "../workspace/roots.js";
 import {
@@ -63,9 +66,58 @@ export interface SyncCodeSearchOptions {
   batchSize?: number;
   /** Test seam: invoked right before each root walk begins (never while a lock is held). */
   onWalk?: () => void;
+  /** Override TTL in ms for skipping full workspace walks when git/mtime state is unchanged. */
+  ttlMs?: number;
 }
 
 const SYNC_WRITE_BATCH = 200;
+const DEFAULT_SEARCH_SYNC_TTL_MS = 5_000;
+const MAX_SEARCH_SYNC_CACHE_ENTRIES = 32;
+const SEARCH_MTIME_SAMPLE_LIMIT = 20;
+
+type SearchSyncCacheEntry = {
+  existingCount: number;
+  gitSignature: string;
+  ftsEnabled: boolean;
+  expiresAt: number;
+};
+
+const searchSyncCache = new Map<string, SearchSyncCacheEntry>();
+
+export function clearCodeSearchSyncCache(projectId?: string): void {
+  if (!projectId) {
+    searchSyncCache.clear();
+    return;
+  }
+  const prefix = `${projectId}\0`;
+  for (const key of searchSyncCache.keys()) {
+    if (key.startsWith(prefix)) searchSyncCache.delete(key);
+  }
+}
+
+function isRecentCodeSearchMtimesCurrent(
+  rows: ExistingCodeFile[],
+  targetByRootId: Map<string | null, { absRoot: string; prefix: string }>,
+): boolean {
+  const sample = [...rows]
+    .sort((a, b) => b.mtime_ms - a.mtime_ms || a.id - b.id)
+    .slice(0, SEARCH_MTIME_SAMPLE_LIMIT);
+  for (const row of sample) {
+    const target = targetByRootId.get(row.root_id);
+    if (!target) return false;
+    let rel = row.path;
+    if (target.prefix && rel.startsWith(`${target.prefix}/`)) {
+      rel = rel.slice(target.prefix.length + 1);
+    }
+    try {
+      const lst = lstatSync(resolve(target.absRoot, rel));
+      if (!lst.isFile() || Math.floor(lst.mtimeMs) !== row.mtime_ms) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function syncCodeSearchIndex(
   db: DatabaseSync,
@@ -87,6 +139,35 @@ export async function syncCodeSearchIndex(
     )
     .all(projectId) as ExistingCodeFile[];
   const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
+
+  const gitState = readGitStateMtimes(targets.map((t) => ({ rootId: t.rootId, dir: t.absRoot })));
+  const ttlMs =
+    options.onWalk !== undefined
+      ? 0
+      : (options.ttlMs ?? (gitState.hasGit ? DEFAULT_SEARCH_SYNC_TTL_MS : 0));
+  const cacheKey = `${projectId}\0${targets
+    .map((t) => `${t.rootId ?? ""}:${t.absRoot}`)
+    .sort()
+    .join("|")}`;
+
+  if (ttlMs > 0 && existingRows.length > 0) {
+    const cached = searchSyncCache.get(cacheKey);
+    const currentFts = useFts && hasCodeSearchFts(db);
+    if (
+      cached &&
+      cached.existingCount === existingRows.length &&
+      cached.gitSignature === gitState.signature &&
+      (!useFts || cached.ftsEnabled === currentFts) &&
+      Date.now() < cached.expiresAt
+    ) {
+      const targetByRootId = new Map(
+        targets.map((t) => [t.rootId, { absRoot: t.absRoot, prefix: t.prefix }]),
+      );
+      if (isRecentCodeSearchMtimesCurrent(existingRows, targetByRootId)) {
+        return currentFts;
+      }
+    }
+  }
 
   const activePaths = new Set<string>();
   const mtimeOnlyUpdates: Array<{
@@ -240,6 +321,19 @@ export async function syncCodeSearchIndex(
       for (const row of missingFts) {
         s.insertFts?.run(row.id, row.path, row.content, buildSearchTokens(row.path, row.content));
       }
+    });
+  }
+
+  if (ttlMs > 0) {
+    if (searchSyncCache.size >= MAX_SEARCH_SYNC_CACHE_ENTRIES) {
+      const oldestKey = searchSyncCache.keys().next().value;
+      if (oldestKey !== undefined) searchSyncCache.delete(oldestKey);
+    }
+    searchSyncCache.set(cacheKey, {
+      existingCount: activePaths.size,
+      gitSignature: gitState.signature,
+      ftsEnabled,
+      expiresAt: Date.now() + ttlMs,
     });
   }
 

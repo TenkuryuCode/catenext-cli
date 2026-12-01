@@ -1,5 +1,28 @@
-import { CreateTasksInput, SetDependenciesInput, UpdateTaskInput } from "@catenext/shared";
-import type { LocalService } from "../../service/index.js";
+import {
+  type CatenextConfig,
+  type ClaimDocHint,
+  type ClaimGraphFile,
+  CreateTasksInput,
+  IdSchema,
+  resolveIsolationMode,
+  SetDependenciesInput,
+  sliceForPersona,
+  UpdateTaskInput,
+} from "@catenext/shared";
+import { stateFilePath } from "../../core/config.js";
+import { scrubDeep, scrubText } from "../../core/scrubber.js";
+import { getGraphCounts, queryClaimGraphSlice } from "../../db/graph-index.js";
+import { type GraphRootDir, mapScopeFilesToTests } from "../../db/graph-summary.js";
+import { LocalStore } from "../../db/store.js";
+import { analyzeGraphImpact } from "../../graph/impact.js";
+import { resolveEpicSummaryText } from "../../retention/index.js";
+import {
+  buildDocHints,
+  extractSyncBoardExcerpt,
+  resolveClaimSeedPaths,
+} from "../../service/claim-context.js";
+import { type LocalService, LocalServiceError } from "../../service/index.js";
+import { recordedWorktreePath } from "../../service/lease.js";
 import {
   draftCreatedMessage,
   PlanningInputError,
@@ -170,4 +193,291 @@ export async function taskDeps(
   const res = await service.setTaskDependencies(taskId, body);
   if (opts.json) return console.log(JSON.stringify(res, null, 2));
   console.log(`✓ Dependensi task ${res.task_id} diperbarui (${res.depends_on.length} dependensi).`);
+}
+
+export interface TaskBriefOutput {
+  task_id: string;
+  title: string;
+  status: string;
+  epic_id: string;
+  persona: string | null;
+  role: string | null;
+  target_repo: string | null;
+  worktree: {
+    isolation: "epic" | "task";
+    path?: string;
+    branch?: string;
+    claim_command: string;
+  };
+  goal: {
+    title: string;
+    instruction: string;
+    epic_summary?: string;
+    feedback?: string;
+  };
+  files: {
+    scope_files: string[];
+    seed_files: string[];
+    test_files: string[];
+    doc_refs: string[];
+  };
+  contracts: {
+    sync_board_excerpt?: string;
+    doc_hints?: ClaimDocHint[];
+    dependency_handoffs: Array<{
+      task_id: string;
+      title: string;
+      notes: string;
+      decisions: string[];
+      files_modified: string[];
+    }>;
+  };
+  graph_hints: {
+    indexed: boolean;
+    slice: ClaimGraphFile[];
+    note?: string;
+  };
+  verify: string | null;
+  constraints: string[];
+  done_when: string[];
+}
+
+export async function taskBrief(
+  root: string,
+  config: CatenextConfig,
+  taskId: string,
+  opts: { json?: boolean } = {},
+): Promise<void> {
+  if (!IdSchema.safeParse(taskId).success) {
+    throw new PlanningInputError("task_id harus UUID yang valid.");
+  }
+
+  const store = new LocalStore(stateFilePath(root, config));
+  const payload = await store.read(config.project_id, (project, db): TaskBriefOutput => {
+    const task = project.tasks.find((t) => t.id === taskId);
+    if (!task) {
+      throw new LocalServiceError("not_found", `Task ${taskId} tidak ditemukan di proyek ini.`);
+    }
+
+    const tasksMap = new Map(project.tasks.map((t) => [t.id, t]));
+    const epic = project.epics.find((e) => e.id === task.epicId);
+    const persona = task.persona
+      ? project.personas.find((p) => p.alias === task.persona)
+      : undefined;
+
+    const isolation = resolveIsolationMode(config);
+    const wtPath = recordedWorktreePath(task);
+    const branchName = task.branch?.name;
+    const claimCommand = `catenext claim ${task.id}${task.persona ? ` --as ${task.persona}` : ""}${isolation === "task" ? " --create-worktree" : ""}`;
+
+    const graphRootDirs: GraphRootDir[] = [
+      { rootId: null, dir: root },
+      ...(project.workspace_roots ?? []).map((r) => ({ rootId: r.id, dir: r.path })),
+    ];
+    const seedFiles = resolveClaimSeedPaths({
+      db,
+      projectId: config.project_id,
+      task,
+      tasks: tasksMap,
+    });
+    const graphIndexed = getGraphCounts(db, config.project_id).files > 0;
+    let graphSlice: ClaimGraphFile[] = [];
+    let testFiles: string[] = [];
+    let graphNote: string | undefined;
+
+    if (!graphIndexed) {
+      graphNote = "Graf belum diindeks. Jalankan `catenext index`.";
+    } else if (seedFiles.length === 0) {
+      graphNote = "Tidak ada seed file; gunakan `catenext graph search <symbol>`.";
+    } else {
+      graphSlice = queryClaimGraphSlice(db, config.project_id, seedFiles, graphRootDirs).map(
+        (file) => ({
+          ...file,
+          impact_count:
+            file.impact_count ??
+            analyzeGraphImpact(db, config.project_id, { path: file.path, limit: 1 }).total_affected,
+        }),
+      );
+      testFiles = mapScopeFilesToTests(db, config.project_id, seedFiles, { limit: 6 });
+    }
+
+    const syncDoc = project.documents.find((d) => d.slug === "sync-board" && !d.archived_at);
+    const syncBoardExcerpt = syncDoc
+      ? extractSyncBoardExcerpt(syncDoc.content, task.id, task.persona)
+      : undefined;
+    const docHints = buildDocHints(project.documents, task.doc_refs);
+
+    const depHandoffs = task.dependencies
+      .map((depId) => tasksMap.get(depId))
+      .filter(
+        (
+          dep,
+        ): dep is NonNullable<typeof dep> & {
+          handoff: NonNullable<NonNullable<typeof dep>["handoff"]>;
+        } => Boolean(dep?.handoff),
+      )
+      .map((dep) => ({
+        task_id: dep.id,
+        title: scrubText(dep.title),
+        notes: scrubText(dep.handoff.notes_for_next_agent),
+        decisions: dep.handoff.key_decisions.map((d) => scrubText(d)),
+        files_modified: dep.handoff.files_modified,
+      }));
+
+    const repoSlice = task.persona ? sliceForPersona(config.project_context, task.persona) : "";
+    const epicSummary = epic ? resolveEpicSummaryText(epic, project.tasks, 240) : undefined;
+    const fallbackVerify =
+      config.project_context?.commands?.test?.join(" ") ??
+      config.project_context?.commands?.build?.join(" ") ??
+      null;
+    const verifyCmd = task.verify_command ? scrubText(task.verify_command) : fallbackVerify;
+
+    const constraints: string[] = [];
+    if (persona) {
+      for (const rule of persona.rules) {
+        constraints.push(scrubText(rule));
+      }
+    }
+    if (repoSlice) {
+      constraints.push(`Repo slice: ${scrubText(repoSlice.replace(/\s*\n+\s*/g, "; "))}`);
+    }
+    constraints.push(
+      "Kerjakan hanya di worktree/branch task yang diklaim; jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump.",
+    );
+
+    const doneWhen: string[] = [];
+    if (verifyCmd) {
+      doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
+    }
+    doneWhen.push(
+      `Commit perubahan terfokus di branch task dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`,
+    );
+    if (task.requiresApproval) {
+      doneWhen.push("Tunggu persetujuan review manusia (NEEDS_REVIEW -> DONE).");
+    }
+
+    const raw: TaskBriefOutput = {
+      task_id: task.id,
+      title: scrubText(task.title),
+      status: task.status,
+      epic_id: task.epicId,
+      persona: task.persona,
+      role: task.role,
+      target_repo: task.target,
+      worktree: {
+        isolation,
+        ...(wtPath ? { path: wtPath } : {}),
+        ...(branchName ? { branch: branchName } : {}),
+        claim_command: claimCommand,
+      },
+      goal: {
+        title: scrubText(task.title),
+        instruction: scrubText(task.instruction.trim()),
+        ...(epicSummary ? { epic_summary: scrubText(epicSummary) } : {}),
+        ...(task.feedback ? { feedback: scrubText(task.feedback) } : {}),
+      },
+      files: {
+        scope_files: task.scope_files ?? [],
+        seed_files: seedFiles,
+        test_files: testFiles,
+        doc_refs: task.doc_refs ?? [],
+      },
+      contracts: {
+        ...(syncBoardExcerpt ? { sync_board_excerpt: scrubText(syncBoardExcerpt) } : {}),
+        ...(docHints ? { doc_hints: docHints } : {}),
+        dependency_handoffs: depHandoffs,
+      },
+      graph_hints: {
+        indexed: graphIndexed,
+        slice: graphSlice,
+        ...(graphNote ? { note: graphNote } : {}),
+      },
+      verify: verifyCmd,
+      constraints,
+      done_when: doneWhen,
+    };
+
+    return scrubDeep(raw).value as TaskBriefOutput;
+  });
+
+  if (opts.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  const lines: string[] = [];
+  const actorTag = payload.persona ? `@${payload.persona}` : (payload.role ?? "unassigned");
+  lines.push(
+    `TASK_ID: ${payload.task_id} (${payload.status}, ${actorTag}, repo=${payload.target_repo ?? "-"})`,
+  );
+
+  const wtDesc = payload.worktree.path
+    ? `${payload.worktree.path}${payload.worktree.branch ? ` (${payload.worktree.branch})` : ""}`
+    : `isolation=${payload.worktree.isolation}; claim: ${payload.worktree.claim_command}`;
+  lines.push(`WORKTREE: ${wtDesc}`);
+
+  lines.push(`GOAL: ${payload.goal.title}`);
+  if (payload.goal.instruction) lines.push(`  ${payload.goal.instruction}`);
+  if (payload.goal.epic_summary) lines.push(`  Epic: ${payload.goal.epic_summary}`);
+  if (payload.goal.feedback) lines.push(`  Revision feedback: ${payload.goal.feedback}`);
+
+  const fileItems: string[] = [];
+  if (payload.files.scope_files.length)
+    fileItems.push(`scope: ${payload.files.scope_files.join(", ")}`);
+  else if (payload.files.seed_files.length)
+    fileItems.push(`seeds: ${payload.files.seed_files.join(", ")}`);
+  if (payload.files.test_files.length)
+    fileItems.push(`tests: ${payload.files.test_files.join(", ")}`);
+  if (payload.files.doc_refs.length) fileItems.push(`docs: ${payload.files.doc_refs.join(", ")}`);
+  lines.push(`FILES: ${fileItems.length ? fileItems.join(" | ") : "(none)"}`);
+
+  const contractLines: string[] = [];
+  if (payload.contracts.sync_board_excerpt) {
+    contractLines.push(
+      `  sync-board: ${payload.contracts.sync_board_excerpt.replace(/\s*\n+\s*/g, " / ")}`,
+    );
+  }
+  if (payload.contracts.doc_hints?.length) {
+    for (const hint of payload.contracts.doc_hints) {
+      const head = hint.section ? `${hint.slug}#${hint.section}` : hint.slug;
+      contractLines.push(`  doc ${head}${hint.excerpt ? `: ${hint.excerpt}` : ""}`);
+    }
+  }
+  for (const dep of payload.contracts.dependency_handoffs) {
+    const files = dep.files_modified.length ? ` [${dep.files_modified.join(", ")}]` : "";
+    contractLines.push(`  dep ${dep.title} (${dep.task_id}): ${dep.notes}${files}`);
+  }
+  if (contractLines.length === 0) {
+    lines.push("CONTRACTS: (none)");
+  } else {
+    lines.push("CONTRACTS:");
+    lines.push(...contractLines);
+  }
+
+  if (payload.graph_hints.slice.length === 0) {
+    lines.push(`GRAPH_HINTS: ${payload.graph_hints.note ?? "(none)"}`);
+  } else {
+    lines.push("GRAPH_HINTS:");
+    for (const file of payload.graph_hints.slice) {
+      const syms = file.symbol_locations?.length
+        ? file.symbol_locations.map((s) => `${s.name}@${s.line}`).join(", ")
+        : (file.symbols?.slice(0, 4).join(", ") ?? "");
+      const impact = file.impact_count !== undefined ? ` impact=${file.impact_count}` : "";
+      const deg =
+        file.in_count !== undefined || file.out_count !== undefined
+          ? ` in=${file.in_count ?? 0} out=${file.out_count ?? 0}`
+          : "";
+      lines.push(`  ${file.path} (${deg.trim()}${impact})${syms ? ` · ${syms}` : ""}`);
+    }
+  }
+
+  lines.push(`VERIFY: ${payload.verify ?? "(none specified)"}`);
+
+  lines.push("CONSTRAINTS:");
+  for (const c of payload.constraints) lines.push(`  - ${c}`);
+
+  lines.push("DONE WHEN:");
+  for (const d of payload.done_when) lines.push(`  - ${d}`);
+
+  console.log(lines.join("\n"));
 }

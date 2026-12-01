@@ -50,7 +50,7 @@ function extractResultText(r: CallToolResult): string {
   return r.content.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("\n");
 }
 
-function extractPaths(raw: unknown): string[] {
+export function extractPaths(raw: unknown, excludePath?: string): string[] {
   if (!raw || typeof raw !== "object") return [];
   const o = raw as Record<string, unknown>;
   const out = new Set<string>();
@@ -62,9 +62,18 @@ function extractPaths(raw: unknown): string[] {
         typeof x === "string"
           ? x
           : ((x as Record<string, unknown>)?.path ?? (x as Record<string, unknown>)?.file);
-      if (typeof p === "string") out.add(p);
+      if (typeof p === "string" && p) out.add(p);
     }
   }
+  if (Array.isArray(o.edges)) {
+    for (const edge of o.edges) {
+      if (!edge || typeof edge !== "object") continue;
+      const e = edge as Record<string, unknown>;
+      if (typeof e.from === "string" && e.from) out.add(e.from);
+      if (typeof e.to === "string" && e.to) out.add(e.to);
+    }
+  }
+  if (excludePath) out.delete(excludePath);
   return [...out];
 }
 
@@ -144,7 +153,9 @@ export async function runBenchmark(opts: BenchmarkOptions = {}): Promise<Benchma
 
     let extraTokens = 0;
     if (tool === "search_context" || tool === "graph_neighbors" || tool === "graph_impact") {
-      for (const rel of extractPaths(last).slice(0, 10)) {
+      const excludePath =
+        tool === "graph_neighbors" || tool === "graph_impact" ? targetPath : undefined;
+      for (const rel of extractPaths(last, excludePath).slice(0, 10)) {
         extraTokens += await readTokensIfExists(path.resolve(root, rel));
       }
     }

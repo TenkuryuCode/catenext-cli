@@ -75,6 +75,7 @@ describe("resolveImport & parseImports", () => {
            FROM edges e
            LEFT JOIN files f2 ON f2.id = e.to_file_id
            WHERE e.project_id = ?
+             AND e.kind IN ('imports', 'reexport')
            ORDER BY e.id`,
         )
         .all(ctx.projectId) as Array<{

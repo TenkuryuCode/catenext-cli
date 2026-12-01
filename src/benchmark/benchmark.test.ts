@@ -11,6 +11,7 @@ import type { McpToolMetric } from "../mcp/server.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { BENCHMARK_TOOLS, runBenchmark } from "./index.js";
+import { extractPaths } from "./runner.js";
 
 const tempDirs: string[] = [];
 
@@ -180,5 +181,75 @@ describe("runBenchmark", () => {
     const emptyDir = await mkdtemp(joinPath(tmpdir(), "catenext-no-init-"));
     tempDirs.push(emptyDir);
     await expect(runBenchmark({ root: emptyDir })).rejects.toThrow(/catenext init/i);
+  });
+
+  it("includes neighbor file tokens in graph_neighbors baselineTokens", async () => {
+    const root = await createTempRepo();
+    const report = await runBenchmark({ root, iterations: 1, targetPath: "src/core.ts" });
+    const gn = report.tools.find((t) => t.tool === "graph_neighbors");
+    expect(gn).toBeDefined();
+    // src/core.ts alone is ~16 tokens; with neighbor src/feature.ts it must be larger.
+    expect(gn?.baselineTokens).toBeGreaterThan(20);
+  });
+  it("emits telemetry for Fase 1 code_map and find_files tools without leaking args", async () => {
+    const root = await createTempRepo();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: randomUUID(),
+      project_name: "BenchRepo",
+      repo_name: "bench-app",
+    });
+    const service = new LocalService(root, config, "agent");
+    const metrics: McpToolMetric[] = [];
+    const invoke = createToolInvoker({
+      context: async () => ({ ok: true, service, root }),
+      log: () => {},
+      supportsResourceLinks: () => false,
+      supportsStructuredContent: () => true,
+      onToolMetric: (m) => metrics.push(m),
+    });
+
+    const findRes = await invoke("find_files", { prefix: "src", ext: "ts" });
+    const mapRes = await invoke("code_map", { query: "coreHelper", max_bytes: 2048 });
+    expect(findRes.isError).not.toBe(true);
+    expect(mapRes.isError).not.toBe(true);
+    expect(metrics.map((m) => [m.tool, m.ok])).toEqual([
+      ["find_files", true],
+      ["code_map", true],
+    ]);
+    for (const metric of metrics) {
+      expect(metric.responseBytes).toBeGreaterThan(0);
+      expect(JSON.stringify(metric)).not.toContain("coreHelper");
+    }
+  });
+});
+
+describe("extractPaths", () => {
+  it("extracts paths from legacy array keys and edges without duplicates", () => {
+    expect(
+      extractPaths({
+        neighbors: ["a.ts", { path: "b.ts" }],
+        nodes: [{ file: "c.ts" }],
+        dependents: ["d.ts"],
+        impacted: [{ path: "e.ts" }],
+        hits: [{ file: "f.ts" }, "a.ts"],
+      }),
+    ).toEqual(["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"]);
+  });
+
+  it("extracts from/to paths from graph_neighbors edges and excludes targetPath when given", () => {
+    const payload = {
+      path: "src/core.ts",
+      edges: [
+        { kind: "imports", from: "src/feature.ts", to: "src/core.ts", label: "coreHelper" },
+        { kind: "imports", from: "src/other.ts", to: "src/core.ts", label: "coreHelper" },
+        null,
+        { kind: "imports", from: 123, to: "" },
+      ],
+      files: [],
+    };
+
+    expect(extractPaths(payload)).toEqual(["src/feature.ts", "src/core.ts", "src/other.ts"]);
+    expect(extractPaths(payload, "src/core.ts")).toEqual(["src/feature.ts", "src/other.ts"]);
   });
 });

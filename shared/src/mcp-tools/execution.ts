@@ -98,13 +98,23 @@ export const EpicWorktreeMarkerSchema = z.object({
 export type EpicWorktreeMarker = z.infer<typeof EpicWorktreeMarkerSchema>;
 
 /** Maximum serialized UTF-8 JSON bytes for the optional claim context, including its marker. */
-export const CLAIM_CONTEXT_PACK_MAX_BYTES = 4096;
+export const CLAIM_CONTEXT_PACK_MAX_BYTES = 6144;
+
+export const ClaimDocHintSchema = z.object({
+  slug: z.string().min(1).max(160),
+  title: z.string().max(120).optional(),
+  kind: z.string().max(40).optional(),
+  section: z.string().max(120).optional(),
+  excerpt: z.string().max(400).optional(),
+});
+export type ClaimDocHint = z.infer<typeof ClaimDocHintSchema>;
 
 export const ClaimContextPackSchema = z.object({
   repo_slice: z.string().max(660).optional(),
   epic_summary: z.string().optional(),
   sync_board_excerpt: z.string().optional(),
   skills_hint: z.array(z.string()).optional(),
+  doc_hints: z.array(ClaimDocHintSchema).max(5).optional(),
   graph_slice: z.array(ClaimGraphFileSchema).optional(),
   test_files: z.array(z.string()).max(10).optional(),
   /** Set when optional context was dropped or shortened to fit the byte budget. */
@@ -209,6 +219,8 @@ export const ClaimTaskOutput = z.object({
     })
     .optional(),
 });
+export const ClaimTaskInputSchema = ClaimTaskInput;
+export const ClaimTaskOutputSchema = ClaimTaskOutput;
 
 // --- complete_handoff -------------------------------------------------------
 

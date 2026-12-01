@@ -71,9 +71,10 @@ export function workspaceRootSummaries(wf: WorkflowContext) {
   }));
 }
 
-export function graphRootDirs(wf: WorkflowContext): GraphRootDir[] {
+export function graphRootDirs(wf: WorkflowContext, primaryDir?: string): GraphRootDir[] {
+  const rootDir = primaryDir?.trim() ? resolve(wf.root, primaryDir.trim()) : wf.root;
   return [
-    { rootId: null, dir: wf.root },
+    { rootId: null, dir: rootDir },
     ...(wf.project.workspace_roots ?? []).map((r) => ({ rootId: r.id, dir: r.path })),
   ];
 }

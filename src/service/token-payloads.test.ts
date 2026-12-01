@@ -1,4 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CLAIM_CONTEXT_PACK_MAX_BYTES } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { indexProjectGraph } from "../db/graph-index.js";
+import { boundClaimContextPack } from "./claim-context.js";
 import { createServiceContext, handoff, plan } from "./test-helpers.js";
 
 const ctx = createServiceContext();
@@ -318,6 +325,216 @@ describe("token-optimized MCP & ctx.service payloads", () => {
           ref: prevEpic.epic.id,
         }),
       ]),
+    );
+  });
+
+  it("auto-includes context_pack by default, respects include_context=false, and handles compact=false with/without seeds", async () => {
+    const epic = await ctx.service.callTool("create_epic", {
+      title: "Auto Context Epic",
+      description: "Verify default include_context behavior.",
+    });
+    const created = await ctx.service.callTool("create_tasks", {
+      epic_id: epic.epic.id,
+      tasks: [
+        plan("default-compact"),
+        plan("explicit-off", { scope_files: ["src/a.ts"] }),
+        plan("full-no-seeds"),
+        plan("full-with-scope", { scope_files: ["src/a.ts"] }),
+      ],
+    });
+    const [tDefault, tOff, tFullNoSeeds, tFullWithScope] = created.created.map((c) => c.task_id);
+    if (!tDefault || !tOff || !tFullNoSeeds || !tFullWithScope) {
+      throw new Error("Expected created tasks");
+    }
+    for (const id of [tDefault, tOff, tFullNoSeeds, tFullWithScope]) {
+      await ctx.manage("approve_plan", id);
+    }
+
+    const defaultClaim = await ctx.service.callTool("claim_task", { task_id: tDefault });
+    expect(defaultClaim.context_pack?.epic_summary).toContain("Auto Context Epic");
+    await ctx.service.callTool("release_task", {
+      task_id: tDefault,
+      lease_id: defaultClaim.lease_id,
+    });
+
+    const offClaim = await ctx.service.callTool("claim_task", {
+      task_id: tOff,
+      include_context: false,
+    });
+    expect(offClaim.context_pack).toBeUndefined();
+    await ctx.service.callTool("release_task", { task_id: tOff, lease_id: offClaim.lease_id });
+
+    const fullNoSeedsClaim = await ctx.service.callTool("claim_task", {
+      task_id: tFullNoSeeds,
+      compact: false,
+    });
+    expect(fullNoSeedsClaim.context_pack).toBeUndefined();
+    await ctx.service.callTool("release_task", {
+      task_id: tFullNoSeeds,
+      lease_id: fullNoSeedsClaim.lease_id,
+    });
+
+    const fullWithScopeClaim = await ctx.service.callTool("claim_task", {
+      task_id: tFullWithScope,
+      compact: false,
+    });
+    expect(fullWithScopeClaim.context_pack?.epic_summary).toContain("Auto Context Epic");
+  });
+
+  it("derives fallback seeds from dependency handoffs + backticked symbols, populates doc_hints + impact_count, and uses worktree_path for graphRootDirs", async () => {
+    await ctx.service.callTool("save_document", {
+      slug: "architecture",
+      title: "Architecture",
+      kind: "architecture",
+      content: [
+        "# Architecture",
+        "## Overview",
+        "Core graph and claim context design.",
+        "## Claim Context",
+        "Resolves seeds, doc hints, and impact counts.",
+      ].join("\n"),
+    });
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    await writeFile(
+      join(ctx.root, "src/core.ts"),
+      "export function buildClaimSeeds() { return 1; }\n",
+    );
+    await writeFile(
+      join(ctx.root, "src/consumer.ts"),
+      'import { buildClaimSeeds } from "./core.js";\nexport function runConsumer() { return buildClaimSeeds(); }\n',
+    );
+    await writeFile(
+      join(ctx.root, "src/core.test.ts"),
+      'import { buildClaimSeeds } from "./core.js";\nexport const ok = buildClaimSeeds();\n',
+    );
+    await indexProjectGraph(ctx.service.stateFile, ctx.config.project_id, ctx.root);
+
+    const epic = await ctx.service.callTool("create_epic", {
+      title: "Fallback Seeds Epic",
+      description: "Covers fallback seeds, doc_hints, impact_count, and worktree graph root.",
+    });
+    const upstreamCreated = await ctx.service.callTool("create_tasks", {
+      epic_id: epic.epic.id,
+      tasks: [plan("upstream")],
+    });
+    const upstreamId = upstreamCreated.created[0]?.task_id ?? "";
+    await ctx.manage("approve_plan", upstreamId);
+    const upClaim = await ctx.service.callTool("claim_task", {
+      task_id: upstreamId,
+      include_context: false,
+    });
+    await ctx.service.callTool("complete_handoff", {
+      lease_id: upClaim.lease_id,
+      task_id: upstreamId,
+      handoff_summary: handoff({ files_modified: ["src/consumer.ts"] }),
+    });
+    await ctx.manage("approve", upstreamId);
+
+    const downstreamCreated = await ctx.service.callTool("create_tasks", {
+      epic_id: epic.epic.id,
+      tasks: [
+        plan("downstream", {
+          depends_on: [upstreamId],
+          prompt_instruction: "Extend `buildClaimSeeds` and update consumer handling.",
+          doc_refs: ["architecture#Claim Context", "missing-doc"],
+        }),
+      ],
+    });
+    const downstreamId = downstreamCreated.created[0]?.task_id ?? "";
+    await ctx.manage("approve_plan", downstreamId);
+
+    const worktreeDir = await mkdtemp(join(tmpdir(), "catenext-claim-wt-"));
+    try {
+      await mkdir(join(worktreeDir, "src"), { recursive: true });
+      await writeFile(
+        join(worktreeDir, "src/core.ts"),
+        "export function buildClaimSeeds() { return 1; }\n",
+      );
+      await writeFile(
+        join(worktreeDir, "src/consumer.ts"),
+        'import { buildClaimSeeds } from "./core.js";\nexport function runConsumer() { return buildClaimSeeds(); }\n',
+      );
+      const future = new Date(Date.now() + 10_000);
+      await utimes(join(worktreeDir, "src/core.ts"), future, future);
+      await utimes(join(worktreeDir, "src/consumer.ts"), future, future);
+
+      const claimed = await ctx.service.callTool("claim_task", {
+        task_id: downstreamId,
+        worktree: {
+          session_id: randomUUID(),
+          branch: "feat/downstream",
+          worktree_path: worktreeDir,
+        },
+      });
+
+      const pack = claimed.context_pack;
+      expect(pack).toBeDefined();
+      expect(pack?.doc_hints).toBeDefined();
+      expect(pack?.doc_hints?.[0]).toMatchObject({
+        slug: "architecture",
+        section: "Claim Context",
+      });
+      expect(Buffer.byteLength(JSON.stringify(pack?.doc_hints), "utf8")).toBeLessThanOrEqual(400);
+
+      expect(pack?.graph_slice?.map((f) => f.path)).toEqual(["src/consumer.ts", "src/core.ts"]);
+      expect(pack?.graph_slice?.find((f) => f.path === "src/core.ts")?.impact_count).toBe(1);
+      expect(pack?.graph_slice?.find((f) => f.path === "src/consumer.ts")?.impact_count).toBe(0);
+      // Stale in worktree_path (future mtime) omits symbol_locations even though ctx.root is fresh.
+      for (const file of pack?.graph_slice ?? []) {
+        expect(file.symbol_locations).toBeUndefined();
+      }
+      expect(pack?.test_files).toEqual(["src/core.test.ts"]);
+    } finally {
+      await rm(worktreeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("boundClaimContextPack shrinks sync_board_excerpt (~400 chars) and epic_summary before dropping test_files, graph_slice, or symbol_locations", () => {
+    const graphSlice = [
+      {
+        path: "src/core.ts",
+        edges: [{ kind: "imports", from: "src/consumer.ts", to: "src/core.ts" }],
+        symbols: ["buildClaimSeeds"],
+        symbol_locations: [{ name: "buildClaimSeeds", line: 1 }],
+        impact_count: 1,
+      },
+    ];
+    const bounded = boundClaimContextPack({
+      epic_summary: "E".repeat(240),
+      sync_board_excerpt: "S".repeat(CLAIM_CONTEXT_PACK_MAX_BYTES + 200),
+      graph_slice: graphSlice,
+      test_files: ["src/core.test.ts"],
+    });
+    expect(bounded.truncated).toBe(true);
+    expect(Array.from(bounded.sync_board_excerpt ?? "").length).toBeLessThanOrEqual(400);
+    expect(bounded.graph_slice).toEqual(graphSlice);
+    expect(bounded.test_files).toEqual(["src/core.test.ts"]);
+    expect(Buffer.byteLength(JSON.stringify(bounded), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
+    );
+
+    // When sync_board_excerpt (even shrunk) + epic_summary push a large graph_slice over budget,
+    // narrative shrinks/drops before symbol_locations/test_files/graph_slice are lost.
+    const bigGraph = [
+      {
+        path: "src/big.ts",
+        edges: [],
+        symbols: ["s".repeat(5400)],
+        symbol_locations: [{ name: "bigSym", line: 12 }],
+        impact_count: 2,
+      },
+    ];
+    const boundedNarrative = boundClaimContextPack({
+      epic_summary: "Epic detail ".repeat(20),
+      sync_board_excerpt: "Board note ".repeat(70),
+      graph_slice: bigGraph,
+      test_files: ["src/big.test.ts"],
+    });
+    expect(boundedNarrative.truncated).toBe(true);
+    expect(boundedNarrative.graph_slice).toEqual(bigGraph);
+    expect(boundedNarrative.test_files).toEqual(["src/big.test.ts"]);
+    expect(Buffer.byteLength(JSON.stringify(boundedNarrative), "utf8")).toBeLessThanOrEqual(
+      CLAIM_CONTEXT_PACK_MAX_BYTES,
     );
   });
 });

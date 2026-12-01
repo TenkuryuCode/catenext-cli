@@ -103,6 +103,7 @@ export const CreateTasksOutput = z.object({
       status: TaskStatusSchema,
     }),
   ),
+  warnings: z.array(z.string()).optional(),
 });
 
 // --- list_epics / create_epic -----------------------------------------------

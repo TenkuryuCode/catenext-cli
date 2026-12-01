@@ -1,6 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { VersionedEpicSummarySchema } from "../core/state.js";
-import { tableExists, tryEnableCodeSearchFts, tryEnableEpicSummaryFts } from "./fts-migrate.js";
+import {
+  backfillSymbolsFts,
+  tableExists,
+  tryEnableCodeSearchFts,
+  tryEnableEpicSummaryFts,
+  tryEnableSymbolsFts,
+} from "./fts-migrate.js";
 import { syncEpicSummaryFts } from "./project-codec.js";
 import {
   CODE_SEARCH_FILES_SQL,
@@ -252,6 +258,15 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         !columns.some(({ name }) => name === "platform_display_names_json")
       ) {
         db.exec("ALTER TABLE personas ADD COLUMN platform_display_names_json TEXT");
+      }
+    },
+  },
+  {
+    version: 16,
+    description: "Add symbols_fts FTS5 virtual table with camelCase/snake_case tokens and backfill",
+    up(db) {
+      if (tryEnableSymbolsFts(db)) {
+        backfillSymbolsFts(db);
       }
     },
   },

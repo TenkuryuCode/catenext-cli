@@ -22,11 +22,15 @@ import { z } from "zod";
 import { LocalServiceError } from "../core/errors.js";
 import { renameWithRetry } from "../core/fs-retry.js";
 import {
+  backfillSymbolsFts,
   hasCodeSearchFts,
   hasEpicSummaryFts,
+  hasSymbolsFts,
+  symbolSearchTokens,
   tableExists,
   tryEnableCodeSearchFts,
   tryEnableEpicSummaryFts,
+  tryEnableSymbolsFts,
 } from "./fts-migrate.js";
 import {
   SCHEMA_MIGRATIONS,
@@ -209,6 +213,9 @@ export function runSchemaMigrations(
       if (targetVersion >= 14) {
         db.exec(V14_INDEXES_SQL);
       }
+      if (targetVersion >= 16) {
+        tryEnableSymbolsFts(db);
+      }
       setSchemaVersion(db, targetVersion);
     });
     return { fromVersion: 0, toVersion: targetVersion, applied: [] };
@@ -331,11 +338,15 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
 }
 
 export {
+  backfillSymbolsFts,
   hasCodeSearchFts,
   hasEpicSummaryFts,
+  hasSymbolsFts,
   SCHEMA_MIGRATIONS,
   type SchemaMigration,
   type SchemaMigrationResult,
+  symbolSearchTokens,
   tryEnableCodeSearchFts,
   tryEnableEpicSummaryFts,
+  tryEnableSymbolsFts,
 };

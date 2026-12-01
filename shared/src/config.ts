@@ -202,6 +202,7 @@ export const CatenextConfigSchema = z.object({
       default_agent_alias: AgentAliasSchema.optional(),
       default_role: RoleSchema.optional(),
       extra_rules: z.array(z.string().min(1).max(300)).max(20).optional(),
+      max_scope_files: z.number().int().min(1).max(20).nullable().optional(),
     })
     .optional(),
 });

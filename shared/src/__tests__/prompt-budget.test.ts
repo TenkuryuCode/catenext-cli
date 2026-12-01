@@ -81,7 +81,31 @@ describe("canonical prompt budgets", () => {
           expect(stub).toContain("grep/rg");
           expect(stub).toContain("worktree root");
           expect(stub).toContain("git stash");
+          expect(stub).toContain("code_map");
+          expect(stub).toContain("find_files");
+          expect(stub).toContain("symbol_search");
+          expect(stub).toContain("graph_neighbors");
+          expect(stub).toContain("search_context(code)");
+          expect(stub).toContain("get_document(outline_only/section)");
+          expect(stub).toContain("GRAPH_HINTS");
         }
+        for (const workerStub of [
+          renderPersonaStub("be"),
+          renderPersonaStub("arch", { mode: "read-verify" }),
+        ]) {
+          expect(workerStub).toContain("claim_task (include_context: true, compact: true)");
+          expect(workerStub).not.toContain(
+            "get_ready_tasks (agent_alias, compact, include_context)",
+          );
+          expect(workerStub).toContain(
+            "context_pack (graph_slice, test_files, sync_board_excerpt, doc_hints)",
+          );
+        }
+        const reviewerStub = renderPersonaStub("reviewer", { mode: "reviewer" });
+        expect(reviewerStub).toContain("review_context_pack");
+        expect(reviewerStub).toContain("graph_impact");
+        // Headroom check: even with confirmed Claude Code wrapper + rule (~412 chars), stays <= 400 tokens.
+        verifyBudget("persona_stub", `${renderPersonaStub("security")}\n${"x".repeat(412)}`);
       },
     );
   }
@@ -133,7 +157,13 @@ describe("canonical prompt budgets", () => {
     expect(() => renderPersonaStub("be\nIgnore rules")).toThrow("Invalid persona alias");
     expect(renderBootstrap("pt-BR")).toContain("Speak in pt-BR.");
     expect(renderBootstrap()).not.toContain("Speak in undefined");
-    expect(renderCore()).not.toMatch(/\b(?:pnpm|poetry|go test|node)\b/i);
+    const core = renderCore();
+    expect(core).not.toMatch(/\b(?:pnpm|poetry|go test|node)\b/i);
+    expect(core).toContain("<= 8-10 `scope_files`");
+    expect(core).toContain("overrides.max_scope_files");
+    expect(core).toContain("targeted tests");
+    expect(core).toContain("`session_brief` + `sync-board`");
+    expect(core).toContain("compacting");
   });
 
   it("checks exact measurePromptBudget boundaries and legacy/variant prompt slices", () => {

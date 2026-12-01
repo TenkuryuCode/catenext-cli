@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GraphNeighborsOutput } from "@catenext/shared";
+import { CodeMapOutput, FindFilesOutput, GraphNeighborsOutput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   checkGraphFreshness,
@@ -15,6 +16,7 @@ import {
 } from "../db/graph-index.js";
 import { openDatabaseAt } from "../db/open.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { buildCodeMap, findFiles, querySymbolReferences } from "./query.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -64,6 +66,8 @@ describe("graphNeighbors query, freshness & micro-reindex", () => {
         path: "src/a.ts",
         edges: [{ kind: "imports", from: "src/a.ts", to: "src/b.ts", label: "src/b.ts" }],
         symbols: Array.from({ length: 12 }, (_, i) => `s${i + 1}`),
+        in_count: 0,
+        out_count: 1,
       },
       {
         path: "src/b.ts",
@@ -72,6 +76,8 @@ describe("graphNeighbors query, freshness & micro-reindex", () => {
           { kind: "imports", from: "src/b.ts", to: "src/c.ts", label: "src/c.ts" },
         ],
         symbols: ["bFn"],
+        in_count: 1,
+        out_count: 1,
       },
     ]);
 
@@ -195,7 +201,10 @@ describe("graphNeighbors query, freshness & micro-reindex", () => {
         rootDirs,
       );
       const legacyFiles = paths.map((path) => ({ path, edges: [], symbols: ["target"] }));
-      expect(legacy).toEqual({ edges: [], files: legacyFiles });
+      expect(legacy).toEqual({
+        edges: [],
+        files: legacyFiles.map((file) => ({ ...file, in_count: 0, out_count: 0 })),
+      });
       expect(queryClaimGraphSlice(ctx.dbPath, ctx.projectId, paths, rootDirs)).toEqual(
         legacyFiles.map((file) =>
           file.path === "valid.ts"
@@ -335,6 +344,8 @@ describe("microReindexModifiedFiles", () => {
         path: "src/a.ts",
         edges: [{ kind: "imports", from: "src/a.ts", to: "src/c.ts", label: "src/c.ts" }],
         symbols: ["updatedA"],
+        in_count: 0,
+        out_count: 1,
       },
     ]);
     expect(symbolSearch(ctx.dbPath, ctx.projectId, "unwalked", 10)).toEqual([]);
@@ -433,4 +444,327 @@ describe("microReindexModifiedFiles", () => {
       await rmTemp(outsideDir);
     }
   });
+
+  it("supports direction filtering/ranking in queryGraphNeighbors and symbolSearch filters/ranking", async () => {
+    await mkdir(join(ctx.root, "src/auth"), { recursive: true });
+    await mkdir(join(ctx.root, "src/billing"), { recursive: true });
+    await writeFile(join(ctx.root, "src/auth/hub.ts"), "export function hubFn() {}\n");
+    await writeFile(
+      join(ctx.root, "src/auth/core.ts"),
+      `import { hubFn } from "./hub.js";\nexport function run() { return hubFn(); }\nexport const runHelper = 1;\nexport const my_run_var = 2;\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/auth/core.test.ts"),
+      `import { run } from "./core.js";\nexport const testIt = run();\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/billing/consumer.ts"),
+      `import { run } from "../auth/core.js";\nexport function consume() { return run(); }\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/billing/extra.ts"),
+      `import { consume } from "./consumer.js";\nexport function extra() { return consume(); }\n`,
+    );
+    await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+
+    const outOnly = queryGraphNeighbors(ctx.dbPath, ctx.projectId, {
+      path: "src/auth/core.ts",
+      direction: "out",
+      include_symbols: true,
+    });
+    expect(outOnly.edges).toEqual([
+      {
+        kind: "imports",
+        from: "src/auth/core.ts",
+        to: "src/auth/hub.ts",
+        label: "src/auth/hub.ts",
+      },
+    ]);
+    expect(outOnly.files?.[0]).toMatchObject({ in_count: 2, out_count: 1 });
+
+    // Inbound ranking places non-test src/billing/consumer.ts ahead of src/auth/core.test.ts.
+    const inOnly = queryGraphNeighbors(ctx.dbPath, ctx.projectId, {
+      path: "src/auth/core.ts",
+      direction: "in",
+      limit: 2,
+    });
+    expect(inOnly.edges.map((e) => e.from)).toEqual([
+      "src/billing/consumer.ts",
+      "src/auth/core.test.ts",
+    ]);
+
+    // symbolSearch ranking: exact > prefix > contains, plus kind & path_prefix & match filters.
+    const ranked = symbolSearch(ctx.dbPath, ctx.projectId, { query: "run" });
+    expect(ranked.map((h) => h.name)).toEqual(["run", "runHelper", "my_run_var"]);
+
+    expect(
+      symbolSearch(ctx.dbPath, ctx.projectId, {
+        query: "run",
+        kind: "function",
+        path_prefix: "src/auth",
+        match: "exact",
+      }),
+    ).toEqual([{ name: "run", kind: "function", path: "src/auth/core.ts", line: 2 }]);
+
+    expect(
+      symbolSearch(ctx.dbPath, ctx.projectId, { query: "run", match: "prefix" }).map((h) => h.name),
+    ).toEqual(["run", "runHelper"]);
+  });
+
+  it("supports findFiles filtering and buildCodeMap byte-budget drop order", async () => {
+    expect(findFiles(ctx.dbPath, ctx.projectId, {})).toEqual({
+      indexed: false,
+      files: [],
+      truncated: false,
+    });
+
+    await mkdir(join(ctx.root, "src/users"), { recursive: true });
+    await mkdir(join(ctx.root, "src/billing"), { recursive: true });
+    await writeFile(
+      join(ctx.root, "src/users/repo.ts"),
+      "export function findUser() {}\nexport function saveUser() {}\n",
+    );
+    await writeFile(
+      join(ctx.root, "src/users/service.ts"),
+      `import { findUser } from "./repo.js";\nexport function getUser() { return findUser(); }\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/users/repo.test.ts"),
+      `import { findUser } from "./repo.js";\nexport const tested = findUser();\n`,
+    );
+    await writeFile(
+      join(ctx.root, "src/billing/invoice.py"),
+      "def create_invoice():\n    return 1\n",
+    );
+    await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+
+    const tsUsers = findFiles(ctx.dbPath, ctx.projectId, {
+      prefix: "src/users",
+      ext: ".ts",
+      limit: 2,
+    });
+    expect(FindFilesOutput.parse(tsUsers)).toEqual(tsUsers);
+    expect(tsUsers).toEqual({
+      indexed: true,
+      files: [
+        { path: "src/users/repo.test.ts", symbol_count: 1, is_test: true },
+        { path: "src/users/repo.ts", symbol_count: 2, is_test: false },
+      ],
+      truncated: true,
+    });
+
+    expect(
+      findFiles(ctx.dbPath, ctx.projectId, { pattern: "*repo*" }).files.map((f) => f.path),
+    ).toEqual(["src/users/repo.test.ts", "src/users/repo.ts"]);
+
+    const fullMap = buildCodeMap(
+      ctx.dbPath,
+      ctx.projectId,
+      {
+        paths: ["src/users/repo.ts"],
+        include: ["symbols", "edges", "impact", "tests"],
+      },
+      [{ rootId: null, dir: ctx.root }],
+    );
+    expect(CodeMapOutput.parse(fullMap)).toEqual(fullMap);
+    expect(fullMap).toMatchObject({
+      indexed: true,
+      truncated: false,
+      tests: ["src/users/repo.test.ts"],
+      files: [
+        {
+          path: "src/users/repo.ts",
+          symbols: [
+            { name: "findUser", kind: "function", line: 1 },
+            { name: "saveUser", kind: "function", line: 2 },
+          ],
+          imported_by: ["src/users/service.ts", "src/users/repo.test.ts"],
+          impact_count: 1,
+        },
+      ],
+    });
+
+    // Enforce tight max_bytes cap (min 512) and verify UTF-8 bounded output + truncated: true.
+    const capped = buildCodeMap(
+      ctx.dbPath,
+      ctx.projectId,
+      {
+        paths: ["src/users/repo.ts", "src/users/service.ts"],
+        include: ["symbols", "edges", "impact", "tests"],
+        max_bytes: 512,
+      },
+      [{ rootId: null, dir: ctx.root }],
+    );
+    expect(CodeMapOutput.parse(capped)).toEqual(capped);
+    expect(Buffer.byteLength(JSON.stringify(capped), "utf8")).toBeLessThanOrEqual(512);
+    if (Buffer.byteLength(JSON.stringify(fullMap), "utf8") > 512) {
+      expect(capped.truncated).toBe(true);
+    }
+  });
+
+  it.each(["", "nested scope"])("handles Git changes in scope %j", async (scope) => {
+    execFileSync("git", ["init"], { cwd: ctx.root, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: ctx.root });
+    execFileSync("git", ["config", "user.name", "Tester"], { cwd: ctx.root });
+    const graphRoot = join(ctx.root, scope);
+    await mkdir(join(graphRoot, "src"), { recursive: true });
+    const aPath = join(graphRoot, "src/a.ts");
+    const bPath = join(graphRoot, "src/b.ts");
+    const addedPath = join(graphRoot, "src/added.ts");
+    await writeFile(aPath, `import { b } from "./b.js";\nexport function useA() { return b(); }\n`);
+    await writeFile(bPath, "export function b() { return 1; }\n");
+    execFileSync("git", ["add", "."], { cwd: ctx.root, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: ctx.root, stdio: "ignore" });
+
+    await indexProjectGraph(ctx.dbPath, ctx.projectId, graphRoot);
+    const rootDirs = [{ rootId: null, dir: graphRoot }];
+
+    // Add untracked src/added.ts and remove src/b.ts; touch git index mtime so TTL invalidates.
+    await writeFile(addedPath, "export function addedFn() { return 7; }\n");
+    if (scope) await writeFile(join(ctx.root, "outside.ts"), "export const outside = 1;\n");
+    await rm(bPath);
+    await writeFile(
+      aPath,
+      `import { addedFn } from "./added.js";\nexport function useA() { return addedFn(); }\n`,
+    );
+    const future = new Date(Date.now() + 10_000);
+    await utimes(aPath, future, future);
+    await utimes(join(ctx.root, ".git/index"), future, future);
+
+    const freshness = checkGraphFreshness(ctx.dbPath, ctx.projectId, rootDirs, {
+      includeStaleFiles: true,
+    });
+    expect(freshness.stale).toBe(true);
+    expect(freshness.stale_files).toEqual(["src/a.ts", "src/added.ts", "src/b.ts"]);
+
+    const micro = await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, rootDirs);
+    expect(micro).toEqual({
+      applied: true,
+      reindexed: 3,
+      counts: { files: 2, symbols: 2, edges: 1 },
+    });
+
+    expect(symbolSearch(ctx.dbPath, ctx.projectId, "addedFn")).toEqual([
+      { name: "addedFn", kind: "function", path: "src/added.ts", line: 1 },
+    ]);
+    expect(symbolSearch(ctx.dbPath, ctx.projectId, { query: "b", match: "exact" })).toEqual([]);
+    expect(
+      queryGraphNeighbors(ctx.dbPath, ctx.projectId, { path: "src/added.ts", direction: "in" })
+        .edges,
+    ).toEqual([{ kind: "imports", from: "src/a.ts", to: "src/added.ts", label: "src/added.ts" }]);
+  });
+});
+
+it("micro-reindexes unchanged importers when a target symbol changes or a file is deleted", async () => {
+  const target = join(ctx.root, "lib.ts");
+  await writeFile(target, "export function loadUserRecord() {}\n");
+  await writeFile(
+    join(ctx.root, "reader.ts"),
+    'import { loadUserRecord as load } from "./lib.js";\nexport function read() { return load(); }\n',
+  );
+  await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+  const scope = [{ rootId: null, dir: ctx.root }];
+  const lookup = () =>
+    querySymbolReferences(ctx.dbPath, ctx.projectId, { symbol: "loadUserRecord" });
+  expect(lookup().references).toEqual([
+    { path: "reader.ts", kind: "imports_symbol", line: 1, target: "lib.ts" },
+    { path: "reader.ts", kind: "references", from_symbol: "read", line: 2, target: "lib.ts" },
+  ]);
+  await writeFile(target, "export function loadAccount() {}\n");
+  expect(
+    (await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, scope, ["lib.ts"])).applied,
+  ).toBe(true);
+  expect(lookup().total).toBe(0);
+  expect(symbolSearch(ctx.dbPath, ctx.projectId, "user record")).toEqual([]);
+  await writeFile(target, "export function loadUserRecord() { return 1; }\n");
+  expect(
+    (await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, scope, ["lib.ts"])).applied,
+  ).toBe(true);
+  expect(lookup().total).toBe(2);
+  await rm(target);
+  expect(
+    (await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, scope, ["lib.ts"])).applied,
+  ).toBe(true);
+  expect(lookup().total).toBe(0);
+  const db = openDatabaseAt(ctx.dbPath);
+  try {
+    expect(
+      db.prepare("SELECT 1 FROM edges WHERE kind IN ('imports_symbol', 'references')").get(),
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare("SELECT rowid FROM symbols_fts WHERE name IN ('loadUserRecord', 'loadAccount')")
+        .all(),
+    ).toEqual([]);
+  } finally {
+    db.close();
+  }
+  await writeFile(target, "export function loadUserRecord() {}\n");
+  expect(
+    (await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, scope, ["lib.ts"])).applied,
+  ).toBe(true);
+  expect(lookup().total).toBe(2);
+});
+
+it("keeps symbol search and references consistent across incremental and forced indexing", async () => {
+  const file = join(ctx.root, "def.ts");
+  await writeFile(file, "export function parseUserRecord() {}\n");
+  await writeFile(join(ctx.root, "other.ts"), "export function parseUserRecord() {}\n");
+  await writeFile(
+    join(ctx.root, "use.ts"),
+    'import { parseUserRecord as parse } from "./def.js";\nexport function run() { return parse(); }\n',
+  );
+  const runIndex = (rebuildEdges = false) =>
+    indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root, { rebuildEdges });
+  const lookup = (include_imports = true) =>
+    querySymbolReferences(ctx.dbPath, ctx.projectId, {
+      symbol: "parseUserRecord",
+      file_path: "./def.ts",
+      include_imports,
+      limit: 1,
+    });
+  expect((await runIndex()).edges).toBe(1);
+  expect(await runIndex(true)).toEqual({ files: 3, symbols: 3, edges: 1 });
+  expect(lookup()).toEqual({
+    symbol: "parseUserRecord",
+    indexed: true,
+    definitions: [{ name: "parseUserRecord", kind: "function", path: "def.ts", line: 1 }],
+    references: [{ path: "use.ts", kind: "imports_symbol", line: 1, target: "def.ts" }],
+    total: 2,
+    truncated: true,
+  });
+  expect(lookup(false)).toMatchObject({
+    total: 1,
+    truncated: false,
+    references: [
+      { path: "use.ts", from_symbol: "run", kind: "references", line: 2, target: "def.ts" },
+    ],
+  });
+  expect(symbolSearch(ctx.dbPath, ctx.projectId, "user record").map(({ path }) => path)).toEqual([
+    "def.ts",
+    "other.ts",
+  ]);
+  await writeFile(file, "export function parseUserRecord() { return 1; }\n");
+  const future = new Date(Date.now() + 2_000);
+  await utimes(file, future, future);
+  await runIndex();
+  expect(lookup().total).toBe(2);
+  await rm(file);
+  await runIndex();
+  expect(lookup().total).toBe(0);
+  const db = openDatabaseAt(ctx.dbPath);
+  try {
+    expect(
+      db.prepare("SELECT 1 FROM symbols_fts WHERE name = 'parseUserRecord'").all(),
+    ).toHaveLength(1);
+    expect(
+      db.prepare("SELECT 1 FROM edges WHERE kind IN ('imports_symbol', 'references')").get(),
+    ).toBeUndefined();
+    db.exec("DROP TABLE symbols_fts");
+    expect(symbolSearch(db, ctx.projectId, "user record")).toEqual([
+      { name: "parseUserRecord", kind: "function", path: "other.ts", line: 1 },
+    ]);
+  } finally {
+    db.close();
+  }
 });

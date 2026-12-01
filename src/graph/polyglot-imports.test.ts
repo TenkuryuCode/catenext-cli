@@ -126,6 +126,12 @@ describe("PHP PSR-4, Python relative imports, SFC graph & standalone WAL cleanup
         {
           kind: "imports",
           from: "app/Http/Controllers/UserController.php",
+          to: "app/Models/User.php",
+          label: "app/Models/User.php",
+        },
+        {
+          kind: "imports",
+          from: "app/Http/Controllers/UserController.php",
           to: "app/Services/BillingService.php",
           label: "app/Services/BillingService.php",
         },
@@ -134,12 +140,6 @@ describe("PHP PSR-4, Python relative imports, SFC graph & standalone WAL cleanup
           from: "app/Http/Controllers/UserController.php",
           to: "app/Services/AuditLogger.php",
           label: "app/Services/AuditLogger.php",
-        },
-        {
-          kind: "imports",
-          from: "app/Http/Controllers/UserController.php",
-          to: "app/Models/User.php",
-          label: "app/Models/User.php",
         },
       ]);
 
@@ -525,14 +525,14 @@ describe("Go, Rust & Python local import resolution", () => {
     expect(res.edges).toBe(4);
 
     expect(graphNeighbors(ctx.dbPath, ctx.projectId, "pkg/main.py", 10, 1)).toEqual([
-      { kind: "imports", from: "pkg/main.py", to: "pkg/local.py", label: "pkg/local.py" },
-      { kind: "imports", from: "pkg/main.py", to: "pkg/sub.py", label: "pkg/sub.py" },
       {
         kind: "imports",
         from: "pkg/main.py",
         to: "pkg/util/__init__.py",
         label: "pkg/util/__init__.py",
       },
+      { kind: "imports", from: "pkg/main.py", to: "pkg/local.py", label: "pkg/local.py" },
+      { kind: "imports", from: "pkg/main.py", to: "pkg/sub.py", label: "pkg/sub.py" },
     ]);
     expect(graphNeighbors(ctx.dbPath, ctx.projectId, "pkg/sub/nested.py", 10, 1)).toEqual([
       {

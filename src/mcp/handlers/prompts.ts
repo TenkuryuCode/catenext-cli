@@ -84,9 +84,10 @@ const PROMPT_SPECS: PromptSpec[] = [
         "",
         stepsHeading,
         "1. Call session_brief and read catenext://documents/sync-board (get_document).",
-        "2. Align on shared decisions, API/schema contracts, and open asks across the involved personas.",
-        "3. Save compact outcomes to slug `sync-board` via save_document (no secrets, no code dumps, paths only).",
-        "4. Inspect active worktrees via worktree_status and confirm DRAFT/TODO tasks, dependencies, and isolated worktree boundaries before delegating.",
+        '2. Before drafting tasks, inspect `graph_summary` / `code_map` (run `catenext index` if stale) and `search_context` (`sources: ["code", "document"]`).',
+        "3. Align on shared decisions, API/schema contracts, and open asks across the involved personas.",
+        "4. Save compact outcomes to slug `sync-board` via save_document (no secrets, no code dumps, paths only).",
+        "5. Inspect active worktrees via worktree_status and confirm DRAFT/TODO tasks (with `scope_files`, `doc_refs`, `verify_command`), dependencies, and isolated worktree boundaries before delegating.",
       ];
     },
   },

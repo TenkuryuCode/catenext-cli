@@ -101,7 +101,18 @@ export function createTasks(
     fail("not_found", "Epic tidak ditemukan di proyek ini.");
   const ids = new Map(input.tasks.map((task) => [task.ref, randomUUID()]));
   let position = (wf.project.tasks.at(-1)?.position ?? -1) + 1;
+  const maxScopeFiles = wf.config.overrides?.max_scope_files;
+  const warnings: string[] = [];
   const created = input.tasks.map((item) => {
+    if (!item.scope_files || item.scope_files.length === 0) {
+      warnings.push(
+        `Task "${item.ref}" omits scope_files; set target files for focused execution.`,
+      );
+    } else if (typeof maxScopeFiles === "number" && item.scope_files.length > maxScopeFiles) {
+      warnings.push(
+        `Task "${item.ref}" has ${item.scope_files.length} scope_files (> overrides.max_scope_files=${maxScopeFiles}); slice into smaller tasks.`,
+      );
+    }
     const task_id = ids.get(item.ref) ?? fail("invalid_input", "Ref task tidak ditemukan.");
     const dependencies = [
       ...new Set(
@@ -142,7 +153,7 @@ export function createTasks(
     return { ref: item.ref, task_id, status: "DRAFT" as const };
   });
   wf.dirty();
-  return { created };
+  return { created, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 /** Only persisted epic reservations enter Git integration, including explicit claim overrides. */

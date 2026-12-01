@@ -1,10 +1,10 @@
-# Upgrading Catenext to v0.25.0
+# Upgrading Catenext to v0.25.1
 
-This guide explains **what changed in `v0.25.0`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
+This guide explains **what changed in `v0.25.1`** (and `v0.25.0`) compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
 
 ---
 
-## Quick update checklist (from `v0.24.1` or `v0.24.0`)
+## Quick update checklist (from `v0.25.0`, `v0.24.1`, or `v0.24.0`)
 
 Run these steps in order:
 
@@ -12,7 +12,7 @@ Run these steps in order:
 # 1. Update the global CLI
 npm install -g catenext@latest
 
-# 2. Check installed version (should show 0.25.0)
+# 2. Check installed version (should show 0.25.1)
 catenext --version
 
 # 3. Inside EACH initialized project, sync MCP config, instructions, and stubs
@@ -25,7 +25,7 @@ catenext verify --platform claude-code
 catenext doctor
 ```
 
-5. **Restart your AI app completely** (quit and reopen) so it starts the `0.25.0` MCP server binary.
+5. **Restart your AI app completely** (quit and reopen) so it starts the `0.25.1` MCP server binary.
 
 Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills, audit log) is **never overwritten or wiped** during an upgrade.
 
@@ -33,7 +33,17 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 ## What changed from earlier versions?
 
-### 1. From `0.24.1` → `0.25.0`
+### 1. From `0.25.0` → `0.25.1`
+
+| Area | What changed in `0.25.1` | Impact on existing projects |
+| --- | --- | --- |
+| **New code-graph MCP tools** | Added `code_map` (byte-budgeted symbol/edge/test map), `find_files` (prefix/glob indexed file listing), and `symbol_references` (named symbol reference & caller lookup) across `orchestrator`, `worker`, and `reviewer` roles. | **Automatic.** Restart your AI app so the updated MCP tool catalog loads. |
+| **SQLite schema v16 (`symbols_fts`)** | Automatic migration from schema v15 to v16 adds `symbols_fts` with identifier-token search and named symbol reference edges. | **Automatic & non-destructive.** Runs on first open; run `catenext index` (or let auto micro-reindex refresh dirty files) to populate symbol references on existing checkouts. |
+| **Auto micro-reindex & `claim_task` auto-context** | Graph queries automatically perform a fast git-aware micro-reindex for small dirty-file sets, and `claim_task` auto-includes a priority-truncated `context_pack` by default with fallback seeds. | **Automatic.** Reduces manual `catenext index` runs and eliminates extra round-trip calls on claim. |
+| **New CLI subcommands & flags** | Added `catenext graph` (`search`, `neighbors`, `impact`, `summary`, `map`, `files`), `catenext task brief <id>`, and `catenext search --path <prefix> --compact`. | **Additive.** Existing CLI scripts and flags continue working unchanged. |
+| **Task slicing guardrails & session hygiene** | Added optional `overrides.max_scope_files` (`1–20`, or `null`) in `.catenext/config.yaml` and session-rotation guidance in entry prompts. | **Backward compatible.** Run `catenext sync --platform <id> --fix --yes` to refresh stubs and entry pointers. |
+
+### 2. From `0.24.1` → `0.25.0`
 
 | Area | What changed in `0.25.0` | Impact on existing projects |
 | --- | --- | --- |
@@ -43,16 +53,16 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 | **Versioned Markdown sections** | MCP `save_document` supports `section`, `section_content`, `archive`, and `archive_section`. | **Automatic.** Existing docs (`sync-board`, `blueprint`, etc.) keep working with no migration needed. |
 | **Isolation hardening (F1–F7)** | Allowlisted setup/verify env (including `NO_PROXY`, `no_proxy`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), pinned integration tip + conflict/drift recovery hints, `core.fsmonitor=false`, merge driver refusal, and stderr warnings on `files_modified > 15`. | **Automatic safety improvements.** |
 
-### 2. If you are upgrading from `0.24.0` or `0.23.x`
+### 3. If you are upgrading from `0.24.0` or `0.23.x`
 
-Two important changes from `0.24.1` also apply when jumping straight to `0.25.0`:
+Two important changes from `0.24.1` also apply when jumping straight to `0.25.1`:
 
 - **`catenext approve` (`--watch`, `--bell`) was removed in `0.24.1`:**
   Approvals now use the **`1 / 2 / 3` chat flow** (or opt-in `catenext approval mode chat`). When you reply `1` in chat, the orchestrator runs `catenext task|review approve <id> --if-snapshot <hex> --json` (which runs directly with no `[y/N]` prompt).
 - **Claude Code stub bytes & `permissions.ask` changed:**
   `catenext sync --platform claude-code --fix --yes` restores `Bash(catenext task approve *)` and `Bash(catenext review approve *)` in `permissions.ask` and updates `.claude/agents/` stubs so `catenext verify` passes.
 
-### 3. If you are upgrading from `0.23.0` or `0.22.x` or older
+### 4. If you are upgrading from `0.23.0` or `0.22.x` or older
 
 - **Node.js `>= 22.16.0` is required** (raised in `0.23.0` because `node:sqlite` `DatabaseSync.isTransaction` is needed for migrations). Upgrade Node before running `catenext`.
 - **`sync` and `init` require `--yes` in non-interactive scripts** (or confirm `[y/N]` in a TTY).
@@ -101,7 +111,7 @@ You do **not** have to adopt these right away, but if you want them on an existi
 
 After restarting your AI app, open a **new chat from your project root** and confirm:
 
-1. `catenext --version` prints `0.25.0`.
+1. `catenext --version` prints `0.25.1`.
 2. `catenext verify --platform <id>` reports no stub or MCP drift errors.
 3. In chat, running `quick-start` or `session_brief` succeeds cleanly.
 

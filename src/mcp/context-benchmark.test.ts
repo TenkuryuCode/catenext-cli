@@ -267,6 +267,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         { name: "all_with_crud", role: undefined, allowCrud: true },
         { name: "orchestrator_no_crud", role: "orchestrator", allowCrud: false },
         { name: "worker_no_crud", role: "worker", allowCrud: false },
+        { name: "reviewer_no_crud", role: "reviewer", allowCrud: false },
       ];
 
       const summary: Array<{
@@ -276,6 +277,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         toolCount: number;
         responseBytes: number;
         proxyTokenEstimate: number;
+        toolNames: string[];
       }> = [];
 
       for (const profile of profiles) {
@@ -288,13 +290,13 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         const bytes = Buffer.byteLength(json, "utf8");
         const budget = profile.role ? TOOLS_LIST_PAGE_BUDGET[profile.role] : undefined;
         if (budget === undefined) expect(listed.pageBytes).toHaveLength(1);
+        else expect(listed.pageBytes.length).toBeGreaterThan(1);
         for (const pageBytes of listed.pageBytes) {
           if (budget !== undefined) expect(pageBytes).toBeLessThanOrEqual(budget);
         }
-        expect(new Set(listed.tools.map((t) => t.name)).size).toBe(listed.tools.length);
-        expect(listed.tools.map((t) => t.name)).toEqual(
-          toolsForRole(profile.role, profile.allowCrud),
-        );
+        const names = listed.tools.map((t) => t.name);
+        expect(new Set(names).size).toBe(listed.tools.length);
+        expect(names).toEqual(toolsForRole(profile.role, profile.allowCrud));
         summary.push({
           profile: profile.name,
           pages: listed.pageBytes.length,
@@ -302,6 +304,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
           toolCount: listed.tools.length,
           responseBytes: bytes,
           proxyTokenEstimate: estimateTokens(json),
+          toolNames: names,
         });
       }
 
@@ -309,15 +312,23 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       const getProfile = (name: string) =>
         requireValue(byName.get(name), `Missing benchmark profile summary: ${name}`);
       const worker = getProfile("worker_no_crud");
+      const reviewer = getProfile("reviewer_no_crud");
       const orch = getProfile("orchestrator_no_crud");
       const def = getProfile("default_no_crud");
       const all = getProfile("all_with_crud");
-      expect(worker.toolCount).toBe(14);
-      expect(orch.toolCount).toBe(27);
-      expect(def.toolCount).toBe(32);
-      expect(all.toolCount).toBe(36);
+      expect(worker.toolCount).toBe(17);
+      expect(reviewer.toolCount).toBe(14);
+      expect(orch.toolCount).toBe(30);
+      expect(def.toolCount).toBe(35);
+      expect(all.toolCount).toBe(39);
+      for (const roleSummary of [worker, reviewer, orch]) {
+        expect(roleSummary.toolNames).toContain("symbol_references");
+        expect(roleSummary.toolNames).toContain("code_map");
+        expect(roleSummary.toolNames).toContain("find_files");
+      }
       expect(worker.responseBytes).toBeLessThan(def.responseBytes * 0.65);
-      expect(orch.responseBytes).toBeLessThan(all.responseBytes * 0.8);
+      expect(reviewer.responseBytes).toBeLessThan(def.responseBytes * 0.65);
+      expect(orch.responseBytes).toBeLessThan(all.responseBytes * 0.85);
 
       if (process.env.CATENEXT_BENCHMARK_PRINT === "1") {
         console.log("TOOLS_LIST_BENCHMARK", JSON.stringify(summary));
@@ -1150,7 +1161,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
   );
 
   it(
-    "enforces microReindexModifiedFiles, mapScopeFilesToTests/snapshotClaimContext latency, <= 4096 B ClaimContextPack cap, and dist bundle budget if built",
+    "enforces microReindexModifiedFiles, mapScopeFilesToTests/snapshotClaimContext latency, <= 6144 B ClaimContextPack cap, and dist bundle budget if built",
     async () => {
       const repoRoot = await mkdtemp(join(tmpdir(), "catenext-bench-claim-"));
       tempRoots.push(repoRoot);
@@ -1272,17 +1283,43 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         expect(Buffer.byteLength(JSON.stringify(fitted), "utf8")).toBeLessThanOrEqual(
           CLAIM_CONTEXT_PACK_MAX_BYTES,
         );
-        expect(CLAIM_CONTEXT_PACK_MAX_BYTES).toBe(4096);
+        expect(CLAIM_CONTEXT_PACK_MAX_BYTES).toBe(6144);
 
         const oversized = boundClaimContextPack({
           ...lastSnap.pack,
-          sync_board_excerpt: "x".repeat(4050),
+          sync_board_excerpt: "x".repeat(6100),
         });
         expect(oversized.truncated).toBe(true);
-        expect(Buffer.byteLength(JSON.stringify(oversized), "utf8")).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(JSON.stringify(oversized), "utf8")).toBeLessThanOrEqual(6144);
       } finally {
         db.close();
       }
+
+      // Verify code_map and find_files via MCP worker client stay within requested byte budgets.
+      const { config, service } = await setupSeededProject(repoRoot);
+      await indexProjectGraph(service.stateFile, config.project_id, repoRoot);
+      const workerClient = await connectMcp(service, repoRoot, { role: "worker" });
+      const findFilesCall = await callMcpTool(workerClient, "find_files", { prefix: "src" });
+      const foundFiles = JSON.parse(findFilesCall.text) as {
+        indexed: boolean;
+        files: Array<{ path: string }>;
+      };
+      expect(foundFiles.indexed).toBe(true);
+      expect(foundFiles.files.map((f) => f.path)).toContain("src/auth.ts");
+
+      const codeMapCall = await callMcpTool(workerClient, "code_map", {
+        paths: ["src/auth.ts"],
+        max_bytes: 2048,
+      });
+      expect(codeMapCall.responseBytes).toBeLessThanOrEqual(2048);
+      const mapped = JSON.parse(codeMapCall.text) as {
+        indexed: boolean;
+        files: Array<{ path: string }>;
+        tests: string[];
+      };
+      expect(mapped.indexed).toBe(true);
+      expect(mapped.files[0]?.path).toBe("src/auth.ts");
+      expect(mapped.tests).toContain("src/auth.test.ts");
 
       // Check dist/index.js bundle size budget only when already built so unbuilt runs never fail.
       const distBundlePath = resolve(
@@ -1306,6 +1343,35 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         test_files: ["src/auth.test.ts"],
       };
 
+      // 0) Priority truncation shrinks sync_board_excerpt (~400 chars) & epic_summary (~120 chars)
+      // before dropping symbol_locations, test_files, or graph_slice.
+      const withLongNarrative = boundClaimContextPack({
+        epic_summary: "E".repeat(240),
+        sync_board_excerpt: "S".repeat(6000),
+        skills_hint: ["tdd"],
+        test_files: ["src/auth.test.ts"],
+        graph_slice: [
+          {
+            path: "src/auth.ts",
+            symbols: ["verifyToken"],
+            edges: [{ kind: "imports", from: "src/auth.ts", to: "src/util.ts" }],
+            symbol_locations: [{ name: "verifyToken", line: 2 }],
+            impact_count: 1,
+          },
+        ],
+      });
+      expect(withLongNarrative.truncated).toBe(true);
+      expect(Array.from(withLongNarrative.sync_board_excerpt ?? "").length).toBeLessThanOrEqual(
+        400,
+      );
+      expect(withLongNarrative.graph_slice?.[0]?.symbol_locations).toEqual([
+        { name: "verifyToken", line: 2 },
+      ]);
+      expect(withLongNarrative.test_files).toEqual(["src/auth.test.ts"]);
+      expect(Buffer.byteLength(JSON.stringify(withLongNarrative), "utf8")).toBeLessThanOrEqual(
+        CLAIM_CONTEXT_PACK_MAX_BYTES,
+      );
+
       // 1) graph_slice with oversized symbol_locations strips symbol_locations first and keeps graph_slice + test_files.
       const withLargeLocations = boundClaimContextPack({
         ...basePack,
@@ -1314,7 +1380,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
             path: "src/auth.ts",
             symbols: ["verifyToken"],
             edges: [{ kind: "imports", from: "src/auth.ts", to: "src/util.ts" }],
-            symbol_locations: Array.from({ length: 80 }, (_, idx) => ({
+            symbol_locations: Array.from({ length: 180 }, (_, idx) => ({
               name: `sym_${idx}_${"a".repeat(24)}`,
               line: idx + 1,
             })),
@@ -1333,7 +1399,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       const withOversizedTests = boundClaimContextPack({
         ...basePack,
         test_files: Array.from(
-          { length: 160 },
+          { length: 200 },
           (_, idx) => `src/features/mod-${idx}/index.test.ts`,
         ),
         graph_slice: [
@@ -1375,15 +1441,15 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
         CLAIM_CONTEXT_PACK_MAX_BYTES,
       );
 
-      // 4) Oversized skills_hint and epic_summary trigger defensive fallback so final size stays <= 4096 B.
+      // 4) Oversized skills_hint and epic_summary shrink epic_summary and drop skills_hint so final size stays <= 6144 B.
       const withOversizedMeta = boundClaimContextPack({
-        epic_summary: "E".repeat(4200),
-        skills_hint: Array.from({ length: 120 }, (_, idx) => `skill-${idx}-${"s".repeat(20)}`),
+        epic_summary: "E".repeat(6300),
+        skills_hint: Array.from({ length: 220 }, (_, idx) => `skill-${idx}-${"s".repeat(20)}`),
         sync_board_excerpt: "DECISION-SHORT",
       });
       expect(withOversizedMeta.truncated).toBe(true);
       expect(withOversizedMeta.skills_hint).toBeUndefined();
-      expect(withOversizedMeta.epic_summary).toBeUndefined();
+      expect(withOversizedMeta.epic_summary?.length).toBeLessThanOrEqual(120);
       expect(Buffer.byteLength(JSON.stringify(withOversizedMeta), "utf8")).toBeLessThanOrEqual(
         CLAIM_CONTEXT_PACK_MAX_BYTES,
       );

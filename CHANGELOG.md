@@ -11,6 +11,30 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.25.1] - 2026-12-01
+
+### Ditambahkan
+- **Tool MCP graf kode & pencarian terukur (`code_map`, `find_files`, `symbol_references`):**
+  - `code_map`: menggabungkan simbol, edge `imports`/`imported_by`, hitungan dampak, file test terkait, serta cuplikan kode dan dokumen dalam anggaran ukuran JSON (`max_bytes`, default `4096 B`).
+  - `find_files`: mencari file terindeks berdasarkan `prefix`, `pattern` glob, atau `extensions` lengkap dengan jumlah simbol dan penanda `is_test`.
+  - `symbol_references`: menelusuri definisi simbol serta edge referensi lintas file (`imports_symbol` dan `references`). Ketiga tool bersifat read-only dan tersedia di semua role (`orchestrator`: `30` / `34` dengan `--allow-crud`, `worker`: `17`, `reviewer`: `14`, tanpa `--role`: `35` / `39`).
+- **Skema SQLite v16 (`symbols_fts` & edge referensi simbol):** migrasi otomatis ke **skema v16** dengan tabel virtual FTS5 `symbols_fts` bertoken identifier (`camelCase`, `snake_case`, dan pemisahan angka + backfill otomatis), serta ekstraksi edge simbol bernama (`imports_symbol`, `references`) pada indeks dan micro-reindex TS/JS.
+- **Subcommand CLI `catenext graph`, `task brief`, dan filter `search`:**
+  - `catenext graph search|neighbors|impact|summary|map|files` dengan opsi `--compact` dan `--json`.
+  - `catenext task brief <task_id> [--json]` untuk menyusun brief delegasi siap-tempel (goal, scope, cuplikan graf, dan perintah verifikasi).
+  - Flag `--path <prefix>` dan `--compact` pada `catenext search`.
+- **Guardrail pemecahan task (`overrides.max_scope_files`):** opsi `overrides.max_scope_files` (`1–20` atau `null`) di `.catenext/config.yaml` untuk membatasi cakupan `scope_files` per task saat perencanaan, ditambah panduan rotasi sesi per fase/epic di `CATENEXT.md` dan `AGENTS.md`.
+
+### Diubah
+- **Benchmark v0.25.1:** suite dev mengukur skema halaman pertama untuk role `reviewer` (566 estimasi token, bersama `worker` 587, `orchestrator` 701, dan tanpa role 5.752) serta latensi dan ukuran respons `code_map`, `find_files`, dan `symbol_references`. Benchmark repo lokal menghemat 93,8% estimasi token. Evaluasi A/B menghemat 62,25% pada fixture `small` dan 92,01% pada `medium`. Lihat [hasil dan batasan fixture](apps/cli/mirror/docs/BENCHMARKS.md).
+- **Auto-context pada `claim_task` (`include_context` default `true`):** `claim_task` dan `catenext claim` kini otomatis menyertakan `context_pack` (`<= 4,096 B`) berisi `repo_slice`, `epic_summary`, `sync_board_excerpt`, `doc_hints`, `test_files`, dan `graph_slice` dengan pemangkasan berprioritas serta fallback seed saat `scope_files` kosong.
+- **Auto micro-reindex sadar-git & kueri graf terukur:** kueri graf otomatis menjalankan micro-reindex inkremental untuk perubahan file kotor skala kecil, mendukung filter `direction` pada `graph_neighbors`, multi-seed `paths[]` dengan CTE rekursif pada `graph_impact`, dan mode pencocokan `symbol_search` (`exact`, `prefix`, `contains`, `fts`).
+- **Penyelarasan prompt, stub persona, dan izin Claude Code:** memperbarui `CATENEXT.md`, stub subagen ringkas (`<= 400` token), prompt `kickoff-brainstorm`, output `catenext claim`, serta aturan izin Claude Code (`18` allow + `12` ask pada `catenext`, `17` allow pada `catenext-worker`, dan `21` non-read-only tool di `disallowedTools` `.claude/agents/`). Jalankan `catenext sync --platform <id> --fix --yes` setelah upgrade agar penanda stub sinkron.
+
+### Diperbaiki & Keamanan
+- **Deduplikasi `graph_neighbors` & baseline benchmark:** menghilangkan duplikasi array `files` pada respons `graph_neighbors` satu path, mengekstrak path edge di `extractPaths` pada `catenext benchmark` agar baseline `graph_neighbors` memasukkan file yang ditunjuk edge graf.
+- **Hardening penyensoran output graf & pencegahan path traversal:** menyensor (`scrubText`) nama simbol, path, target referensi, slug/judul dokumen, `repo_slice`, dan cuplikan pada `symbol_search`, `symbol_references`, `find_files`, `code_map`, serta `claim_context`; menolak input traversal (`../` dan path di luar root) pada `find_files` dan `code_map`; serta membatasi kueri raw edge resolver import hanya pada edge level file.
+
 ## [0.25.0] - 2026-12-01
 
 ### Ditambahkan

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { BRIEF_LIMITS, briefText, findScopeFileOverlaps, SessionBriefOutput } from "../index.js";
+import {
+  BRIEF_LIMITS,
+  briefText,
+  CodeMapInputSchema,
+  CodeMapOutputSchema,
+  FindFilesInputSchema,
+  FindFilesOutputSchema,
+  findScopeFileOverlaps,
+  GraphImpactInputSchema,
+  GraphNeighborsInputSchema,
+  SessionBriefOutput,
+  SymbolSearchInputSchema,
+} from "../index.js";
 
 describe("findScopeFileOverlaps", () => {
   const caseTasks = [
@@ -178,5 +190,26 @@ describe("SessionBriefOutput approval grouping", () => {
       }).success,
     ).toBe(false);
     expect(SessionBriefOutput.parse(base).approvals_by_epic).toBeUndefined();
+  });
+});
+
+describe("Fase 1 brief graph & discovery schemas", () => {
+  it("exports upgraded graph_* and new code_map / find_files schemas from index", () => {
+    expect(CodeMapInputSchema.parse({ query: "lease" }).max_bytes).toBe(4096);
+    expect(
+      CodeMapOutputSchema.parse({
+        indexed: false,
+        files: [],
+        tests: [],
+        truncated: false,
+      }).indexed,
+    ).toBe(false);
+    expect(FindFilesInputSchema.parse({ ext: ".ts" }).limit).toBe(50);
+    expect(
+      FindFilesOutputSchema.parse({ indexed: true, files: [], truncated: false }).indexed,
+    ).toBe(true);
+    expect(GraphNeighborsInputSchema.parse({ path: "a.ts" }).direction).toBe("both");
+    expect(SymbolSearchInputSchema.parse({ query: "foo" }).match).toBe("contains");
+    expect(GraphImpactInputSchema.parse({ paths: ["a.ts"] }).paths).toEqual(["a.ts"]);
   });
 });

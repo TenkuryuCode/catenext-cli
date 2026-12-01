@@ -112,9 +112,18 @@ describe("scripts/benchmark smoke suite", () => {
         const report = JSON.parse(stdout) as SmokeReport;
         expect(report.suite).toBe("all");
         expect(report.scales).toEqual(["small"]);
-        expect(report.micro?.schemaOverhead).toHaveLength(3);
+        expect(report.micro?.schemaOverhead.map(({ role }) => role)).toEqual([
+          "worker",
+          "reviewer",
+          "orchestrator",
+          "all",
+        ]);
         expect(report.micro?.scales[0]?.coldStart.totalColdStartMs).toBeGreaterThan(0);
-        for (const tool of report.micro?.scales[0]?.tools ?? []) {
+        const tools = report.micro?.scales[0]?.tools ?? [];
+        expect(tools.map(({ tool }) => tool)).toEqual(
+          expect.arrayContaining(["code_map", "find_files", "symbol_references"]),
+        );
+        for (const tool of tools) {
           expect(tool.okCalls).toBe(1);
         }
 

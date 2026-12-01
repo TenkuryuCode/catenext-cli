@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseImports, parseSymbols } from "../db/graph-index.js";
+import { parseSymbolReferences } from "./parser.js";
+import { MAX_SYMBOL_REFERENCES_PER_FILE, parseTsJsNamedImports } from "./parser-ts-js.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-");
@@ -246,4 +248,46 @@ describe("parseSymbols multi-language", () => {
     ]);
     expect(parseImports(vueWithVariants, ".vue")).toEqual(["./helper", "./extra"]);
   });
+});
+
+it("extracts named aliases and bounded lexical references with declaration locations", () => {
+  const code = [
+    "import Default, {",
+    "  type Thing as LocalThing,",
+    "  load as localLoad,",
+    '} from "./lib";',
+    'export { load as publicLoad } from "./lib";',
+    "const fake = `",
+    'import { fake } from "./fake";',
+    "`;",
+    "export function start(arg: LocalThing) {",
+    "  // localLoad();",
+    '  const text = "localLoad";',
+    "  obj. localLoad();",
+    "  return localLoad() + localLoad();",
+    "}",
+  ].join("\n");
+  expect(parseTsJsNamedImports(code)).toEqual([
+    { spec: "./lib", imported: "Thing", local: "LocalThing", line: 2, reexport: false },
+    { spec: "./lib", imported: "load", local: "localLoad", line: 3, reexport: false },
+    { spec: "./lib", imported: "load", local: "publicLoad", line: 5, reexport: true },
+  ]);
+  expect(parseSymbolReferences(code, ".ts", parseSymbols(code, ".ts"))).toEqual([
+    { spec: "./lib", imported: "Thing", kind: "imports_symbol", line: 2 },
+    { spec: "./lib", imported: "load", kind: "imports_symbol", line: 3 },
+    {
+      spec: "./lib",
+      imported: "load",
+      kind: "imports_symbol",
+      line: 5,
+      fromLine: 5,
+      fromName: "publicLoad",
+    },
+    { spec: "./lib", imported: "Thing", kind: "references", line: 9, fromLine: 9 },
+    { spec: "./lib", imported: "load", kind: "references", line: 13, fromLine: 9 },
+  ]);
+  const large = `import { run } from "./lib";\n${"run();\n".repeat(MAX_SYMBOL_REFERENCES_PER_FILE + 10)}`;
+  expect(
+    parseSymbolReferences(large, ".ts", []).filter((ref) => ref.kind === "references"),
+  ).toHaveLength(MAX_SYMBOL_REFERENCES_PER_FILE);
 });

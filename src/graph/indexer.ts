@@ -7,14 +7,20 @@ import {
 } from "../workspace/index.js";
 import { collectRootTargets } from "../workspace/roots.js";
 import {
+  createSymbolEdgeResolver,
   type ExistingFileRow,
+  findDependentSources,
   GRAPH_PARSER_VERSION,
   type GraphIndexOptions,
   type GraphIndexResult,
   graphParserVersionKey,
   hash,
   isGraphParserCurrent,
+  isSymbolReferenceSource,
+  prepareSymbolEdgeWrites,
+  prepareSymbolWrites,
   type ResolvedEdgeTarget,
+  type ResolvedSymbolEdge,
   readGraphCounts,
   type WalkedEntry,
   withDatabaseAsync,
@@ -97,35 +103,7 @@ export async function indexProjectGraph(
       if (!knownFiles.has(row.path)) deletedIds.push(row.id);
     }
 
-    const edgeRefreshPaths = new Set<string>();
-    if (!options.rebuildEdges && deletedIds.length > 0) {
-      const placeholders = deletedIds.map(() => "?").join(", ");
-      const affected = db
-        .prepare(
-          `SELECT DISTINCT f.path
-           FROM edges e
-           JOIN files f ON f.id = e.from_file_id
-           WHERE e.project_id = ? AND e.to_file_id IN (${placeholders})`,
-        )
-        .all(projectId, ...deletedIds) as Array<{ path: string }>;
-      for (const row of affected) {
-        if (knownFiles.has(row.path)) edgeRefreshPaths.add(row.path);
-      }
-    }
-
-    if (!options.rebuildEdges && entries.some((entry) => !existingByPath.has(entry.rel))) {
-      const unresolved = db
-        .prepare(
-          `SELECT DISTINCT f.path
-           FROM edges e
-           JOIN files f ON f.id = e.from_file_id
-           WHERE e.project_id = ? AND e.to_file_id IS NULL`,
-        )
-        .all(projectId) as Array<{ path: string }>;
-      for (const row of unresolved) {
-        if (knownFiles.has(row.path)) edgeRefreshPaths.add(row.path);
-      }
-    }
+    const hasAddedFiles = entries.some((entry) => !existingByPath.has(entry.rel));
 
     const idByPath = new Map<string, number>();
     const mtimeOnlyUpdates: Array<{ id: number; rootId: string | null; mtimeMs: number }> = [];
@@ -136,6 +114,7 @@ export async function indexProjectGraph(
       mtimeMs: number;
       symbols: Array<{ name: string; kind: string; line: number }>;
       imports: ResolvedEdgeTarget[];
+      refs: ResolvedSymbolEdge[];
     }> = [];
     const modifiedFiles: Array<{
       id: number;
@@ -145,24 +124,30 @@ export async function indexProjectGraph(
       mtimeMs: number;
       symbols: Array<{ name: string; kind: string; line: number }>;
       imports: ResolvedEdgeTarget[];
+      refs: ResolvedSymbolEdge[];
     }> = [];
-    const refreshedEdges: Array<{ id: number; imports: ResolvedEdgeTarget[] }> = [];
+    const refreshedEdges: Array<{
+      id: number;
+      imports: ResolvedEdgeTarget[];
+      refs: ResolvedSymbolEdge[];
+    }> = [];
+    const unchangedEntries: WalkedEntry[] = [];
 
     const resolveImportsForEntry = createImportResolver(knownFilesByRoot);
+    const resolveSymbolEdges = createSymbolEdgeResolver(knownFilesByRoot);
 
     for (const entry of entries) {
       const existing = existingByPath.get(entry.rel);
       const forceReparse =
         existing !== undefined && (needsParserUpgrade || legacyReexportFileIds.has(existing.id));
-      const refreshEdges = options.rebuildEdges || edgeRefreshPaths.has(entry.rel);
       if (
         !forceReparse &&
-        !refreshEdges &&
         existing &&
         existing.mtime_ms === entry.mtimeMs &&
         existing.root_id === entry.rootId
       ) {
         idByPath.set(entry.rel, existing.id);
+        unchangedEntries.push(entry);
         continue;
       }
 
@@ -177,14 +162,13 @@ export async function indexProjectGraph(
         if (existing.mtime_ms !== entry.mtimeMs || existing.root_id !== entry.rootId) {
           mtimeOnlyUpdates.push({ id: existing.id, rootId: entry.rootId, mtimeMs: entry.mtimeMs });
         }
-        if (refreshEdges) {
-          refreshedEdges.push({ id: existing.id, imports: resolveImportsForEntry(entry, content) });
-        }
+        unchangedEntries.push(entry);
         continue;
       }
 
       const symbols = parseSymbols(content, entry.ext);
       const imports = resolveImportsForEntry(entry, content);
+      const refs = resolveSymbolEdges(entry, content, symbols);
 
       if (!existing) {
         newFiles.push({
@@ -194,6 +178,7 @@ export async function indexProjectGraph(
           mtimeMs: entry.mtimeMs,
           symbols,
           imports,
+          refs,
         });
       } else {
         idByPath.set(entry.rel, existing.id);
@@ -205,8 +190,37 @@ export async function indexProjectGraph(
           mtimeMs: entry.mtimeMs,
           symbols,
           imports,
+          refs,
         });
       }
+    }
+
+    const dependentIds = findDependentSources(
+      db,
+      projectId,
+      [...deletedIds, ...modifiedFiles.map((file) => file.id)],
+      hasAddedFiles,
+    );
+    for (const entry of unchangedEntries) {
+      const id = idByPath.get(entry.rel);
+      if (id === undefined) continue;
+      if (
+        !options.rebuildEdges &&
+        !dependentIds.has(id) &&
+        !(hasAddedFiles && isSymbolReferenceSource(entry.ext))
+      )
+        continue;
+      const content = await readBoundedUtf8File(entry.full, entry.realRoot, maxFileBytes);
+      if (content === null) {
+        deletedIds.push(id);
+        idByPath.delete(entry.rel);
+        continue;
+      }
+      refreshedEdges.push({
+        id,
+        imports: resolveImportsForEntry(entry, content),
+        refs: resolveSymbolEdges(entry, content, parseSymbols(content, entry.ext)),
+      });
     }
 
     const useSavepoint = typeof dbOrPath !== "string";
@@ -217,23 +231,22 @@ export async function indexProjectGraph(
       const updateFile = db.prepare(
         "UPDATE files SET root_id = ?, hash = ?, mtime_ms = ? WHERE id = ?",
       );
-      const deleteSymbolsForFile = db.prepare(
-        "DELETE FROM symbols WHERE project_id = ? AND file_id = ?",
-      );
+      const symbols = prepareSymbolWrites(db, projectId);
+      const writeSymbolEdges = prepareSymbolEdgeWrites(db, projectId);
       const deleteEdgesForFile = db.prepare(
         "DELETE FROM edges WHERE project_id = ? AND from_file_id = ?",
       );
       const insertFile = db.prepare(
         "INSERT INTO files (project_id, root_id, path, hash, mtime_ms) VALUES (?, ?, ?, ?, ?) RETURNING id",
       );
-      const insertSymbol = db.prepare(
-        "INSERT INTO symbols (project_id, file_id, name, kind, line) VALUES (?, ?, ?, ?, ?)",
-      );
       const insertEdge = db.prepare(
         "INSERT INTO edges (project_id, kind, from_file_id, to_file_id, label) VALUES (?, ?, ?, ?, ?)",
       );
 
-      for (const id of deletedIds) deleteFile.run(projectId, id);
+      for (const id of deletedIds) {
+        symbols.clear(id);
+        deleteFile.run(projectId, id);
+      }
       for (const item of mtimeOnlyUpdates) updateMtime.run(item.rootId, item.mtimeMs, item.id);
 
       const pendingEdges: Array<{ fromId: number; to: string; kind: "imports" | "reexport" }> = [];
@@ -244,7 +257,7 @@ export async function indexProjectGraph(
         };
         idByPath.set(item.rel, row.id);
         for (const symbol of item.symbols) {
-          insertSymbol.run(projectId, row.id, symbol.name, symbol.kind, symbol.line);
+          symbols.insert(row.id, symbol);
         }
         for (const edge of item.imports) {
           pendingEdges.push({ fromId: row.id, to: edge.to, kind: edge.kind });
@@ -253,10 +266,10 @@ export async function indexProjectGraph(
 
       for (const item of modifiedFiles) {
         updateFile.run(item.rootId, item.hash, item.mtimeMs, item.id);
-        deleteSymbolsForFile.run(projectId, item.id);
+        symbols.clear(item.id);
         deleteEdgesForFile.run(projectId, item.id);
         for (const symbol of item.symbols) {
-          insertSymbol.run(projectId, item.id, symbol.name, symbol.kind, symbol.line);
+          symbols.insert(item.id, symbol);
         }
         for (const edge of item.imports) {
           pendingEdges.push({ fromId: item.id, to: edge.to, kind: edge.kind });
@@ -273,6 +286,14 @@ export async function indexProjectGraph(
       for (const edge of pendingEdges) {
         const toId = idByPath.get(edge.to);
         insertEdge.run(projectId, edge.kind, edge.fromId, toId ?? null, edge.to);
+      }
+
+      for (const item of newFiles) {
+        const id = idByPath.get(item.rel);
+        if (id !== undefined) writeSymbolEdges(id, item.refs, idByPath);
+      }
+      for (const item of [...modifiedFiles, ...refreshedEdges]) {
+        writeSymbolEdges(item.id, item.refs, idByPath);
       }
 
       db.prepare(

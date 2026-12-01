@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   ApprovalCardOutcomeSchema,
+  CLAIM_CONTEXT_PACK_MAX_BYTES,
   ClaimContextPackSchema,
   ClaimTaskInput,
+  ClaimTaskInputSchema,
   ClaimTaskOutput,
+  CodeMapInputSchema,
+  CodeMapOutputSchema,
   CompleteHandoffInput,
   CreateTasksInput,
   EpicRunInput,
   EpicRunOutput,
+  FindFilesInputSchema,
+  FindFilesOutputSchema,
   findCycle,
   GetProjectBoardInput,
   GetProjectBoardOutput,
@@ -15,8 +22,10 @@ import {
   GetProjectContextOutput,
   GetReadyTasksInput,
   GraphImpactInput,
+  GraphImpactInputSchema,
   GraphImpactOutput,
   GraphNeighborsInput,
+  GraphNeighborsInputSchema,
   GraphNeighborsOutput,
   GraphSummaryInput,
   ManageTaskInput,
@@ -27,6 +36,11 @@ import {
   PlannedTaskSchema,
   SearchContextInput,
   SessionBriefOutput,
+  SYMBOL_REFERENCES_MAX_BYTES,
+  SymbolReferencesInputSchema,
+  SymbolReferencesOutputSchema,
+  SymbolSearchInput,
+  SymbolSearchInputSchema,
   SymbolSearchOutput,
   UpsertPersonaInput,
   WorktreeStatusInput,
@@ -43,10 +57,12 @@ describe("registry tool MCP", () => {
         "archive_document",
         "cancel_task",
         "claim_task",
+        "code_map",
         "complete_handoff",
         "create_epic",
         "create_tasks",
         "epic_run",
+        "find_files",
         "get_document",
         "get_project_board",
         "get_project_context",
@@ -71,6 +87,7 @@ describe("registry tool MCP", () => {
         "search_context",
         "session_brief",
         "set_dependencies",
+        "symbol_references",
         "symbol_search",
         "update_task",
         "update_epic",
@@ -173,25 +190,32 @@ describe("registry tool MCP", () => {
     expect(GraphSummaryInput.safeParse({ prefix: "a".repeat(301) }).success).toBe(false);
   });
 
-  it("graph_neighbors supports single path, batched paths (1..5), include_symbols, and files output", () => {
+  it("graph_neighbors supports single path, batched paths (1..5), direction, include_symbols, and files output", () => {
     expect(GraphNeighborsInput.parse({ path: "src/a.ts" })).toEqual({
       path: "src/a.ts",
+      direction: "both",
       depth: 1,
       limit: 20,
     });
+    expect(GraphNeighborsInputSchema).toBe(GraphNeighborsInput);
     expect(
       GraphNeighborsInput.parse({
         paths: ["src/a.ts", "src/b.ts"],
+        direction: "in",
         include_symbols: true,
         depth: 2,
         limit: 10,
       }),
     ).toEqual({
       paths: ["src/a.ts", "src/b.ts"],
+      direction: "in",
       include_symbols: true,
       depth: 2,
       limit: 10,
     });
+    expect(GraphNeighborsInput.safeParse({ path: "src/a.ts", direction: "sideways" }).success).toBe(
+      false,
+    );
     expect(GraphNeighborsInput.safeParse({}).success).toBe(false);
     expect(GraphNeighborsInput.safeParse({ paths: [] }).success).toBe(false);
     expect(
@@ -214,21 +238,61 @@ describe("registry tool MCP", () => {
             path: "src/a.ts",
             edges: [{ kind: "imports", from: "src/a.ts", to: "src/b.ts" }],
             symbols: ["Alpha"],
+            in_count: 2,
+            out_count: 1,
           },
         ],
       }),
     ).toMatchObject({
-      files: [{ path: "src/a.ts", symbols: ["Alpha"] }],
+      files: [{ path: "src/a.ts", symbols: ["Alpha"], in_count: 2, out_count: 1 }],
     });
   });
 
-  it("graph_impact validates input bounds and output freshness hints", () => {
+  it("symbol_search supports kind, path_prefix, and match mode with contains default", () => {
+    expect(SymbolSearchInputSchema).toBe(SymbolSearchInput);
+    expect(SymbolSearchInput.parse({ query: "User" })).toEqual({
+      query: "User",
+      limit: 20,
+      match: "contains",
+    });
+    expect(
+      SymbolSearchInput.parse({
+        query: "load",
+        kind: "function",
+        path_prefix: "packages/shared",
+        match: "prefix",
+        limit: 10,
+      }),
+    ).toEqual({
+      query: "load",
+      kind: "function",
+      path_prefix: "packages/shared",
+      match: "prefix",
+      limit: 10,
+    });
+    expect(SymbolSearchInput.safeParse({ query: "User", match: "regex" }).success).toBe(false);
+  });
+
+  it("graph_impact validates path or paths (1..5), input bounds, and output freshness hints", () => {
+    expect(GraphImpactInputSchema).toBe(GraphImpactInput);
     expect(GraphImpactInput.parse({ path: "src/db.ts" })).toEqual({
       path: "src/db.ts",
       depth: 2,
       limit: 20,
       include_tests: false,
     });
+    expect(GraphImpactInput.parse({ paths: ["src/db.ts", "src/api.ts"] })).toEqual({
+      paths: ["src/db.ts", "src/api.ts"],
+      depth: 2,
+      limit: 20,
+      include_tests: false,
+    });
+    expect(GraphImpactInput.safeParse({}).success).toBe(false);
+    expect(GraphImpactInput.safeParse({ paths: [] }).success).toBe(false);
+    expect(
+      GraphImpactInput.safeParse({ paths: ["1.ts", "2.ts", "3.ts", "4.ts", "5.ts", "6.ts"] })
+        .success,
+    ).toBe(false);
     expect(GraphImpactInput.safeParse({ path: "" }).success).toBe(false);
     expect(GraphImpactInput.safeParse({ path: "src/a.ts", depth: 0 }).success).toBe(false);
     expect(GraphImpactInput.safeParse({ path: "src/a.ts", depth: 3 }).success).toBe(true);
@@ -314,6 +378,8 @@ describe("registry tool MCP", () => {
       include_context: true,
     });
 
+    expect(CLAIM_CONTEXT_PACK_MAX_BYTES).toBe(6144);
+    expect(ClaimTaskInputSchema).toBe(ClaimTaskInput);
     const out = ClaimTaskOutput.parse({
       task: {
         id: EXISTING,
@@ -332,12 +398,23 @@ describe("registry tool MCP", () => {
         epic_summary: "Zero-waste delegation",
         sync_board_excerpt: "DECISIONS: Wave 1",
         skills_hint: ["be-node"],
+        doc_hints: [
+          {
+            slug: "architecture",
+            title: "Architecture",
+            kind: "architecture",
+            excerpt: "Layer rules",
+          },
+        ],
         graph_slice: [
           {
             path: "packages/shared/src/task.ts",
             edges: [{ kind: "imports", from: "a.ts", to: "b.ts" }],
             symbols: ["TaskSchema"],
             symbol_locations: [{ name: "TaskSchema", line: 12 }],
+            in_count: 3,
+            out_count: 1,
+            impact_count: 5,
           },
         ],
       },
@@ -346,9 +423,202 @@ describe("registry tool MCP", () => {
     expect(out.task.verify_command).toBe("pnpm test");
     expect(out.task.doc_refs).toEqual(["blueprint"]);
     expect(out.context_pack?.skills_hint).toEqual(["be-node"]);
+    expect(out.context_pack?.doc_hints?.[0]?.slug).toBe("architecture");
+    expect(out.context_pack?.graph_slice?.[0]?.impact_count).toBe(5);
     expect(out.context_pack?.graph_slice?.[0]?.symbol_locations).toEqual([
       { name: "TaskSchema", line: 12 },
     ]);
+  });
+
+  it("code_map and find_files schemas stay flat, bounded, and within tools/list budgets", () => {
+    expect(CodeMapInputSchema.parse({})).toEqual({
+      direction: "both",
+      depth: 1,
+      max_bytes: 4096,
+    });
+    expect(
+      CodeMapInputSchema.parse({
+        query: " auth ",
+        paths: ["src/a.ts"],
+        symbols: ["login"],
+        include: ["symbols", "edges", "impact", "tests", "docs", "code_hits"],
+        direction: "out",
+        depth: 2,
+        max_bytes: 6144,
+      }),
+    ).toEqual({
+      query: "auth",
+      paths: ["src/a.ts"],
+      symbols: ["login"],
+      include: ["symbols", "edges", "impact", "tests", "docs", "code_hits"],
+      direction: "out",
+      depth: 2,
+      max_bytes: 6144,
+    });
+    expect(CodeMapInputSchema.safeParse({ max_bytes: 6145 }).success).toBe(false);
+    expect(CodeMapInputSchema.safeParse({ depth: 3 }).success).toBe(false);
+    expect(CodeMapInputSchema.safeParse({ paths: ["1", "2", "3", "4", "5", "6"] }).success).toBe(
+      false,
+    );
+    expect(CodeMapInputSchema.safeParse({ symbols: ["1", "2", "3", "4", "5", "6"] }).success).toBe(
+      false,
+    );
+
+    expect(
+      CodeMapOutputSchema.parse({
+        indexed: true,
+        stale: true,
+        stale_reason: "modified_files",
+        stale_files: ["src/a.ts"],
+        files: [
+          {
+            path: "src/a.ts",
+            symbols: [{ name: "login", kind: "function", line: 10 }],
+            imports: ["src/db.ts"],
+            imported_by: ["src/routes.ts"],
+            impact_count: 2,
+          },
+        ],
+        tests: ["src/a.test.ts"],
+        hits: [
+          {
+            source: "document",
+            ref: "architecture",
+            title: "Architecture",
+            snippet: "Auth flow",
+            score: 0.9,
+          },
+        ],
+        truncated: false,
+      }),
+    ).toMatchObject({ indexed: true, truncated: false });
+
+    expect(FindFilesInputSchema.parse({})).toEqual({ limit: 50 });
+    expect(
+      FindFilesInputSchema.parse({
+        prefix: "packages/shared",
+        pattern: "*.ts",
+        ext: ".ts",
+        limit: 100,
+      }),
+    ).toEqual({
+      prefix: "packages/shared",
+      pattern: "*.ts",
+      ext: ".ts",
+      limit: 100,
+    });
+    expect(FindFilesInputSchema.safeParse({ limit: 101 }).success).toBe(false);
+    expect(
+      FindFilesOutputSchema.parse({
+        indexed: true,
+        files: [{ path: "src/a.ts", symbol_count: 4, is_test: false }],
+        truncated: false,
+      }),
+    ).toMatchObject({ indexed: true, truncated: false });
+  });
+
+  it("symbol_references normalizes input and bounds query scope", () => {
+    expect(SymbolReferencesInputSchema.parse({ symbol: " loadUser " })).toEqual({
+      symbol: "loadUser",
+      limit: 20,
+      include_imports: true,
+    });
+    expect(
+      SymbolReferencesInputSchema.parse({
+        symbol: "loadUser",
+        file_path: "src/repo.ts",
+        limit: 50,
+        include_imports: false,
+      }),
+    ).toEqual({
+      symbol: "loadUser",
+      file_path: "src/repo.ts",
+      limit: 50,
+      include_imports: false,
+    });
+    for (const invalid of [
+      {},
+      { symbol: " " },
+      { symbol: "x".repeat(121) },
+      { symbol: "x", file_path: " " },
+      { symbol: "x", file_path: "x".repeat(501) },
+      { symbol: "x", limit: 0 },
+      { symbol: "x", limit: 1.5 },
+      { symbol: "x", limit: 51 },
+      { symbol: "x", include_imports: "false" },
+    ]) {
+      expect(SymbolReferencesInputSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("symbol_references bounds response rows and validates kinds and locations", () => {
+    expect(
+      SymbolReferencesOutputSchema.parse({
+        symbol: "loadUser",
+        indexed: true,
+        definitions: [{ name: "loadUser", kind: "function", path: "src/repo.ts", line: 1 }],
+        references: [
+          {
+            path: "src/route.ts",
+            kind: "imports_symbol",
+            line: 1,
+            target: "src/repo.ts",
+          },
+          {
+            path: "src/route.ts",
+            kind: "references",
+            from_symbol: "handler",
+            line: 4,
+            target: "src/repo.ts",
+          },
+        ],
+        total: 2,
+        truncated: false,
+      }),
+    ).toMatchObject({ indexed: true, total: 2 });
+    const definition = { name: "x", kind: "function", path: "b.ts" };
+    const reference = { path: "a.ts", kind: "references", target: "b.ts" };
+    const output = {
+      symbol: "x",
+      indexed: true,
+      definitions: Array.from({ length: 10 }, () => definition),
+      references: Array.from({ length: 50 }, () => reference),
+      total: 60,
+      truncated: true,
+    };
+    expect(SymbolReferencesOutputSchema.parse(output)).toEqual(output);
+    for (const invalid of [
+      { definitions: [...output.definitions, definition] },
+      { references: [...output.references, reference] },
+      { definitions: [{ ...definition, line: 0 }] },
+      { references: [{ ...reference, line: 1.5 }] },
+      { references: [{ ...reference, kind: "calls" }] },
+      { total: -1 },
+    ]) {
+      expect(SymbolReferencesOutputSchema.safeParse({ ...output, ...invalid }).success).toBe(false);
+    }
+  });
+
+  it("graph tool inputs stay flat and within tools/list budgets", () => {
+    expect(MCP_TOOLS.symbol_references.input).toBe(SymbolReferencesInputSchema);
+    expect(MCP_TOOLS.symbol_references.output).toBe(SymbolReferencesOutputSchema);
+    expect(MCP_TOOLS.symbol_references.description.split(/\s+/).length).toBeLessThanOrEqual(12);
+    expect(SYMBOL_REFERENCES_MAX_BYTES).toBe(6144);
+    for (const name of [
+      "code_map",
+      "find_files",
+      "graph_neighbors",
+      "symbol_search",
+      "symbol_references",
+      "graph_impact",
+    ] as const) {
+      expect(MCP_TOOLS[name].description.length).toBeLessThanOrEqual(120);
+      const jsonSchema = z.toJSONSchema(MCP_TOOLS[name].input, { target: "draft-7", io: "input" });
+      expect(jsonSchema).toMatchObject({ type: "object" });
+      expect(jsonSchema).not.toHaveProperty("anyOf");
+      expect(jsonSchema).not.toHaveProperty("oneOf");
+      expect(JSON.stringify(jsonSchema).length).toBeLessThan(1200);
+    }
   });
 
   it("validates start lines and location count in claim only", () => {

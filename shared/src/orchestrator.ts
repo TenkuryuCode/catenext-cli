@@ -17,6 +17,10 @@ export interface TaskDelegatePromptInput {
   layout?: "monorepo" | "polyrepo";
   folderHint?: string | null;
   stack?: string[] | null;
+  scope_files?: string[] | null;
+  doc_refs?: string[] | null;
+  verify_command?: string | null;
+  graph_hints?: string | null;
 }
 
 /** Short English delegation prompt for the orchestrator to paste to a subagent. */
@@ -33,15 +37,21 @@ export function renderTaskDelegatePrompt(input: TaskDelegatePromptInput): string
       ? `persona role \`${input.role}\``
       : "the owning persona";
   const stack = input.stack && input.stack.length > 0 ? input.stack.join(", ") : null;
+  const scopeFiles = (input.scope_files ?? []).map((s) => s.trim()).filter(Boolean);
+  const docRefs = (input.doc_refs ?? []).map((s) => s.trim()).filter(Boolean);
+  const verifyCmd = input.verify_command?.trim() || null;
+  const graphHints = input.graph_hints?.trim() || null;
 
   const lines = [
     `Delegate this Catenext task to ${who}. Do not implement it yourself unless I ask.`,
     "",
     "GOAL: complete the task and hand off with verify evidence",
     `SCOPE: task \`${input.taskId}\` · ${input.title}${repo ? ` · repo \`${repo}\`` : ""}`,
-    `CONTEXT: status=${input.status}${stack ? ` · stack=${stack}` : ""}`,
+    ...(scopeFiles.length > 0 ? [`FILES: ${scopeFiles.slice(0, 20).join(", ")}`] : []),
+    `CONTEXT: status=${input.status}${stack ? ` · stack=${stack}` : ""}${docRefs.length > 0 ? ` · docs=${docRefs.slice(0, 10).join(", ")}` : ""}`,
+    ...(graphHints ? [`GRAPH_HINTS: ${graphHints.slice(0, 600)}`] : []),
     "CONSTRAINTS: use the claimed checkout and task branch; never publish credentials/secrets (paths only); no code dumps; do not merge default/main",
-    "DONE WHEN: tests/verify noted from that worktree; complete_handoff → NEEDS_REVIEW",
+    `DONE WHEN: ${verifyCmd ? `\`${verifyCmd.slice(0, 300)}\` passes` : "tests/verify noted"} from that worktree; complete_handoff → NEEDS_REVIEW`,
     "",
     input.promptInstruction.trim().slice(0, 800),
   ];

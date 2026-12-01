@@ -9,14 +9,18 @@ import { LocalServiceError } from "../core/errors.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { slow } from "../test-helpers/slow.js";
 import {
+  backfillSymbolsFts,
   getSchemaVersion,
   hasCodeSearchFts,
+  hasSymbolsFts,
   legacyStateJsonPath,
   migrateJsonStateIfNeeded,
   runSchemaMigrations,
   SCHEMA_MIGRATIONS,
   setSchemaVersion,
+  symbolSearchTokens,
   tryEnableCodeSearchFts,
+  tryEnableSymbolsFts,
 } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
 import { loadProject, loadTask, saveProject, saveTask } from "./project-codec.js";
@@ -243,7 +247,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -489,7 +493,7 @@ describe("SQLite schema migrations", () => {
       expect(res).toEqual({
         fromVersion: 6,
         toVersion: SCHEMA_VERSION,
-        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15],
+        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -732,7 +736,7 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(toLatest).toEqual({
       fromVersion: 9,
       toVersion: SCHEMA_VERSION,
-      applied: [10, 11, 12, 13, 14, 15],
+      applied: [10, 11, 12, 13, 14, 15, 16],
     });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -787,7 +791,7 @@ it(
       expect(res).toEqual({
         fromVersion: 10,
         toVersion: SCHEMA_VERSION,
-        applied: [11, 12, 13, 14, 15],
+        applied: [11, 12, 13, 14, 15, 16],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -832,7 +836,11 @@ it("migrates v11 DB missing retention columns to v12 idempotently", () => {
       "CREATE TABLE epics(id TEXT); INSERT INTO epics VALUES ('e1'); CREATE TABLE tasks(id TEXT); INSERT INTO tasks VALUES ('t1'); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); PRAGMA user_version=11",
     );
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 11, toVersion: SCHEMA_VERSION, applied: [12, 13, 14, 15] });
+    expect(res).toEqual({
+      fromVersion: 11,
+      toVersion: SCHEMA_VERSION,
+      applied: [12, 13, 14, 15, 16],
+    });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT id, summary_json, archived_at FROM epics").all()).toEqual([
       { id: "e1", summary_json: null, archived_at: null },
@@ -886,7 +894,7 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
     );
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13, 14, 15] });
+    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13, 14, 15, 16] });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const indexes = (
@@ -938,8 +946,8 @@ describe("schema v15 personas.platform_display_names_json", () => {
     expect(personaCols(upgraded)).not.toContain("platform_display_names_json");
     expect(runSchemaMigrations(upgraded)).toEqual({
       fromVersion: 14,
-      toVersion: 15,
-      applied: [15],
+      toVersion: SCHEMA_VERSION,
+      applied: [15, 16],
     });
     expect(personaCols(upgraded)).toEqual(personaCols(fresh));
     expect(personaCols(fresh)).toContain("platform_display_names_json");
@@ -974,6 +982,133 @@ describe("schema v15 personas.platform_display_names_json", () => {
   });
 });
 
+describe("schema v16 symbols_fts", () => {
+  const seedSymbols = (db: DatabaseSync): void => {
+    db.exec(`
+      INSERT INTO projects (id, created_at) VALUES ('p1', '2026-01-01T00:00:00.000Z');
+      INSERT INTO projects (id, created_at) VALUES ('p2', '2026-01-01T00:00:00.000Z');
+      INSERT INTO files (id, project_id, path) VALUES (1, 'p1', 'src/a.ts');
+      INSERT INTO files (id, project_id, path) VALUES (2, 'p2', 'src/b.ts');
+      INSERT INTO symbols (id, project_id, file_id, name, kind, line)
+        VALUES (10, 'p1', 1, 'parseUserId', 'function', 3);
+      INSERT INTO symbols (id, project_id, file_id, name, kind, line)
+        VALUES (11, 'p1', 1, 'load_task_events', 'function', 9);
+      INSERT INTO symbols (id, project_id, file_id, name, kind, line)
+        VALUES (12, 'p2', 2, 'HTTPServerV2', 'class', 1);
+    `);
+  };
+  const match = (db: DatabaseSync, projectId: string, query: string): number[] =>
+    (
+      db
+        .prepare(
+          "SELECT rowid AS id FROM symbols_fts WHERE symbols_fts MATCH ? AND project_id = ? ORDER BY rowid",
+        )
+        .all(query, projectId) as { id: number }[]
+    ).map((r) => r.id);
+  const ftsCount = (db: DatabaseSync): number =>
+    (db.prepare("SELECT COUNT(*) AS n FROM symbols_fts").get() as { n: number }).n;
+
+  it("splits camelCase, PascalCase acronyms, snake_case and digits into tokens", () => {
+    expect(symbolSearchTokens("parseUserId")).toBe("parseuserid parse user id");
+    expect(symbolSearchTokens("load_task_events")).toBe("load_task_events load task events");
+    expect(symbolSearchTokens("HTTPServerV2")).toBe("httpserverv2 http server v 2");
+    expect(symbolSearchTokens("x")).toBe("x");
+    expect(symbolSearchTokens("")).toBe("");
+  });
+
+  it("fresh init at SCHEMA_VERSION creates an empty symbols_fts", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      expect(runSchemaMigrations(db)).toEqual({
+        fromVersion: 0,
+        toVersion: SCHEMA_VERSION,
+        applied: [],
+      });
+      expect(SCHEMA_VERSION).toBe(16);
+      expect(hasSymbolsFts(db)).toBe(true);
+      expect(ftsCount(db)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("v15 -> v16 upgrade creates symbols_fts and backfills existing symbols", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      runSchemaMigrations(db, { targetVersion: 15 });
+      expect(hasSymbolsFts(db)).toBe(false);
+      seedSymbols(db);
+
+      expect(runSchemaMigrations(db)).toEqual({
+        fromVersion: 15,
+        toVersion: 16,
+        applied: [16],
+      });
+      expect(getSchemaVersion(db)).toBe(16);
+      expect(hasSymbolsFts(db)).toBe(true);
+      expect(ftsCount(db)).toBe(3);
+
+      const row = db
+        .prepare("SELECT project_id, name, kind, tokens FROM symbols_fts WHERE rowid = 10")
+        .get() as { project_id: string; name: string; kind: string; tokens: string };
+      expect(row).toEqual({
+        project_id: "p1",
+        name: "parseUserId",
+        kind: "function",
+        tokens: "parseuserid parse user id",
+      });
+
+      expect(match(db, "p1", "user")).toEqual([10]);
+      expect(match(db, "p1", "tokens:task AND tokens:events")).toEqual([11]);
+      expect(match(db, "p1", "parse*")).toEqual([10]);
+      expect(match(db, "p2", "server")).toEqual([12]);
+      // Project scoping: p2 symbol never leaks into p1.
+      expect(match(db, "p1", "server")).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("repeated migration and backfill are idempotent", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      runSchemaMigrations(db, { targetVersion: 15 });
+      seedSymbols(db);
+      runSchemaMigrations(db);
+      expect(runSchemaMigrations(db)).toEqual({
+        fromVersion: 16,
+        toVersion: 16,
+        applied: [],
+      });
+      expect(ftsCount(db)).toBe(3);
+
+      const v16 = SCHEMA_MIGRATIONS.find((m) => m.version === 16);
+      expect(v16).toBeDefined();
+      v16?.up(db);
+      v16?.up(db);
+      expect(ftsCount(db)).toBe(3);
+      expect(tryEnableSymbolsFts(db)).toBe(true);
+      expect(backfillSymbolsFts(db)).toBe(3);
+      expect(ftsCount(db)).toBe(3);
+      expect(match(db, "p1", "id")).toEqual([10]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("backfill returns 0 without touching state when symbols_fts is absent", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      runSchemaMigrations(db, { targetVersion: 15 });
+      seedSymbols(db);
+      expect(backfillSymbolsFts(db)).toBe(0);
+      expect(hasSymbolsFts(db)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("schema v14 graph FK indexes", () => {
   const GRAPH_INDEXES = [
     "idx_symbols_file",
@@ -1000,7 +1135,7 @@ describe("schema v14 graph FK indexes", () => {
       "CREATE INDEX IF NOT EXISTS idx_files_path ON files(project_id, path); CREATE INDEX IF NOT EXISTS idx_task_deps_project_task ON task_deps(project_id, task_id);",
     );
     const res = runSchemaMigrations(upgraded);
-    expect(res).toEqual({ fromVersion: 13, toVersion: SCHEMA_VERSION, applied: [14, 15] });
+    expect(res).toEqual({ fromVersion: 13, toVersion: SCHEMA_VERSION, applied: [14, 15, 16] });
     for (const db of [fresh, upgraded]) {
       const idx = indexSet(db);
       for (const name of GRAPH_INDEXES) {

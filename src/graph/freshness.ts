@@ -1,7 +1,10 @@
+import { type ExecFileSyncOptionsWithStringEncoding, execFileSync } from "node:child_process";
 import { type Dirent, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { DEFAULT_SKIP_DIRS, isWithinRoot } from "../workspace/index.js";
+import { resolveBin } from "../core/bin-resolve.js";
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_SKIP_DIRS, isWithinRoot } from "../workspace/index.js";
+import { cleanGitEnv, SAFE_GIT_ARGS } from "../worktrees/git-parsers.js";
 import { type GraphRootDirs, isGraphParserCurrent, withDatabase } from "./db-helpers.js";
 import { CODE_EXT } from "./parser-constants.js";
 import { safeRealpathSync, toRelInsideRoot } from "./resolvers/shared.js";
@@ -11,12 +14,14 @@ export type GraphFreshnessResult = {
   reason?: string;
   checked_files?: number;
   modified_files?: string[];
+  stale_files?: string[];
 };
 
-export const MICRO_REINDEX_MAX_FILES = 10;
+export const MICRO_REINDEX_MAX_FILES = 25;
 const MAX_FRESHNESS_CHECK_FILES = 100;
 const MAX_UNINDEXED_SCAN_DIRS = 64;
 const MAX_UNINDEXED_SCAN_ENTRIES = 256;
+const GIT_FRESHNESS_TIMEOUT_MS = process.platform === "win32" ? 6_000 : 2_000;
 
 function hasAnyCodeFileBounded(absDir: string): boolean {
   let realRoot: string;
@@ -128,7 +133,7 @@ function statMtimeMs(path: string): number {
   }
 }
 
-function readGitStateMtimes(rootDirs: GraphRootDirs): {
+export function readGitStateMtimes(rootDirs: GraphRootDirs): {
   hasGit: boolean;
   signature: string;
 } {
@@ -146,11 +151,107 @@ function readGitStateMtimes(rootDirs: GraphRootDirs): {
   return { hasGit: true, signature: parts.join("|") };
 }
 
+function sanitizeRootPrefix(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "root";
+}
+
+function buildRootPrefixMap(
+  db: DatabaseSync,
+  projectId: string,
+  rootDirs: GraphRootDirs,
+): Map<string | null, string> {
+  const map = new Map<string | null, string>();
+  map.set(null, "");
+  const rows = db
+    .prepare("SELECT id, path, label FROM workspace_roots WHERE project_id = ? ORDER BY path")
+    .all(projectId) as Array<{ id: string; path: string; label: string | null }>;
+  const used = new Set<string>();
+  for (const ws of rows) {
+    const base = sanitizeRootPrefix(ws.label || basename(resolve(ws.path)) || ws.id.slice(0, 8));
+    let prefix = `@${base}`;
+    if (used.has(prefix)) prefix = `@${base}-${ws.id.slice(0, 8)}`;
+    used.add(prefix);
+    map.set(ws.id, prefix);
+  }
+  for (const r of rootDirs) {
+    if (r.rootId !== null && !map.has(r.rootId)) {
+      const base = sanitizeRootPrefix(basename(resolve(r.dir)) || r.rootId.slice(0, 8));
+      let prefix = `@${base}`;
+      if (used.has(prefix)) prefix = `@${base}-${r.rootId.slice(0, 8)}`;
+      used.add(prefix);
+      map.set(r.rootId, prefix);
+    }
+  }
+  return map;
+}
+
+function isCandidateRelSafe(relInRoot: string): boolean {
+  const segments = relInRoot.split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || seg.startsWith(".")) return false;
+    if (i < segments.length - 1 && DEFAULT_SKIP_DIRS.has(seg)) return false;
+  }
+  return true;
+}
+
+function readGitPorcelainForRoot(realDir: string): string[] {
+  try {
+    const env = cleanGitEnv();
+    const git = resolveBin("git", { cwd: realDir, env, exclude: [realDir] });
+    if (!git) return [];
+    const options: ExecFileSyncOptionsWithStringEncoding = {
+      cwd: realDir,
+      env,
+      encoding: "utf8",
+      timeout: GIT_FRESHNESS_TIMEOUT_MS,
+      maxBuffer: 2 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    };
+    // Porcelain paths are repository-relative. Strip Git's own prefix before resolving
+    // against the native root so Git's absolute path spelling cannot affect scope checks.
+    const prefix = execFileSync(
+      git,
+      [...SAFE_GIT_ARGS, "rev-parse", "--show-prefix"],
+      options,
+    ).replace(/\r?\n$/, "");
+    const raw = execFileSync(
+      git,
+      [...SAFE_GIT_ARGS, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
+      options,
+    );
+    const tokens = raw.split("\0");
+    const paths: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+      const xy = entry.slice(0, 2);
+      const p = entry.slice(3);
+      if (p) paths.push(p);
+      if (
+        (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") &&
+        i + 1 < tokens.length
+      ) {
+        const orig = tokens[++i];
+        if (orig) paths.push(orig);
+      }
+    }
+    return paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+  } catch {
+    return [];
+  }
+}
+
 export function checkGraphFreshness(
   dbOrPath: DatabaseSync | string,
   projectId: string,
   rootDirs: GraphRootDirs,
-  options?: { ttlMs?: number },
+  options?: { ttlMs?: number; includeStaleFiles?: boolean },
 ): GraphFreshnessResult {
   return withDatabase(dbOrPath, (db) => {
     const totalFiles = (
@@ -198,6 +299,69 @@ export function checkGraphFreshness(
       rootById.set(rootDir.rootId, { absDir, realDir });
     }
 
+    const dirtySet = new Set<string>();
+    let hasMissing = false;
+    let hasModifiedOrAdded = false;
+
+    if (gitState.hasGit) {
+      const prefixByRootId = buildRootPrefixMap(db, projectId, rootDirs);
+      const lookupFileStmt = db.prepare(
+        "SELECT id, mtime_ms FROM files WHERE project_id = ? AND path = ?",
+      );
+      for (const rootDir of rootDirs) {
+        const rootEntry = rootById.get(rootDir.rootId);
+        if (!rootEntry) continue;
+        const prefix = prefixByRootId.get(rootDir.rootId) ?? "";
+        for (const gitRel of readGitPorcelainForRoot(rootEntry.realDir)) {
+          const absCandidate = resolve(rootEntry.realDir, gitRel);
+          const relInRoot = toRelInsideRoot(rootEntry.realDir, absCandidate);
+          if (!relInRoot || !isCandidateRelSafe(relInRoot)) continue;
+          const displayPath = prefix ? `${prefix}/${relInRoot}` : relInRoot;
+          const existing = lookupFileStmt.get(projectId, displayPath) as
+            | { id: number; mtime_ms: number | null }
+            | undefined;
+          if (existing) {
+            try {
+              const lst = lstatSync(absCandidate);
+              if (lst.isSymbolicLink() || !lst.isFile()) {
+                hasMissing = true;
+                dirtySet.add(displayPath);
+                continue;
+              }
+              const realCand = realpathSync(absCandidate);
+              if (!isWithinRoot(rootEntry.realDir, realCand)) {
+                hasMissing = true;
+                dirtySet.add(displayPath);
+                continue;
+              }
+              if (existing.mtime_ms === null || Math.floor(lst.mtimeMs) !== existing.mtime_ms) {
+                hasModifiedOrAdded = true;
+                dirtySet.add(displayPath);
+              }
+            } catch {
+              hasMissing = true;
+              dirtySet.add(displayPath);
+            }
+          } else {
+            const ext = extname(relInRoot).toLowerCase();
+            if (!CODE_EXT.has(ext)) continue;
+            try {
+              const lst = lstatSync(absCandidate);
+              if (lst.isSymbolicLink() || !lst.isFile() || lst.size > DEFAULT_MAX_FILE_BYTES) {
+                continue;
+              }
+              const realCand = realpathSync(absCandidate);
+              if (!isWithinRoot(rootEntry.realDir, realCand)) continue;
+              hasModifiedOrAdded = true;
+              dirtySet.add(displayPath);
+            } catch {
+              // Ignore vanished untracked entry
+            }
+          }
+        }
+      }
+    }
+
     type FreshnessRow = {
       id: number;
       root_id: string | null;
@@ -234,7 +398,6 @@ export function checkGraphFreshness(
     }
 
     let checked = 0;
-    const modifiedFiles: string[] = [];
     for (const row of sampleRows) {
       const rootEntry = rootById.get(row.root_id);
       if (!rootEntry) continue;
@@ -253,31 +416,58 @@ export function checkGraphFreshness(
       try {
         const lst = lstatSync(candidate);
         if (lst.isSymbolicLink() || !lst.isFile()) {
-          return { stale: true, reason: "missing_files", checked_files: checked };
+          if (dirtySet.size === 0 && !options?.includeStaleFiles) {
+            return { stale: true, reason: "missing_files", checked_files: checked };
+          }
+          hasMissing = true;
+          dirtySet.add(row.path);
+          continue;
         }
         const realCandidate = realpathSync(candidate);
         if (!isWithinRoot(rootEntry.realDir, realCandidate)) {
-          return { stale: true, reason: "missing_files", checked_files: checked };
+          if (dirtySet.size === 0 && !options?.includeStaleFiles) {
+            return { stale: true, reason: "missing_files", checked_files: checked };
+          }
+          hasMissing = true;
+          dirtySet.add(row.path);
+          continue;
         }
         diskMtimeMs = Math.floor(lst.mtimeMs);
       } catch {
-        return { stale: true, reason: "missing_files", checked_files: checked };
+        if (dirtySet.size === 0 && !options?.includeStaleFiles) {
+          return { stale: true, reason: "missing_files", checked_files: checked };
+        }
+        hasMissing = true;
+        dirtySet.add(row.path);
+        continue;
       }
 
       if (row.mtime_ms === null || diskMtimeMs !== row.mtime_ms) {
-        modifiedFiles.push(row.path);
-        if (modifiedFiles.length > MICRO_REINDEX_MAX_FILES) {
+        hasModifiedOrAdded = true;
+        dirtySet.add(row.path);
+        if (!options?.includeStaleFiles && dirtySet.size > MICRO_REINDEX_MAX_FILES) {
           return { stale: true, reason: "modified_files", checked_files: checked };
         }
       }
     }
 
-    if (modifiedFiles.length > 0) {
+    if (dirtySet.size > 0) {
+      const dirtyFiles = [...dirtySet].sort();
+      const reason = hasMissing && !hasModifiedOrAdded ? "missing_files" : "modified_files";
+      if (dirtyFiles.length <= MICRO_REINDEX_MAX_FILES) {
+        return {
+          stale: true,
+          reason,
+          checked_files: checked,
+          modified_files: dirtyFiles,
+          ...(options?.includeStaleFiles ? { stale_files: dirtyFiles } : {}),
+        };
+      }
       return {
         stale: true,
-        reason: "modified_files",
+        reason,
         checked_files: checked,
-        modified_files: modifiedFiles,
+        ...(options?.includeStaleFiles ? { stale_files: dirtyFiles } : {}),
       };
     }
 

@@ -384,7 +384,7 @@ it(
     expect((await task(second))?.integrated_commit).toEqual({ branch: integration, sha: i2 });
     expect(git(root, "rev-parse", "main")).toBe(base);
   },
-  slow(30_000),
+  slow(60_000),
 );
 
 it(

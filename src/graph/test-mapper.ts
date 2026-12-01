@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { withDatabase } from "./db-helpers.js";
+import { FILE_EDGE_KINDS_SQL, withDatabase } from "./db-helpers.js";
 import { isTestFilePath } from "./summary-shared.js";
 
 export type MapScopeFilesToTestsOptions = {
@@ -166,7 +166,9 @@ export function mapScopeFilesToTests(
 
     if (scopeIds.length > 0) {
       const edgeRows = db
-        .prepare("SELECT from_file_id, to_file_id FROM edges WHERE project_id = ?")
+        .prepare(
+          `SELECT from_file_id, to_file_id FROM edges WHERE project_id = ? AND kind IN ${FILE_EDGE_KINDS_SQL}`,
+        )
         .all(projectId) as Array<{ from_file_id: number | null; to_file_id: number | null }>;
       const reverseAdj = new Map<number, Set<number>>();
       for (const edge of edgeRows) {

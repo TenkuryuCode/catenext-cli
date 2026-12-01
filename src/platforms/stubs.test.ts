@@ -63,7 +63,9 @@ describe("subagent persona", () => {
     }
 
     const claude = renderOrchestratorStub(ctx, "claude-code");
-    expect(claude).toContain("TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN");
+    expect(claude).toContain(
+      "TASK_ID/WORKTREE/GOAL/FILES(scope_files)/GRAPH_HINTS(seed symbols/hops/test_files)/CONTRACTS(doc_refs/sync-board)/VERIFY/CONSTRAINTS/DONE WHEN",
+    );
 
     const codex = renderCodexOrchestrator(ctx);
     expect(codex).toContain("TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN");

@@ -1,5 +1,11 @@
-import { DOCUMENT_KINDS, renderRepoContext } from "@catenext/shared";
-import type { Command } from "commander";
+import {
+  CODE_MAP_MAX_BYTES,
+  DOCUMENT_KINDS,
+  GRAPH_DIRECTIONS,
+  renderRepoContext,
+  SYMBOL_MATCH_MODES,
+} from "@catenext/shared";
+import { type Command, Option } from "commander";
 import {
   permissionGrant,
   permissionList,
@@ -15,7 +21,16 @@ import {
   docSave,
   searchShow,
 } from "../cli/handlers/planning-doc-search.js";
-import { type IndexCommandOpts, runIndexCommand } from "../cli/handlers/project-index.js";
+import {
+  graphFilesCommand,
+  graphImpactCommand,
+  graphMapCommand,
+  graphNeighborsCommand,
+  graphSearchCommand,
+  graphSummaryCommand,
+  type IndexCommandOpts,
+  runIndexCommand,
+} from "../cli/handlers/project-index.js";
 import { PERMISSION_ACTIONS } from "../core/state.js";
 import { friendly, parseIntRange } from "./shared.js";
 
@@ -289,15 +304,173 @@ export function registerProjectCommands(program: Command) {
       (v, prev: string[]) => [...prev, v],
       [] as string[],
     )
+    .option("--path <prefix>", "Filter hasil berdasarkan prefix path")
+    .option("--compact", "Keluaran ringkas 1 baris per hasil")
     .option("-n, --limit <n>", "Jumlah hasil", (v) => Number.parseInt(v, 10), 8)
     .option("--json", "Keluaran JSON")
-    .action((query: string, opts: { source: string[]; limit: number; json?: boolean }) =>
-      friendly(async () =>
-        searchShow(query, {
-          source: opts.source.length ? opts.source : undefined,
-          limit: opts.limit,
-          json: opts.json,
-        }),
-      ),
+    .action(
+      (
+        query: string,
+        opts: { source: string[]; limit: number; path?: string; compact?: boolean; json?: boolean },
+      ) =>
+        friendly(async () =>
+          searchShow(query, {
+            source: opts.source.length ? opts.source : undefined,
+            limit: opts.limit,
+            path: opts.path,
+            compact: opts.compact,
+            json: opts.json,
+          }),
+        ),
+    );
+
+  const graph = program
+    .command("graph")
+    .description("Kueri graf kode lokal (symbol, tetangga, dampak, ringkasan, code map, file)");
+
+  graph
+    .command("search")
+    .description("Cari definisi symbol pada graf kode lokal (setara symbol_search)")
+    .argument("<query>", "Nama atau potongan nama symbol")
+    .option("--kind <kind>", "Filter jenis symbol (function, class, type, ...)")
+    .option("--path <prefix>", "Filter symbol berdasarkan prefix path")
+    .addOption(
+      new Option("--match <mode>", "Mode pencocokan symbol")
+        .choices([...SYMBOL_MATCH_MODES])
+        .default("contains"),
+    )
+    .option("-n, --limit <n>", "Jumlah maksimal hasil (1-40)", parseIntRange("--limit", 1, 40), 20)
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (
+        query: string,
+        opts: {
+          kind?: string;
+          path?: string;
+          match?: (typeof SYMBOL_MATCH_MODES)[number];
+          limit: number;
+          json?: boolean;
+          compact?: boolean;
+        },
+      ) => friendly(async () => graphSearchCommand(await cliService(), query, opts)),
+    );
+
+  graph
+    .command("neighbors")
+    .description("Lihat edge import/export langsung atau 2-hop untuk file (setara graph_neighbors)")
+    .argument("<paths...>", "Daftar path file target (1-5)")
+    .option("--hops <n>", "Jumlah hop tetangga (1-2)", parseIntRange("--hops", 1, 2), 1)
+    .addOption(
+      new Option("--direction <dir>", "Arah edge graf")
+        .choices([...GRAPH_DIRECTIONS])
+        .default("both"),
+    )
+    .option("-n, --limit <n>", "Jumlah maksimal edge (1-40)", parseIntRange("--limit", 1, 40), 20)
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (
+        paths: string[],
+        opts: {
+          hops: number;
+          direction: (typeof GRAPH_DIRECTIONS)[number];
+          limit: number;
+          json?: boolean;
+          compact?: boolean;
+        },
+      ) => friendly(async () => graphNeighborsCommand(await cliService(), paths, opts)),
+    );
+
+  graph
+    .command("impact")
+    .description("Analisis dampak transitif untuk file target (setara graph_impact)")
+    .argument("<paths...>", "Daftar path file target (1-5)")
+    .option("--hops <n>", "Kedalaman hop dampak (1-3)", parseIntRange("--hops", 1, 3), 2)
+    .option(
+      "-n, --limit <n>",
+      "Jumlah maksimal file terdampak (1-40)",
+      parseIntRange("--limit", 1, 40),
+      20,
+    )
+    .option("--include-tests", "Sertakan file test pada analisis dampak")
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (
+        paths: string[],
+        opts: {
+          hops: number;
+          limit: number;
+          includeTests?: boolean;
+          json?: boolean;
+          compact?: boolean;
+        },
+      ) => friendly(async () => graphImpactCommand(await cliService(), paths, opts)),
+    );
+
+  graph
+    .command("summary")
+    .description("Ringkasan arsitektur graf kode (setara graph_summary)")
+    .option("--depth <n>", "Kedalaman kelompok direktori (1-5)", parseIntRange("--depth", 1, 5), 2)
+    .option("--prefix <prefix>", "Batasi ringkasan ke prefix path tertentu")
+    .option("--include-tests", "Sertakan file test")
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (opts: {
+        depth: number;
+        prefix?: string;
+        includeTests?: boolean;
+        json?: boolean;
+        compact?: boolean;
+      }) => friendly(async () => graphSummaryCommand(await cliService(), opts)),
+    );
+
+  graph
+    .command("map")
+    .description("Peta symbol, edge, dan test terkait dalam budget byte (setara code_map)")
+    .argument("[paths...]", "Path file seed (1-5)")
+    .option("--prefix <prefix>", "Pilih file seed atau filter di bawah prefix path")
+    .option(
+      "--max-bytes <n>",
+      `Batas ukuran JSON output (1-${CODE_MAP_MAX_BYTES})`,
+      parseIntRange("--max-bytes", 1, CODE_MAP_MAX_BYTES),
+    )
+    .option("--hops <n>", "Kedalaman graf (1-2)", parseIntRange("--hops", 1, 2), 1)
+    .addOption(
+      new Option("--direction <dir>", "Arah edge graf")
+        .choices([...GRAPH_DIRECTIONS])
+        .default("both"),
+    )
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (
+        paths: string[],
+        opts: {
+          prefix?: string;
+          maxBytes?: number;
+          hops: number;
+          direction: (typeof GRAPH_DIRECTIONS)[number];
+          json?: boolean;
+          compact?: boolean;
+        },
+      ) => friendly(async () => graphMapCommand(await cliService(), paths, opts)),
+    );
+
+  graph
+    .command("files")
+    .description("Cari daftar file terindeks berdasarkan prefix/glob (setara find_files)")
+    .argument("[prefix]", "Prefix direktori/path")
+    .option("--glob <pattern>", "Filter path file dengan pola glob")
+    .option("-n, --limit <n>", "Jumlah maksimal file (1-100)", parseIntRange("--limit", 1, 100), 50)
+    .option("--json", "Keluaran JSON")
+    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .action(
+      (
+        prefix: string | undefined,
+        opts: { glob?: string; limit: number; json?: boolean; compact?: boolean },
+      ) => friendly(async () => graphFilesCommand(await cliService(), prefix, opts)),
     );
 }

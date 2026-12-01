@@ -16,6 +16,7 @@ import {
   skillSet,
   writeSkill,
 } from "./index.js";
+import { DEFAULT_SKILLS } from "./seed-skills.js";
 
 let root: string;
 afterEach(async () => {
@@ -121,5 +122,26 @@ describe("skills lokal", () => {
     root = await mkdtemp(join(tmpdir(), "catenext-skills-"));
     await saveSkill(root, { name: "x", when_to_use: "a", content: "b" });
     await expect(skillSet(root, "x", {})).rejects.toThrow(/--when-to-use/);
+  });
+
+  it("DEFAULT_SKILLS align with graph tools, catenext graph CLI, and catenext task brief", () => {
+    const combined = DEFAULT_SKILLS.map((s) => s.content).join("\n");
+    for (const token of [
+      "code_map",
+      "find_files",
+      "symbol_search",
+      "graph_neighbors",
+      "graph_impact",
+      "graph_summary",
+      "catenext graph search",
+      "catenext graph neighbors",
+      "catenext graph impact",
+      "catenext graph summary",
+      "catenext graph map",
+      "catenext graph files",
+      "catenext task brief",
+    ]) {
+      expect(combined).toContain(token);
+    }
   });
 });

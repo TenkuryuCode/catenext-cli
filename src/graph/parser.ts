@@ -8,7 +8,14 @@ import {
 import { parseGoImports, parsePhpImports, parsePythonImports } from "./parser-langs.js";
 import { parseRustImports } from "./parser-rust.js";
 import { extractSfcScriptBlocks } from "./parser-sfc.js";
-import { maskTsJsComments, parseTsJsImports } from "./parser-ts-js.js";
+import {
+  MAX_SYMBOL_IMPORTS_PER_FILE,
+  MAX_SYMBOL_REFERENCES_PER_FILE,
+  maskTsJsComments,
+  parseTsJsImports,
+  parseTsJsSymbolRefs,
+  type TsJsSymbolRef,
+} from "./parser-ts-js.js";
 
 export {
   CODE_EXT,
@@ -185,4 +192,33 @@ export function parseSymbols(
     symbols.sort((a, b) => a.line - b.line);
   }
   return symbols.slice(0, MAX_INDEXED_FILE_SYMBOLS);
+}
+
+/** Named bindings and lexical usages in TS/JS, including embedded SFC scripts. */
+export function parseSymbolReferences(
+  content: string,
+  ext: string,
+  symbols: ReadonlyArray<{ line: number }>,
+): TsJsSymbolRef[] {
+  const declarationLines = new Set(symbols.map((symbol) => symbol.line));
+  if (TS_JS_EXT.has(ext)) return parseTsJsSymbolRefs(content, 0, declarationLines);
+  if (!SFC_EXT.has(ext)) return [];
+
+  const imports: TsJsSymbolRef[] = [];
+  const usages: TsJsSymbolRef[] = [];
+  for (const block of extractSfcScriptBlocks(content)) {
+    for (const ref of parseTsJsSymbolRefs(block.code, block.startLine - 1, declarationLines)) {
+      if (ref.kind === "imports_symbol" && imports.length < MAX_SYMBOL_IMPORTS_PER_FILE) {
+        imports.push(ref);
+      } else if (ref.kind === "references" && usages.length < MAX_SYMBOL_REFERENCES_PER_FILE) {
+        usages.push(ref);
+      }
+    }
+    if (
+      imports.length >= MAX_SYMBOL_IMPORTS_PER_FILE &&
+      usages.length >= MAX_SYMBOL_REFERENCES_PER_FILE
+    )
+      break;
+  }
+  return [...imports, ...usages];
 }

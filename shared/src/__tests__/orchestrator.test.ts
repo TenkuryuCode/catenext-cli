@@ -41,6 +41,27 @@ describe("renderTaskDelegatePrompt", () => {
     expect(md).toContain("Tambah validasi email.");
     expect(md).not.toContain("Claim wajib mode worktree");
   });
+
+  it("includes scope_files, doc_refs, verify_command, and graph_hints when provided", () => {
+    const md = renderTaskDelegatePrompt({
+      taskId: "11111111-2222-4333-8444-555555555555",
+      title: "Contracts",
+      promptInstruction: "Extend Zod schemas.",
+      status: "TODO",
+      personaAlias: "be",
+      role: "backend",
+      scope_files: ["packages/shared/src/brief.ts", "packages/shared/src/index.ts"],
+      doc_refs: ["architecture", "sync-board"],
+      verify_command: "pnpm --filter @catenext/shared build && pnpm --filter @catenext/shared test",
+      graph_hints: "brief.ts -> registry.ts (3 dependents)",
+    });
+    expect(md).toContain("FILES: packages/shared/src/brief.ts, packages/shared/src/index.ts");
+    expect(md).toContain("docs=architecture, sync-board");
+    expect(md).toContain("GRAPH_HINTS: brief.ts -> registry.ts (3 dependents)");
+    expect(md).toContain(
+      "DONE WHEN: `pnpm --filter @catenext/shared build && pnpm --filter @catenext/shared test` passes from that worktree",
+    );
+  });
 });
 
 describe("orchestrator approval rules (1/2/3 only)", () => {
@@ -83,6 +104,15 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
     expect(renderCore()).toContain("Follow isolation mode (see brief)");
     expect(renderCore()).toContain("Do not hand-edit `.catenext/config.yaml` or IDE MCP configs");
     expect(renderCore()).toContain("Never publish credentials");
+    expect(renderCore()).toContain(
+      "Before `create_tasks`, locate targets via `code_map`/`symbol_search`/`graph_impact`",
+    );
+    expect(renderCore()).toContain("`scope_files`, `doc_refs`, `verify_command`");
+    expect(renderCore()).toContain("`GRAPH_HINTS`");
+    expect(renderCore()).toContain("`TASK_ID`, `WORKTREE`, `GOAL`, `FILES`");
+    expect(renderCore()).toContain(
+      "`CONTRACTS` (`doc_refs`/`sync-board`), `VERIFY`, `CONSTRAINTS`, `DONE WHEN`",
+    );
   });
 
   it("never mentions the removed catenext approve queue, --watch or --bell", () => {

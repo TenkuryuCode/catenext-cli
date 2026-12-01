@@ -515,6 +515,40 @@ describe("fallback CLI", () => {
     };
     expect(parsed.persona?.rules).toEqual([]);
     expect(parsed.context_pack?.epic_summary).toContain("Parity");
+
+    // Fase 1: taskClaim renders repo_slice, doc_hints, skills_hint, and graph_slice when present.
+    await service
+      .callTool("release_task", {
+        task_id: t1,
+        lease_id: (parsed as { lease_id?: string }).lease_id ?? "",
+      })
+      .catch(() => {});
+    const { created: created2 } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [
+        {
+          ref: "t2",
+          title: "Task 2",
+          prompt_instruction: "Render context hints",
+          persona: "be",
+          doc_refs: ["sync-board"],
+        },
+      ],
+    });
+    const t2 = created2[0]?.task_id;
+    if (!t2) throw new Error("Expected task 2");
+    await service.callTool("manage_task", { action: "approve_plan", task_id: t2 });
+    await service.callTool("save_document", {
+      slug: "sync-board",
+      title: "Sync Board",
+      kind: "decision",
+      content: "## Decisions\n- Use Fase 1 context pack",
+    });
+    logSpy.mockClear();
+    await taskClaim(service, t2, { as: "be", cwd: dir });
+    const rendered = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(rendered).toContain("- Doc hints: sync-board");
+    expect(rendered).toContain("- Sync board:");
   });
 
   it("rejects task checkout flags in epic mode before the service call", async () => {

@@ -1,6 +1,6 @@
-/** SQLite DDL for local Catenext orchestration (schema version 14). */
+/** SQLite DDL for local Catenext orchestration (schema version 16). */
 
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (
@@ -68,6 +68,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS epic_summary_fts USING fts5(
   outcomes,
   risks,
   task_refs,
+  tokenize = 'unicode61'
+);
+`;
+
+/**
+ * v16: symbol-name FTS5 index. `rowid` mirrors `symbols.id`; `tokens` holds the lowercased
+ * name plus camelCase/snake_case/digit-split parts so `parseUserId` matches `user` or `id`.
+ */
+export const SYMBOLS_FTS_SQL = `
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
+  project_id UNINDEXED,
+  name,
+  kind UNINDEXED,
+  tokens,
   tokenize = 'unicode61'
 );
 `;

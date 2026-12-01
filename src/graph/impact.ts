@@ -5,28 +5,51 @@ import {
   type GraphImpactOutputType,
 } from "@catenext/shared";
 import { toPosix } from "../core/paths.js";
-import { withDatabase } from "./db-helpers.js";
+import { FILE_EDGE_KINDS_SQL, withDatabase } from "./db-helpers.js";
 import { freshnessFields, type GraphRootDir, isTestFilePath } from "./summary-shared.js";
+
+const registeredTestFnDbs = new WeakSet<DatabaseSync>();
+
+function ensureTestFileSqlFunction(db: DatabaseSync): void {
+  if (registeredTestFnDbs.has(db)) return;
+  db.function("is_test_file_path", { deterministic: true }, (filePath) =>
+    typeof filePath === "string" && isTestFilePath(filePath) ? 1 : 0,
+  );
+  registeredTestFnDbs.add(db);
+}
 
 export function analyzeGraphImpact(
   dbOrPath: DatabaseSync | string,
   projectId: string,
-  opts: Partial<GraphImpactInputType> & { path: string },
+  opts: Partial<GraphImpactInputType>,
   rootDirs?: GraphRootDir[],
 ): GraphImpactOutputType {
   const parsed = GraphImpactInput.parse(opts);
-  const rawPath = toPosix(parsed.path).trim();
-  const strippedPath = rawPath.replace(/^\.\//, "");
+  const rawTargets =
+    parsed.paths && parsed.paths.length > 0 ? parsed.paths : parsed.path ? [parsed.path] : [];
+  const normalizedInputs: string[] = [];
+  const candidateLookup = new Set<string>();
+  for (const raw of rawTargets) {
+    const posix = toPosix(raw).trim();
+    const stripped = posix.replace(/^\.\//, "");
+    const display = stripped || posix;
+    if (!normalizedInputs.includes(display)) normalizedInputs.push(display);
+    if (posix) candidateLookup.add(posix);
+    if (stripped) candidateLookup.add(stripped);
+  }
+  const fallbackTarget = normalizedInputs.join(", ");
 
   return withDatabase(dbOrPath, (db) => {
     const freshness = freshnessFields(db, projectId, rootDirs);
-    const fileRows = db
-      .prepare("SELECT id, path FROM files WHERE project_id = ?")
-      .all(projectId) as Array<{ id: number; path: string }>;
+    const totalFiles = (
+      db.prepare("SELECT COUNT(*) AS c FROM files WHERE project_id = ?").get(projectId) as {
+        c: number;
+      }
+    ).c;
 
-    if (fileRows.length === 0) {
+    if (totalFiles === 0) {
       return {
-        target: strippedPath || rawPath,
+        target: fallbackTarget,
         indexed: false,
         ...freshness,
         total_affected: 0,
@@ -35,20 +58,10 @@ export function analyzeGraphImpact(
       };
     }
 
-    const fileById = new Map<number, { id: number; path: string }>();
-    const fileByPath = new Map<string, { id: number; path: string }>();
-    for (const row of fileRows) {
-      fileById.set(row.id, row);
-      fileByPath.set(row.path, row);
-    }
-
-    const targetFile =
-      fileByPath.get(rawPath) ??
-      (strippedPath !== rawPath ? fileByPath.get(strippedPath) : undefined);
-
-    if (!targetFile) {
+    const lookupList = [...candidateLookup];
+    if (lookupList.length === 0) {
       return {
-        target: strippedPath || rawPath,
+        target: fallbackTarget,
         indexed: true,
         ...freshness,
         total_affected: 0,
@@ -57,97 +70,142 @@ export function analyzeGraphImpact(
       };
     }
 
-    const symbolCountRows = db
-      .prepare("SELECT file_id, COUNT(*) AS c FROM symbols WHERE project_id = ? GROUP BY file_id")
-      .all(projectId) as Array<{ file_id: number; c: number }>;
-    const symbolCountByFileId = new Map<number, number>(
-      symbolCountRows.map((row) => [row.file_id, row.c]),
-    );
+    const placeholders = lookupList.map(() => "?").join(", ");
+    const targetFiles = db
+      .prepare(`SELECT id, path FROM files WHERE project_id = ? AND path IN (${placeholders})`)
+      .all(projectId, ...lookupList) as Array<{ id: number; path: string }>;
 
-    const edgeRows = db
-      .prepare("SELECT from_file_id, to_file_id FROM edges WHERE project_id = ?")
-      .all(projectId) as Array<{ from_file_id: number | null; to_file_id: number | null }>;
-
-    const isExcluded = (filePath: string): boolean =>
-      !parsed.include_tests && isTestFilePath(filePath);
-
-    const inEdgesCount = new Map<number, number>();
-    const reverseAdj = new Map<number, Set<number>>();
-    for (const edge of edgeRows) {
-      if (edge.from_file_id === null || edge.to_file_id === null) continue;
-      if (edge.from_file_id === edge.to_file_id) continue;
-      const fromFile = fileById.get(edge.from_file_id);
-      const toFile = fileById.get(edge.to_file_id);
-      if (!fromFile || !toFile) continue;
-      if (isExcluded(fromFile.path)) continue;
-
-      let dependents = reverseAdj.get(edge.to_file_id);
-      if (!dependents) {
-        dependents = new Set<number>();
-        reverseAdj.set(edge.to_file_id, dependents);
-      }
-      if (!dependents.has(edge.from_file_id)) {
-        dependents.add(edge.from_file_id);
-        if (!isExcluded(toFile.path)) {
-          inEdgesCount.set(edge.to_file_id, (inEdgesCount.get(edge.to_file_id) ?? 0) + 1);
-        }
-      }
+    if (targetFiles.length === 0) {
+      return {
+        target: fallbackTarget,
+        indexed: true,
+        ...freshness,
+        total_affected: 0,
+        truncated: false,
+        impacted: [],
+      };
     }
 
-    const compareFileIds = (aId: number, bId: number): number => {
-      const inDiff = (inEdgesCount.get(bId) ?? 0) - (inEdgesCount.get(aId) ?? 0);
-      if (inDiff !== 0) return inDiff;
-      const aPath = fileById.get(aId)?.path ?? "";
-      const bPath = fileById.get(bId)?.path ?? "";
-      return aPath.localeCompare(bPath);
-    };
+    ensureTestFileSqlFunction(db);
 
-    const visited = new Set<number>([targetFile.id]);
-    let frontier: number[] = [targetFile.id];
-    const allHits: Array<{
+    const targetIds = targetFiles.map((f) => f.id);
+    const seedPlaceholders = targetIds.map(() => "?").join(", ");
+    const includeTestsFlag = parsed.include_tests ? 1 : 0;
+    const allSeedTrail = `,${targetIds.join(",")},`;
+
+    const rows = db
+      .prepare(
+        `WITH RECURSIVE
+         seeds(id) AS (
+           SELECT id FROM files WHERE project_id = ? AND id IN (${seedPlaceholders})
+         ),
+         in_counts(file_id, cnt) AS (
+           SELECT e.to_file_id, COUNT(DISTINCT e.from_file_id)
+           FROM edges e
+           JOIN files ff ON ff.id = e.from_file_id
+           WHERE e.project_id = ?
+             AND e.kind IN ${FILE_EDGE_KINDS_SQL}
+             AND e.to_file_id IS NOT NULL
+             AND e.from_file_id IS NOT NULL
+             AND e.from_file_id != e.to_file_id
+             AND (? = 1 OR is_test_file_path(ff.path) = 0)
+           GROUP BY e.to_file_id
+         ),
+         reach(file_id, distance, via_id, trail) AS (
+           SELECT s.id, 0, CAST(NULL AS INTEGER), ?
+           FROM seeds s
+           UNION ALL
+           SELECT
+             e.from_file_id,
+             r.distance + 1,
+             r.file_id,
+             r.trail || e.from_file_id || ','
+           FROM reach r
+           JOIN edges e ON e.project_id = ? AND e.to_file_id = r.file_id AND e.kind IN ${FILE_EDGE_KINDS_SQL}
+           JOIN files f ON f.id = e.from_file_id
+           WHERE r.distance < ?
+             AND e.from_file_id IS NOT NULL
+             AND e.from_file_id != r.file_id
+             AND instr(r.trail, ',' || e.from_file_id || ',') = 0
+             AND (? = 1 OR is_test_file_path(f.path) = 0)
+         ),
+         ranked AS (
+           SELECT
+             r.file_id,
+             r.distance,
+             vf.path AS via_path,
+             ROW_NUMBER() OVER (
+               PARTITION BY r.file_id
+               ORDER BY r.distance ASC, COALESCE(vic.cnt, 0) DESC, vf.path ASC
+             ) AS rn
+           FROM reach r
+           JOIN files vf ON vf.id = r.via_id
+           LEFT JOIN in_counts vic ON vic.file_id = r.via_id
+           WHERE r.distance >= 1
+             AND r.file_id NOT IN (SELECT id FROM seeds)
+         ),
+         sym_counts(file_id, cnt) AS (
+           SELECT file_id, COUNT(*)
+           FROM symbols
+           WHERE project_id = ?
+           GROUP BY file_id
+         )
+         SELECT
+           f.path AS path,
+           rk.distance AS distance,
+           CASE WHEN rk.distance = 1 THEN 'direct' ELSE 'transitive' END AS kind,
+           rk.via_path AS via_path,
+           COALESCE(sc.cnt, 0) AS symbols_count,
+           COALESCE(ic.cnt, 0) AS in_edges,
+           COUNT(*) OVER () AS total_affected
+         FROM ranked rk
+         JOIN files f ON f.id = rk.file_id
+         LEFT JOIN sym_counts sc ON sc.file_id = rk.file_id
+         LEFT JOIN in_counts ic ON ic.file_id = rk.file_id
+         WHERE rk.rn = 1
+         ORDER BY rk.distance ASC, in_edges DESC, f.path ASC
+         LIMIT ?`,
+      )
+      .all(
+        projectId,
+        ...targetIds,
+        projectId,
+        includeTestsFlag,
+        allSeedTrail,
+        projectId,
+        parsed.depth,
+        includeTestsFlag,
+        projectId,
+        parsed.limit,
+      ) as Array<{
       path: string;
       distance: number;
       kind: "direct" | "transitive";
-      via?: string;
+      via_path: string | null;
       symbols_count: number;
       in_edges: number;
-    }> = [];
+      total_affected: number;
+    }>;
 
-    for (let distance = 1; distance <= parsed.depth && frontier.length > 0; distance++) {
-      const orderedFrontier = [...frontier].sort(compareFileIds);
-      const nextFrontier: number[] = [];
-      for (const nodeId of orderedFrontier) {
-        const parentPath = fileById.get(nodeId)?.path;
-        if (!parentPath) continue;
-        const dependents = [...(reverseAdj.get(nodeId) ?? [])].sort(compareFileIds);
-        for (const depId of dependents) {
-          if (visited.has(depId)) continue;
-          visited.add(depId);
-          const depFile = fileById.get(depId);
-          if (!depFile || isExcluded(depFile.path)) continue;
-          nextFrontier.push(depId);
-          allHits.push({
-            path: depFile.path,
-            distance,
-            kind: distance === 1 ? "direct" : "transitive",
-            ...(distance > 1 ? { via: parentPath } : {}),
-            symbols_count: symbolCountByFileId.get(depId) ?? 0,
-            in_edges: inEdgesCount.get(depId) ?? 0,
-          });
-        }
-      }
-      frontier = nextFrontier;
-    }
+    const total_affected = rows[0]?.total_affected ?? 0;
+    const impacted = rows.map((row) => ({
+      path: row.path,
+      distance: row.distance,
+      kind: row.kind,
+      ...(row.distance > 1 && row.via_path ? { via: row.via_path } : {}),
+      symbols_count: row.symbols_count,
+    }));
 
-    allHits.sort(
-      (a, b) => a.distance - b.distance || b.in_edges - a.in_edges || a.path.localeCompare(b.path),
-    );
-
-    const total_affected = allHits.length;
-    const impacted = allHits.slice(0, parsed.limit).map(({ in_edges: _inEdges, ...hit }) => hit);
+    const resolvedTarget =
+      targetFiles.length === 1 && targetFiles[0]
+        ? targetFiles[0].path
+        : targetFiles
+            .map((f) => f.path)
+            .sort()
+            .join(", ");
 
     return {
-      target: targetFile.path,
+      target: resolvedTarget,
       indexed: true,
       ...freshness,
       total_affected,

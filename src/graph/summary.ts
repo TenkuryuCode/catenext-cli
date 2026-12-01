@@ -4,7 +4,7 @@ import {
   type GraphSummaryInputType,
   type GraphSummaryOutputType,
 } from "@catenext/shared";
-import { withDatabase } from "./db-helpers.js";
+import { FILE_EDGE_KINDS_SQL, withDatabase } from "./db-helpers.js";
 import {
   freshnessFields,
   type GraphRootDir,
@@ -119,7 +119,9 @@ export function summarizeProjectGraph(
       .all(projectId) as Array<{ file_id: number; name: string }>;
 
     const edgeRows = db
-      .prepare("SELECT from_file_id, to_file_id FROM edges WHERE project_id = ?")
+      .prepare(
+        `SELECT from_file_id, to_file_id FROM edges WHERE project_id = ? AND kind IN ${FILE_EDGE_KINDS_SQL}`,
+      )
       .all(projectId) as Array<{ from_file_id: number | null; to_file_id: number | null }>;
 
     const filesById = new Map<

@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LocalStore } from "../db/store.js";
 import { saveRun } from "../epic-run/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 import { pruneWorktrees } from "../worktrees/lifecycle.js";
 import { LocalService } from "./index.js";
 
@@ -166,7 +167,7 @@ it("holds the epic checkout reservation during unlocked setup, enforces cap, and
     const cp = require('node:child_process');
     fs.writeFileSync('.catenext-start', cp.execFileSync('git', ['branch', '--show-current']));
     const check = setInterval(() => { if (fs.existsSync('.catenext-go')) clearInterval(check); }, 20);
-    setTimeout(() => { if (!fs.existsSync('.catenext-go')) process.exit(1); }, 4000).unref();
+    setTimeout(() => { if (!fs.existsSync('.catenext-go')) process.exit(1); }, ${slow(10_000)}).unref();
   `;
   const { dir, root, service, newTask, epic, config } = await fixture({
     epicMode: true,
@@ -183,10 +184,11 @@ it("holds the epic checkout reservation during unlocked setup, enforces cap, and
   const branch = epicTaskBranch(epic.id, first);
   const inFlight = service.callTool("claim_task", { task_id: first });
   try {
-    await vi.waitFor(() => expect(existsSync(join(path, ".catenext-start"))).toBe(true), {
-      timeout: 2500,
-    });
-    expect((await readFile(join(path, ".catenext-start"), "utf8")).trim()).toBe(branch);
+    await vi.waitFor(
+      async () =>
+        expect((await readFile(join(path, ".catenext-start"), "utf8")).trim()).toBe(branch),
+      { timeout: slow(5_000) },
+    );
     await expect(service.callTool("claim_task", { task_id: sibling })).rejects.toMatchObject({
       code: "epic_busy",
     });
