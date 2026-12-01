@@ -58,8 +58,10 @@ export async function readMarker(admin: string, path: string, branch: string | n
   }
 }
 
-/** Resolve only checkouts created by `claim --create-worktree`, for shared CLI/MCP state discovery. */
-export async function readManagedWorktree(path: string) {
+async function resolveManagedCheckout<T>(
+  path: string,
+  read: (admin: string, root: string, branch: string | null) => Promise<T | null>,
+) {
   try {
     const root = await realpath(path);
     const [primary, ...linked] = await readGitWorktreeRegistrations(root);
@@ -67,11 +69,27 @@ export async function readManagedWorktree(path: string) {
     const tree = linked.find((entry) => samePath(entry.path, root));
     if (!tree) return null;
     const admin = await linkedAdmin(root, await gitDir(root, "--git-common-dir"));
-    const marker = await readMarker(admin, root, tree.branch);
+    const marker = await read(admin, root, tree.branch);
     return marker ? { primary: await realpath(primary.path), marker } : null;
   } catch {
     return null;
   }
+}
+
+/** Resolve only branch-matched, per-task checkouts created by `claim --create-worktree`. */
+export function readManagedWorktree(path: string) {
+  return resolveManagedCheckout(path, readMarker);
+}
+
+/** Resolve task or epic checkouts for shared CLI/MCP state discovery. */
+export function readManagedCheckout(path: string) {
+  return resolveManagedCheckout(path, async (admin, root, branch) => {
+    const task = await readMarker(admin, root, branch);
+    if (task) return task;
+    // Epic markers describe the linked checkout, independent of its current HEAD.
+    const { readEpicMarker } = await import("./epic.js");
+    return readEpicMarker(admin, root);
+  });
 }
 
 async function checkBranch(cwd: string, name: string, label: string) {

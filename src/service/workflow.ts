@@ -17,7 +17,7 @@ import {
 } from "../worktrees/index.js";
 import { getProjectBoard } from "./board.js";
 import { approvalPreview, pendingApprovalCards, sessionBriefFromWorkflow } from "./brief.js";
-import { claimTask, reviewPullRequest } from "./claim.js";
+import { claimTask, type PreparedEpicClaim, reviewPullRequest } from "./claim.js";
 import { getProjectContext, graphFreshness, graphRootDirs, manageRoots } from "./context.js";
 import { archiveDocument, getDocument, restoreDocument, saveDocument } from "./docs.js";
 import { createEpic, epicSummaries } from "./epic.js";
@@ -33,7 +33,13 @@ import {
   readyTasks,
   taskSummary,
 } from "./tasks.js";
-import { fail, type Handlers, type Parsed, type WorkflowContext } from "./types.js";
+import {
+  type EpicApproval,
+  fail,
+  type Handlers,
+  type Parsed,
+  type WorkflowContext,
+} from "./types.js";
 
 export class LocalWorkflow {
   readonly tasks: Map<string, LocalTask>;
@@ -41,6 +47,7 @@ export class LocalWorkflow {
   readonly iso: string;
   private readonly events: NewTaskEvent[] = [];
   private readonly runs: EpicRun[] = [];
+  private epicApproval?: EpicApproval;
   private readonly ctx: WorkflowContext;
 
   constructor(
@@ -72,6 +79,9 @@ export class LocalWorkflow {
       dirty: this.dirty,
       recordEvent: (event) => this.recordEvent(event),
       pushRun: (run) => this.runs.push(run),
+      stageEpicApproval: (approval) => {
+        this.epicApproval = approval;
+      },
     };
   }
 
@@ -85,6 +95,12 @@ export class LocalWorkflow {
 
   drainRuns(): EpicRun[] {
     return this.runs.splice(0);
+  }
+
+  drainEpicApproval(): EpicApproval | undefined {
+    const approval = this.epicApproval;
+    delete this.epicApproval;
+    return approval;
   }
 
   private activeLease(task: LocalTask): LocalTask["lease"] | undefined {
@@ -149,8 +165,8 @@ export class LocalWorkflow {
     return reviewPullRequest(this.ctx, input);
   }
 
-  claim(input: Parsed<"claim_task">) {
-    return claimTask(this.ctx, input);
+  claim(input: Parsed<"claim_task">, prepared?: PreparedEpicClaim) {
+    return claimTask(this.ctx, input, prepared);
   }
 
   manageTask(input: Parsed<"manage_task">, snapshot?: string) {

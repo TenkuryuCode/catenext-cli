@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { isReadVerifyPersona, type McpToolOutput } from "@catenext/shared";
+import {
+  EPIC_BRANCH_PREFIX,
+  epicIntegrationBranch,
+  epicTaskBranch,
+  isReadVerifyPersona,
+  type McpToolOutput,
+  resolveIsolationMode,
+} from "@catenext/shared";
+import { samePath } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { assertDescends, assertRunCheckout, localCommit } from "../epic-run/git.js";
 import { assertRunHealthy, readRun, runBranch, runPrefix } from "../epic-run/index.js";
@@ -7,9 +15,16 @@ import { type PreparedReviewResult, prepareReviewPullRequest } from "../review/w
 import { type ClaimContextSnapshot, snapshotClaimContext } from "./claim-context.js";
 import { claimResponse } from "./claim-response.js";
 import { graphRootDirs } from "./context.js";
-import { advance, claimable, leaseEnd, leaseKey, returnClaim } from "./lease.js";
+import {
+  advance,
+  claimable,
+  isEpicLease,
+  leaseEnd,
+  leaseKey,
+  recordedWorktreePath,
+  returnClaim,
+} from "./lease.js";
 import { findPersona } from "./personas.js";
-import { readyByDeps } from "./tasks.js";
 import { fail, type Parsed, type WorkflowContext } from "./types.js";
 
 function returnExpiredLease(wf: WorkflowContext, task: LocalTask): void {
@@ -48,9 +63,161 @@ export function reviewPullRequest(
   });
 }
 
+type ClaimState = Pick<WorkflowContext, "config" | "db" | "now" | "project" | "repo" | "tasks">;
+type ClaimInput = Parsed<"claim_task">;
+type AttachedWorktree = NonNullable<ClaimInput["worktree"]>;
+
+export interface EpicClaimPlan {
+  epicId: string;
+  branch: string;
+  integrationBranch: string;
+  reserved: boolean;
+  reservedPath?: string;
+  revision: number;
+}
+
+/** Trusted local metadata only; never accepted from the claim request schema. */
+export interface PreparedEpicClaim {
+  plan: EpicClaimPlan;
+  worktree: NonNullable<McpToolOutput<"claim_task">["worktree"]>;
+}
+
+function claimActor(wf: ClaimState, task: LocalTask, input: ClaimInput) {
+  const alias = input.agent_alias ?? wf.config.overrides?.default_agent_alias;
+  const persona = alias ? findPersona(wf.project, alias) : undefined;
+  const owner = task.persona ? findPersona(wf.project, task.persona) : undefined;
+  const actor = persona ?? owner;
+  return { alias, persona, owner, readOnly: actor !== undefined && isReadVerifyPersona(actor) };
+}
+
+function assertClaimable(
+  wf: ClaimState,
+  task: LocalTask,
+  { persona, owner }: ReturnType<typeof claimActor>,
+): void {
+  if (task.lease) {
+    fail(
+      task.lease.repo === wf.repo ? "already_claimed" : "task_locked",
+      `Task sudah dipegang sesi lain sampai ${task.lease.expiresAt}. Tunggu lease habis atau minta orchestrator melepasnya.`,
+      { lease_expires_at: task.lease.expiresAt },
+    );
+  }
+  if (!claimable(task))
+    fail(
+      "task_not_claimable",
+      `Task berstatus ${task.status}; hanya TODO atau REVISION_REQUESTED yang bisa diambil.`,
+    );
+  if (task.target && task.target !== wf.repo)
+    fail("wrong_repo", `Task ini untuk repo "${task.target}".`);
+  if (!task.dependencies.every((id) => wf.tasks.get(id)?.status === "DONE")) {
+    fail("dependencies_pending", "Dependensi task belum DONE.");
+  }
+  if (owner && owner.alias !== persona?.alias)
+    fail("persona_mismatch", `Gunakan persona "${owner.alias}" untuk claim task ini.`);
+  if (
+    !owner &&
+    task.role &&
+    (persona?.role ?? wf.config.overrides?.default_role) &&
+    task.role !== (persona?.role ?? wf.config.overrides?.default_role)
+  ) {
+    fail("persona_mismatch", `Task ini untuk role "${task.role}".`);
+  }
+  if (!allowsRepo(owner ?? persona, wf.repo))
+    fail("persona_repo_mismatch", `Persona tidak memegang repo "${wf.repo}".`);
+}
+
+function assertEpicUnoccupied(wf: ClaimState, epicId: string, path?: string): void {
+  for (const task of wf.tasks.values()) {
+    if (!task.lease) continue;
+    const existingPath = recordedWorktreePath(task);
+    if (
+      (isEpicLease(task) && task.epicId === epicId && task.lease.repo === wf.repo) ||
+      (path && existingPath && samePath(path, existingPath))
+    ) {
+      fail("epic_busy", "Epic checkout has an unreleased lease. Release it before claiming.", {
+        task_id: task.id,
+        lease_expires_at: task.lease.expiresAt,
+      });
+    }
+  }
+}
+
+export function planEpicClaim(wf: ClaimState, input: ClaimInput): EpicClaimPlan | undefined {
+  const task =
+    wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
+  if (isEpicLease(task)) {
+    fail("epic_busy", "Epic checkout has an unreleased lease. Release it before claiming.", {
+      task_id: task.id,
+      lease_expires_at: task.lease?.expiresAt,
+    });
+  }
+  if ((input.isolation ?? resolveIsolationMode(wf.config)) !== "epic") return;
+  const run = readRun(wf.db, wf.config.project_id, task.epicId);
+  if (run && run.status !== "CLOSED")
+    fail("run_active", "Use task isolation for an active epic run.");
+  const actor = claimActor(wf, task, input);
+  const firstBranch = epicTaskBranch(task.epicId, task.id);
+  if (actor.readOnly || (task.branch && !task.branch.name.startsWith(EPIC_BRANCH_PREFIX))) return;
+  if (
+    task.branch &&
+    task.branch.name !== firstBranch &&
+    (!task.branch.name.startsWith(`${firstBranch}-r`) ||
+      !/^[1-9]\d*$/.test(task.branch.name.slice(firstBranch.length + 2)))
+  ) {
+    fail("reserved_branch", "Reserved branch is not a task branch for this epic.");
+  }
+  assertEpicUnoccupied(wf, task.epicId);
+  assertClaimable(wf, task, actor);
+  if (task.branch && task.branch.repo !== wf.repo) {
+    fail("reserved_branch", `Task branch is reserved in repo "${task.branch.repo}".`);
+  }
+  const branch = task.branch?.name ?? epicTaskBranch(task.epicId, task.id, task.revision);
+  if (input.worktree && input.worktree.branch !== branch) {
+    fail("reserved_branch", `Use epic task branch "${branch}".`);
+  }
+  return {
+    epicId: task.epicId,
+    branch,
+    integrationBranch: epicIntegrationBranch(task.epicId),
+    reserved: Boolean(task.branch),
+    ...(task.branch?.worktree_path ? { reservedPath: task.branch.worktree_path } : {}),
+    revision: task.revision,
+  };
+}
+
+export function sameEpicClaimPlan(a: EpicClaimPlan, b: EpicClaimPlan | undefined): boolean {
+  return (
+    !!b &&
+    a.epicId === b.epicId &&
+    a.branch === b.branch &&
+    a.revision === b.revision &&
+    a.reserved === b.reserved &&
+    a.reservedPath === b.reservedPath
+  );
+}
+
+export function assertEpicClaimWorktree(
+  wf: ClaimState,
+  taskId: string,
+  worktree: AttachedWorktree,
+): void {
+  const task = wf.tasks.get(taskId) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
+  assertEpicUnoccupied(wf, task.epicId, worktree.worktree_path);
+  for (const other of wf.tasks.values()) {
+    if (other.id === taskId) continue;
+    if (other.lease?.worktree?.session === worktree.session_id) {
+      fail("session_busy", "Sesi worktree ini masih memegang task lain.");
+    }
+    if (other.branch?.repo === wf.repo && other.branch.name === worktree.branch) {
+      fail("branch_busy", "Branch ini sudah direservasi oleh task lain.");
+    }
+  }
+}
+
 export function claimTask(
   wf: WorkflowContext,
-  input: Parsed<"claim_task">,
+  input: ClaimInput,
+  prepared?: PreparedEpicClaim,
 ): {
   result: McpToolOutput<"claim_task">;
   context?: ClaimContextSnapshot;
@@ -58,6 +225,15 @@ export function claimTask(
   const task =
     wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
   const { worktree } = input;
+  const plan = planEpicClaim(wf, input);
+  if (prepared) {
+    if (!sameEpicClaimPlan(prepared.plan, plan) || !worktree) {
+      fail("worktree_changed", "Epic task reservation changed during checkout setup.");
+    }
+    assertEpicClaimWorktree(wf, task.id, worktree);
+  } else if (plan || worktree?.branch.startsWith(EPIC_BRANCH_PREFIX)) {
+    fail("reserved_branch", "Epic task branches require service-managed epic checkout setup.");
+  }
   const rawRun = readRun(wf.db, wf.config.project_id, task.epicId);
   const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
   if (run) {
@@ -77,55 +253,21 @@ export function claimTask(
     }
     assertDescends(wf.root, run.plan.base_sha, localCommit(wf.root, branch));
   }
-  const alias = input.agent_alias ?? wf.config.overrides?.default_agent_alias;
-  const persona = alias ? findPersona(wf.project, alias) : undefined;
-  const owner = task.persona ? findPersona(wf.project, task.persona) : undefined;
-  // Lease expired boleh diambil alih; holder lama kehilangan hak lewat lease_id baru.
+  const actor = claimActor(wf, task, input);
+  const { alias, persona, readOnly } = actor;
+  // Expired legacy leases may be replaced. Epic leases must be explicitly released.
   if (task.lease && Date.parse(task.lease.expiresAt) <= wf.now) returnExpiredLease(wf, task);
-  if (task.lease) {
-    fail(
-      task.lease.repo === wf.repo ? "already_claimed" : "task_locked",
-      `Task sudah dipegang sesi lain sampai ${task.lease.expiresAt}. Tunggu lease habis atau minta orchestrator melepasnya.`,
-      { lease_expires_at: task.lease.expiresAt },
-    );
-  }
-  if (!claimable(task))
-    fail(
-      "task_not_claimable",
-      `Task berstatus ${task.status}; hanya TODO atau REVISION_REQUESTED yang bisa diambil.`,
-    );
-  if (task.target && task.target !== wf.repo)
-    fail("wrong_repo", `Task ini untuk repo "${task.target}".`);
-  if (!readyByDeps(wf, task)) fail("dependencies_pending", "Dependensi task belum DONE.");
-  if (owner && owner.alias !== persona?.alias)
-    fail("persona_mismatch", `Gunakan persona "${owner.alias}" untuk claim task ini.`);
-  if (
-    !owner &&
-    task.role &&
-    (persona?.role ?? wf.config.overrides?.default_role) &&
-    task.role !== (persona?.role ?? wf.config.overrides?.default_role)
-  ) {
-    fail("persona_mismatch", `Task ini untuk role "${task.role}".`);
-  }
-  if (!allowsRepo(owner ?? persona, wf.repo))
-    fail("persona_repo_mismatch", `Persona tidak memegang repo "${wf.repo}".`);
+  assertClaimable(wf, task, actor);
   if (task.branch && (task.branch.repo !== wf.repo || task.branch.name !== worktree?.branch)) {
     fail(
       "reserved_branch",
       `Ambil kembali task di repo "${task.branch.repo}" pada branch "${task.branch.name}" dengan mode worktree.`,
     );
   }
-  // Persona read/verify tidak menulis ke checkout, jadi boleh claim tanpa worktree
-  // (juga di monorepo) dan tidak diblokir lease worktree aktif; lock `repo_busy` antar
-  // claim tanpa worktree tetap berlaku.
-  const actor = persona ?? owner;
-  const readOnly = actor !== undefined && isReadVerifyPersona(actor);
   for (const other of wf.tasks.values()) {
     if (other.id === task.id) continue;
     if (other.lease?.repo === wf.repo && !worktree) {
-      // Lease kedaluwarsa dibiarkan (handoff terlambat tetap sah) sampai claim baru
-      // benar-benar membutuhkannya; saat itu dikembalikan dengan event lease_expired.
-      if (Date.parse(other.lease.expiresAt) <= wf.now) {
+      if (!isEpicLease(other) && Date.parse(other.lease.expiresAt) <= wf.now) {
         returnExpiredLease(wf, other);
         continue;
       }
@@ -165,6 +307,13 @@ export function claimTask(
       ? {
           worktree: {
             session: worktree.session_id,
+            ...(prepared
+              ? {
+                  kind: "epic" as const,
+                  epic_id: prepared.plan.epicId,
+                  integration_branch: prepared.plan.integrationBranch,
+                }
+              : {}),
             ...(worktree.worktree_path ? { worktree_path: worktree.worktree_path } : {}),
             ...(worktree.base_branch ? { base_branch: worktree.base_branch } : {}),
           },
@@ -199,6 +348,8 @@ export function claimTask(
           db: wf.db,
           projectId: wf.config.project_id,
           graphRootDirs: () => graphRootDirs(wf),
+          repoContext: wf.config.project_context,
+          personaAlias: (actor.persona ?? actor.owner)?.alias,
         })
       : undefined;
   wf.dirty();
@@ -211,5 +362,5 @@ export function claimTask(
     compact: input.compact ?? true,
     revision,
   });
-  return { result, context };
+  return { result: prepared ? { ...result, worktree: prepared.worktree } : result, context };
 }

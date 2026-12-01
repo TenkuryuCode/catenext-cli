@@ -5,6 +5,7 @@ import {
   HandoffSummarySchema,
   IdSchema,
   IsoDateTimeSchema,
+  LeaseWorktreeIsolationSchema,
   type Persona,
   type PersonaSchema,
   type ProjectDocumentSchema,
@@ -36,6 +37,7 @@ const taskLease = z.strictObject({
       session: IdSchema,
       worktree_path: z.string().min(1).max(1000).optional(),
       base_branch: z.string().min(1).max(255).optional(),
+      ...LeaseWorktreeIsolationSchema.shape,
     })
     .optional(),
 });

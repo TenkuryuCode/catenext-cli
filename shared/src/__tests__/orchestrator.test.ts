@@ -4,6 +4,7 @@ import {
   ORCHESTRATOR_RULES,
   renderTaskDelegatePrompt,
 } from "../orchestrator.js";
+import { CORE_RULES, renderCore } from "../prompts/core.js";
 
 describe("renderTaskDelegatePrompt", () => {
   it("menyusun prompt delegasi dengan persona, repo, dan worktree monorepo", () => {
@@ -69,13 +70,19 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
   it("ties running approve to the 1/approve reply in both rule sets", () => {
     const rules = ORCHESTRATOR_RULES.join("\n");
     const fallback = CLI_FALLBACK_RULES.join("\n");
-    expect(rules).toContain(
-      "in a direct human reply to that specific request (`1` or `approve`); `2` means revise and `3` means next, and neither runs approve.",
-    );
-    expect(rules).toContain("After that `1`/approve reply, the orchestrator runs");
+    expect(rules).toContain("in a direct human reply to that specific request (`1` or `approve`)");
+    expect(rules).toContain("`2` means revise and `3` means next, and neither runs approve.");
+    expect(rules).toContain("original 64-character lowercase hex snapshot");
     expect(fallback).toContain(
-      "only on an explicit human `1`/approve reply (`2` and `3` never approve;",
+      "only on an explicit human `1`/`approve` reply (`2` and `3` never approve;",
     );
+  });
+
+  it("keeps legacy exports tied to the same canonical source", () => {
+    expect(ORCHESTRATOR_RULES).toBe(CORE_RULES);
+    expect(renderCore()).toContain("Follow isolation mode (see brief)");
+    expect(renderCore()).toContain("Do not hand-edit `.catenext/config.yaml` or IDE MCP configs");
+    expect(renderCore()).toContain("Never publish credentials");
   });
 
   it("never mentions the removed catenext approve queue, --watch or --bell", () => {

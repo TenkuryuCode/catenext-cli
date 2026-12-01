@@ -524,4 +524,229 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(readDocText).toContain("[REDACTED:github_token]");
     expect(readDocText).toContain('PASSWORD="[REDACTED:assignment]"');
   });
+
+  it("supports CATENEXT_MCP_COMPACT=0, session_brief verbose:true, reviewer role filtering, and versioned doc section ops over MCP", async () => {
+    h.root = await mkdtemp(join(tmpdir(), "catenext-mcp-compact-docs-"));
+    const repoRoot = h.root;
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: randomUUID(),
+      project_name: "McpCompactDocs",
+      repo_name: "be",
+    });
+    const human = new LocalService(repoRoot, config, "human");
+    const agent = new LocalService(repoRoot, config, "agent");
+    await human.ensureSeed();
+
+    const { epic } = await human.callTool("create_epic", { title: "Compact & Docs" });
+    await human.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [
+        { ref: "t1", title: "Draft 1", prompt_instruction: "First", persona: "be" },
+        { ref: "t2", title: "Draft 2", prompt_instruction: "Second", persona: "be" },
+        { ref: "t3", title: "Draft 3", prompt_instruction: "Third", persona: "be" },
+      ],
+    });
+
+    const connectRole = async (role: "orchestrator" | "reviewer") => {
+      const server = createCatenextMcpServer({
+        version: "test",
+        role,
+        context: async () => ({ ok: true, service: agent, root: repoRoot }),
+        log: () => {},
+      });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "claude-code", version: "1.0.0" });
+      const transport: McpTransport = {
+        async start() {
+          a.onmessage = transport.onmessage;
+          a.onclose = transport.onclose;
+          await a.start();
+        },
+        close: () => a.close(),
+        send: (msg) => a.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+      };
+      await Promise.all([server.connect(transport), client.connect(b)]);
+      return {
+        client,
+        close: async () => {
+          await client.close();
+          await server.close();
+        },
+      };
+    };
+
+    const prevCompact = process.env.CATENEXT_MCP_COMPACT;
+    delete process.env.CATENEXT_MCP_COMPACT;
+    const orch = await connectRole("orchestrator");
+    try {
+      // Compact session_brief slices pending_approvals to 1; verbose: true returns all 3.
+      const compactBrief = jsonOf<{
+        pending_approvals: unknown[];
+        draft_count: number;
+        pending_approvals_total: number;
+        ready_count: number;
+        blocked_count: number;
+      }>(await orch.client.callTool({ name: "session_brief", arguments: {} }));
+      expect(compactBrief.draft_count).toBe(3);
+      expect(compactBrief.pending_approvals_total).toBe(3);
+      expect(compactBrief.ready_count).toBe(0);
+      expect(compactBrief.blocked_count).toBe(0);
+      expect(compactBrief.pending_approvals).toHaveLength(1);
+
+      const verboseBrief = jsonOf<{ pending_approvals: unknown[] }>(
+        await orch.client.callTool({ name: "session_brief", arguments: { verbose: true } }),
+      );
+      expect(verboseBrief.pending_approvals).toHaveLength(3);
+
+      // CATENEXT_MCP_COMPACT=0 returns all pending_approvals even without verbose: true.
+      process.env.CATENEXT_MCP_COMPACT = "0";
+      const legacyBrief = jsonOf<{ pending_approvals: unknown[] }>(
+        await orch.client.callTool({ name: "session_brief", arguments: {} }),
+      );
+      expect(legacyBrief.pending_approvals).toHaveLength(3);
+
+      // Reviewer role catalog pagination + CATENEXT_MCP_COMPACT=0 + out-of-role rejection.
+      const revLegacy = await connectRole("reviewer");
+      try {
+        const unpaginated = await revLegacy.client.listTools();
+        expect(unpaginated.nextCursor).toBeUndefined();
+        expect(unpaginated.tools.map((t) => t.name)).toContain("review_pull_request");
+        expect(unpaginated.tools.map((t) => t.name)).not.toContain("save_document");
+        await expect(
+          revLegacy.client.callTool({
+            name: "save_document",
+            arguments: { slug: "x", title: "X", kind: "other", content: "hi" },
+          }),
+        ).rejects.toThrow(/Tool save_document not found/);
+      } finally {
+        await revLegacy.close();
+      }
+
+      delete process.env.CATENEXT_MCP_COMPACT;
+      const revCompact = await connectRole("reviewer");
+      try {
+        const page1 = await revCompact.client.listTools();
+        expect(page1.nextCursor).toEqual(expect.any(String));
+        const allTools = [...page1.tools];
+        let cursor = page1.nextCursor;
+        while (cursor) {
+          const next = await revCompact.client.listTools({ cursor });
+          allTools.push(...next.tools);
+          cursor = next.nextCursor;
+        }
+        const allNames = allTools.map((t) => t.name);
+        expect(allNames.length).toBeGreaterThan(page1.tools.length);
+        expect(allNames).toContain("review_pull_request");
+        expect(allNames).not.toContain("save_document");
+      } finally {
+        await revCompact.close();
+      }
+
+      // Document section operations (replace, append, archive, missing section, version conflict) over MCP.
+      const created = jsonOf<{ document: { version: number }; created: boolean }>(
+        await orch.client.callTool({
+          name: "save_document",
+          arguments: {
+            slug: "ops-board",
+            title: "Ops Board",
+            kind: "other",
+            content:
+              "## Notes\n\nFirst line\n\n## Active Decisions\n\nKeep v1\n\n## Current\n\nReady",
+            expected_version: 0,
+          },
+        }),
+      );
+      expect(created).toMatchObject({ document: { version: 1 }, created: true });
+
+      const replaced = jsonOf<{ document: { version: number }; op: string }>(
+        await orch.client.callTool({
+          name: "save_document",
+          arguments: {
+            slug: "ops-board",
+            section: "Current",
+            op: "replace",
+            content: "Updated",
+            expected_version: 1,
+          },
+        }),
+      );
+      expect(replaced).toMatchObject({ document: { version: 2 }, op: "replace" });
+
+      const appended = jsonOf<{ document: { version: number }; op: string }>(
+        await orch.client.callTool({
+          name: "save_document",
+          arguments: {
+            slug: "ops-board",
+            section: "Current",
+            op: "append",
+            content: "More",
+            expected_version: 2,
+          },
+        }),
+      );
+      expect(appended).toMatchObject({ document: { version: 3 }, op: "append" });
+
+      const missing = await orch.client.callTool({
+        name: "save_document",
+        arguments: {
+          slug: "ops-board",
+          section: "Missing",
+          op: "append",
+          content: "X",
+          expected_version: 3,
+        },
+      });
+      expect(textOf(missing)).toContain('Bagian "Missing" tidak ditemukan');
+
+      const conflict = await orch.client.callTool({
+        name: "save_document",
+        arguments: {
+          slug: "ops-board",
+          section: "Current",
+          op: "replace",
+          content: "Stale",
+          expected_version: 2,
+        },
+      });
+      expect(textOf(conflict)).toContain("versi 3");
+
+      const archived = jsonOf<{
+        document: { version: number };
+        archived: Array<{ archive_slug: string; archive_section: string }>;
+      }>(
+        await orch.client.callTool({
+          name: "save_document",
+          arguments: {
+            slug: "ops-board",
+            section: "Notes",
+            op: "archive",
+            summary: "Old notes",
+            expected_version: 3,
+          },
+        }),
+      );
+      expect(archived.document.version).toBe(4);
+      expect(archived.archived[0]?.archive_slug).toBe("ops-board-archive");
+
+      const outline = jsonOf<{ outline: Array<{ title: string }> }>(
+        await orch.client.callTool({
+          name: "get_document",
+          arguments: { slug: "ops-board", outline_only: true },
+        }),
+      );
+      expect(outline.outline.map((h) => h.title)).toEqual(["Notes", "Active Decisions", "Current"]);
+      const curSec = jsonOf<{ content: string }>(
+        await orch.client.callTool({
+          name: "get_document",
+          arguments: { slug: "ops-board", section: "Current" },
+        }),
+      );
+      expect(curSec.content).toBe("## Current\nUpdated\nMore");
+    } finally {
+      if (prevCompact === undefined) delete process.env.CATENEXT_MCP_COMPACT;
+      else process.env.CATENEXT_MCP_COMPACT = prevCompact;
+      await orch.close();
+    }
+  });
 });

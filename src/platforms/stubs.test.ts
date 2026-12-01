@@ -36,6 +36,9 @@ describe("subagent persona", () => {
     expect(md).toContain("paths[]");
     expect(md).toContain("notes_for_next_agent");
     expect(md).toContain("context_pack.test_files");
+    expect(md).toContain("omit `worktree` from `claim_task`");
+    expect(md).toContain("parks the checkout detached after handoff");
+    expect(md).toContain("legacy when `isolation` is absent");
     expect(md).toContain("--create-worktree");
     expect(md).toContain("cd <worktree_path>");
     expect(md).toContain('--verify "<cmd>"');

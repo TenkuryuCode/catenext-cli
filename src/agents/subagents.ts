@@ -89,13 +89,17 @@ export const TOOL_HYGIENE_LINES: readonly string[] = [
   "",
 ];
 
-/** Persona stub body shared by every platform: base rules + tool hygiene. */
+/** Persona stub body shared by every platform: lean confirmed body or legacy base rules + tool hygiene. */
 export function renderPersonaStubBody(
   p: PersonaItem,
   ctx: AgentRenderContext,
   platform?: PlatformId,
 ): string {
-  return `${renderSubagentBody(p, ctx, platform)}\n${TOOL_HYGIENE_LINES.join("\n")}\n`;
+  const body = renderSubagentBody(p, ctx, platform);
+  if (ctx.projectContext?.confirmed) {
+    return `${body}\n`;
+  }
+  return `${body}\n${TOOL_HYGIENE_LINES.join("\n")}\n`;
 }
 
 /** Markdown stub (Claude Code / Cursor / Antigravity / OpenCode). */
@@ -162,9 +166,9 @@ export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
     "",
     "## Parallel worktrees",
     "",
-    "- Each concurrent persona gets its own worktree/branch.",
+    "- Epic isolation: one coding task per epic; the service reuses its checkout and parks it detached after handoff. Task isolation: separate worktree/branch per concurrent task.",
     "- Track task → persona → worktree/branch → status.",
-    "- After handoffs: review all worktrees, integrate/edit if needed, then ask human: **PR | merge | revise | next**.",
+    "- Epic integration is service-managed on human review approval. Separately ask how to land changes to default: **PR | merge | revise | next**.",
     "",
     "## Human approval",
     "",
@@ -185,7 +189,7 @@ export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
     "FILES: <allowed paths>",
     "CONTRACTS: <schemas/docs/handoffs>",
     "VERIFY: <command>",
-    "CONSTRAINTS: dedicated worktree; no merge to main",
+    "CONSTRAINTS: claimed checkout and task branch; no merge to main",
     "DONE WHEN: verify passes; concise complete_handoff",
     "```",
     "",
@@ -219,7 +223,7 @@ export function renderOrchestratorStub(
     "Personas:",
     ...ctx.personas.map((p) => `- \`${p.alias}\` (${p.role})`),
     "",
-    "Parallel subagents → separate worktrees. You track all worktrees; integrate then ask human: PR | merge | revise | next.",
+    "Epic isolation: one coding task per epic; service manages the checkout. Task isolation: separate worktrees for parallel tasks. Track all worktrees and ask separately before landing to default: PR | merge | revise | next.",
     "Model selection: read `runtime.platform` from `session_brief`/`get_project_context` and `personas[].platform_models` (default `inherit`).",
     "Pending approvals: present one at a time (`APPROVAL NEEDED`: `1) approve / 2) revise / 3) next`); on explicit human `1`/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when `approval.mode=chat`, may offer `request_approval`; fall back to 1/2/3). Only `1`/approve runs approve (`2` revise and `3` next never do); one reply covers one card; subagents never approve. `manage_task` MCP never approves.",
     "Delegate with TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN. Do not implement persona tasks unless asked.",
@@ -294,13 +298,14 @@ export async function planSubagents(
   personas: PersonaItem[],
   platforms: readonly PlatformId[] = ["claude-code"],
   ctx: Partial<AgentRenderContext> = {},
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; keepObsolete?: boolean; createOnly?: boolean } = {},
 ): Promise<{ edits: FileEdit[]; skipped: string[] }> {
   const fullCtx: AgentRenderContext = {
     stack: ctx.stack ?? [],
     personas,
     repoName: ctx.repoName,
     layout: ctx.layout,
+    projectContext: ctx.projectContext,
   };
   const edits: FileEdit[] = [];
   const skipped: string[] = [];
@@ -311,7 +316,12 @@ export async function planSubagents(
   }
   for (const [dir, platform] of plannedDirs) {
     const planned = await planDir(root, dir, personas, fullCtx, platform, Boolean(opts.force));
-    edits.push(...planned.edits);
+    edits.push(
+      ...planned.edits.filter(
+        (edit) =>
+          (!opts.keepObsolete || edit.after !== null) && (!opts.createOnly || edit.before === null),
+      ),
+    );
     skipped.push(...planned.skipped);
   }
   return { edits, skipped };

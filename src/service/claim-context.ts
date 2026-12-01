@@ -4,6 +4,7 @@ import {
   CLAIM_CONTEXT_PACK_MAX_BYTES,
   type ClaimContextPack,
   ClaimContextPackSchema,
+  sliceForPersona,
 } from "@catenext/shared";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import { getGraphCounts, queryClaimGraphSlice } from "../db/graph-index.js";
@@ -22,14 +23,20 @@ export function snapshotClaimContext({
   db,
   projectId,
   graphRootDirs,
+  repoContext,
+  personaAlias,
 }: {
   project: LocalProject;
   task: LocalTask;
   db: DatabaseSync;
   projectId: string;
   graphRootDirs: () => GraphRootDir[];
+  repoContext?: CatenextConfig["project_context"];
+  personaAlias?: string;
 }): ClaimContextSnapshot {
   const pack: ClaimContextPack = {};
+  const slice = personaAlias ? sliceForPersona(repoContext, personaAlias) : "";
+  if (slice) pack.repo_slice = slice;
   const epic = project.epics.find((item) => item.id === task.epicId);
   if (epic) {
     pack.epic_summary = resolveEpicSummaryText(epic, project.tasks, 240);
@@ -205,5 +212,6 @@ export function boundClaimContextPack(pack: ClaimContextPack): ClaimContextPack 
   // Defensive fallback if non-excerpt context ever grows beyond current field limits.
   if (!fits(bounded)) delete bounded.skills_hint;
   if (!fits(bounded)) delete bounded.epic_summary;
+  if (!fits(bounded)) delete bounded.repo_slice;
   return bounded;
 }

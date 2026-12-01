@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { type ElicitRequest, ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { parseDocument } from "yaml";
 import { z } from "zod";
 import { CONFIG_PATH } from "../core/config.js";
 import { slow } from "../test-helpers/slow.js";
@@ -24,13 +25,9 @@ type ElicitReply =
 
 async function setApprovalModeInConfig(root: string, mode: "terminal" | "chat"): Promise<void> {
   const path = join(root, CONFIG_PATH);
-  const raw = await readFile(path, "utf8");
-  const filtered = raw
-    .split(/\r?\n/)
-    .filter((line) => !line.startsWith("approval:") && !line.startsWith("  mode:"))
-    .join("\n")
-    .trimEnd();
-  await writeFile(path, `${filtered}\napproval:\n  mode: ${mode}\n`, "utf8");
+  const config = parseDocument(await readFile(path, "utf8"));
+  config.setIn(["approval", "mode"], mode);
+  await writeFile(path, config.toString(), "utf8");
 }
 
 async function withElicitationMcp(
@@ -142,7 +139,7 @@ async function seedDraftAndReviewTasks(): Promise<{ draftId: string; reviewId: s
     .pending_approvals.find((c) => c.task_id === reviewTask.task_id)?.approval_snapshot;
   if (!reviewDraftSnap) throw new Error("Missing snapshot for reviewTask");
   await h.approveWithTty("approve_plan", reviewTask.task_id, reviewDraftSnap);
-  const claimed = h.cliJson("claim_task", ["claim", reviewTask.task_id]);
+  const claimed = h.cliJson("claim_task", ["claim", reviewTask.task_id, "--isolation", "task"]);
   h.cliJson("complete_handoff", [
     "done",
     reviewTask.task_id,
@@ -403,5 +400,48 @@ describe("CLI & MCP stdio E2E — chat approval via elicitation", () => {
       expect(getTaskStatus(draftId)).toBe("DRAFT");
     },
     slow(30_000),
+  );
+});
+
+it("reports cleanup verification failure as a warning on successful chat approval", async () => {
+  const service = await h.seedProject(["claude-code"]);
+  const { epic } = await service.callTool("create_epic", { title: "Epic chat" });
+  const {
+    created: [task],
+  } = await service.callTool("create_tasks", {
+    epic_id: epic.id,
+    tasks: [{ ref: "chat", title: "Epic cleanup warning", prompt_instruction: "Fixture task" }],
+  });
+  if (!task) throw new Error("Missing task");
+  const id = task.task_id;
+  await service.callTool("manage_task", { action: "approve_plan", task_id: id });
+  const path = join(h.root, CONFIG_PATH);
+  await setApprovalModeInConfig(h.root, "chat");
+  await writeFile(
+    path,
+    `${(await readFile(path, "utf8")).trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
+  );
+  const claim = h.cliJson("claim_task", ["claim", id]);
+  if (!claim.worktree?.integration_branch) throw new Error("Missing epic checkout");
+  h.git("-C", claim.worktree.path, "commit", "--allow-empty", "-m", "Task changes");
+  h.cliJson(
+    "complete_handoff",
+    ["done", id, "--lease", claim.lease_id, "--notes", "Fixture handoff", "--verify", "pnpm test"],
+    claim.worktree.path,
+  );
+  await withElicitationMcp(
+    { onElicit: () => ({ action: "accept", content: { decision: "approve" } }) },
+    async (client) => {
+      const out = parseApprovalOutput(await callRequestApprovalRaw(client, { task_id: id }));
+      expect(out.results[0]).toMatchObject({
+        status: "approved",
+        new_status: "DONE",
+        message: expect.stringContaining("Approval recorded"),
+      });
+    },
+  );
+  expect(getTaskStatus(id)).toBe("DONE");
+  expect(h.git("worktree", "list", "--porcelain").replaceAll("\\", "/")).toContain(
+    claim.worktree.path.replaceAll("\\", "/"),
   );
 });

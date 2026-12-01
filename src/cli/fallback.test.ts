@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CatenextConfigSchema } from "@catenext/shared";
+import { CatenextConfigSchema, HANDOFF_LIMITS } from "@catenext/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabaseAt } from "../db/open.js";
 import { insertTaskEvents } from "../db/task-events.js";
@@ -94,6 +94,35 @@ describe("fallback CLI", () => {
     expect(() =>
       buildHandoff({ notes: "x", decision: [], file: [] }, { ...GIT, commit: null }),
     ).toThrow(/git/);
+  });
+
+  it("buildHandoff preserves files up to maxFilesModified and warns when truncating above limit", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const atLimit = Array.from(
+      { length: HANDOFF_LIMITS.maxFilesModified },
+      (_, i) => `src/f${i}.ts`,
+    );
+    const kept = buildHandoff(
+      { notes: "Siap", decision: [], file: atLimit },
+      { ...GIT, changedFiles: [] },
+    );
+    expect(kept.files_modified).toHaveLength(HANDOFF_LIMITS.maxFilesModified);
+    expect(errSpy).not.toHaveBeenCalled();
+
+    const tooMany = Array.from(
+      { length: HANDOFF_LIMITS.maxFilesModified + 5 },
+      (_, i) => `src/f${i}.ts`,
+    );
+    const sliced = buildHandoff(
+      { notes: "Siap", decision: [], file: [] },
+      { ...GIT, changedFiles: tooMany },
+    );
+    expect(sliced.files_modified).toHaveLength(HANDOFF_LIMITS.maxFilesModified);
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(String(errSpy.mock.calls[0]?.[0])).toContain("files_modified");
+    expect(String(errSpy.mock.calls[0]?.[0])).toContain(
+      String(HANDOFF_LIMITS.maxFilesModified + 5),
+    );
   });
 
   it("renderClaim menampilkan instruksi, revisi, dan handoff dependensi", () => {
@@ -486,6 +515,74 @@ describe("fallback CLI", () => {
     };
     expect(parsed.persona?.rules).toEqual([]);
     expect(parsed.context_pack?.epic_summary).toContain("Parity");
+  });
+
+  it("rejects task checkout flags in epic mode before the service call", async () => {
+    const { dir } = await makeTempGitRepo();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: "11111111-2222-4333-8444-555555555555",
+      repo_name: "be",
+      isolation: { mode: "epic" },
+    });
+    const service = new LocalService(dir, config);
+    const call = vi.spyOn(service, "callTool");
+    for (const opts of [
+      { createWorktree: true, branch: "custom" },
+      { createWorktree: true, path: "../custom" },
+      { createWorktree: true, base: "main" },
+      { worktree: true },
+    ]) {
+      await expect(
+        taskClaim(service, config.project_id, {
+          ...opts,
+          cwd: dir,
+          project: { root: dir, config },
+        }),
+      ).rejects.toThrow(/--isolation task/);
+    }
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("prints a one-line stderr notice and ignores --create-worktree in epic mode", async () => {
+    const { dir } = await makeTempGitRepo();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: "11111111-2222-4333-8444-555555555555",
+      repo_name: "be",
+      isolation: { mode: "epic" },
+    });
+    const service = new LocalService(dir, config);
+    await service.callTool("upsert_persona", { alias: "be", role: "backend" });
+    const { epic } = await service.callTool("create_epic", { title: "Epic notice" });
+    const { created } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [{ ref: "t1", title: "Task 1", prompt_instruction: "Kerjakan", persona: "be" }],
+    });
+    const t1 = created[0]?.task_id;
+    if (!t1) throw new Error("Expected task");
+    await service.callTool("manage_task", { action: "approve_plan", task_id: t1 });
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await taskClaim(service, t1, {
+      as: "be",
+      createWorktree: true,
+      json: true,
+      cwd: dir,
+      project: { root: dir, config },
+    });
+    const parsed = JSON.parse(String(logSpy.mock.lastCall?.[0])) as {
+      worktree?: { kind: string; path: string };
+    };
+    expect(parsed.worktree?.kind).toBe("epic");
+    if (parsed.worktree?.path) tempDirs.push(parsed.worktree.path);
+    const notices = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((msg) => msg.includes("--create-worktree"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).not.toContain("\n");
+    expect(notices[0]).toContain("--isolation task");
   });
 
   it("taskDone membaca git state dari worktree_path lease aktif bila dijalankan dari primary root", async () => {

@@ -1,29 +1,48 @@
 import { z } from "zod";
 import {
   AgentAliasSchema,
+  CONFIG_ARGV_ITEM_MAX_CHARS,
+  CONFIG_ARGV_MAX_ITEMS,
+  type ConfigArgv,
+  ConfigArgvSchema,
+  DEFAULT_ISOLATION_MAX_WORKTREES,
+  DEFAULT_PLATFORMS,
   IdSchema,
+  ISOLATION_MODES,
+  type IsolationConfig,
+  IsolationConfigSchema,
+  type IsolationMode,
+  IsolationModeSchema,
+  LEGACY_ISOLATION_MODE,
+  type PlatformId,
+  PlatformIdSchema,
   ProjectLayoutSchema,
   RepoNameSchema,
   RoleSchema,
+  SUPPORTED_PLATFORMS,
 } from "./common.js";
+import { ProjectContextSchema } from "./project-context.js";
 
 /** Versi skema .catenext/config.yaml yang dipahami versi paket ini. */
 export const CONFIG_SCHEMA_VERSION = 1;
 
-/** Platform IDE / CLI yang didukung untuk setup server MCP Catenext. */
-export const SUPPORTED_PLATFORMS = [
-  "claude-code",
-  "cursor",
-  "codex",
-  "antigravity",
-  "opencode",
-  "windsurf",
-  "vscode",
-] as const;
-export const PlatformIdSchema = z.enum(SUPPORTED_PLATFORMS);
-export type PlatformId = z.infer<typeof PlatformIdSchema>;
-
-export const DEFAULT_PLATFORMS: PlatformId[] = ["claude-code", "cursor", "codex", "antigravity"];
+export {
+  CONFIG_ARGV_ITEM_MAX_CHARS,
+  CONFIG_ARGV_MAX_ITEMS,
+  type ConfigArgv,
+  ConfigArgvSchema,
+  DEFAULT_ISOLATION_MAX_WORKTREES,
+  DEFAULT_PLATFORMS,
+  ISOLATION_MODES,
+  type IsolationConfig,
+  IsolationConfigSchema,
+  type IsolationMode,
+  IsolationModeSchema,
+  LEGACY_ISOLATION_MODE,
+  type PlatformId,
+  PlatformIdSchema,
+  SUPPORTED_PLATFORMS,
+};
 
 export const EMBEDDING_PROVIDERS = ["ollama", "gemini", "openai"] as const;
 export const EmbeddingProviderSchema = z.enum(EMBEDDING_PROVIDERS);
@@ -90,6 +109,69 @@ export const ApprovalConfigSchema = z
 
 export type ApprovalConfig = z.infer<typeof ApprovalConfigSchema>;
 
+// --- isolation / setup / cache / verify / cleanup (adr-isolation-per-epic) ---
+
+export const DEFAULT_SETUP_TIMEOUT_S = 900;
+export const DEFAULT_VERIFY_MAX_WORKERS = 2;
+
+export const SetupConfigSchema = z
+  .object({
+    /** `auto` = detect by lockfile; `false` = never install; argv = custom install command. */
+    install: z.union([z.literal("auto"), z.literal(false), ConfigArgvSchema]).default("auto"),
+    timeout_s: z.number().int().min(1).max(86_400).default(DEFAULT_SETUP_TIMEOUT_S),
+  })
+  .strict();
+export type SetupConfig = z.infer<typeof SetupConfigSchema>;
+
+export const CONFIG_ENV_KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+export const CONFIG_ENV_MAX_KEYS = 32;
+
+export const CacheConfigSchema = z
+  .object({
+    /** Shared build-cache env (e.g. TURBO_CACHE_DIR). Values are paths/flags, never secrets. */
+    env: z
+      .record(
+        z.string().min(1).max(100).regex(CONFIG_ENV_KEY_PATTERN, {
+          message: "env key must match ^[A-Z_][A-Z0-9_]*$",
+        }),
+        z
+          .string()
+          .max(1000)
+          .refine((s) => !/[\0\r\n]/.test(s), {
+            message: "env value must not contain NUL/newline",
+          }),
+      )
+      .refine((rec) => Object.keys(rec).length <= CONFIG_ENV_MAX_KEYS, {
+        message: `cache.env allows at most ${CONFIG_ENV_MAX_KEYS} keys`,
+      })
+      .default({}),
+  })
+  .strict();
+export type CacheConfig = z.infer<typeof CacheConfigSchema>;
+
+export const VerifyConfigSchema = z
+  .object({
+    /** Per-task verify argv (overrides task verify_command when set by service flow). */
+    task: ConfigArgvSchema.optional(),
+    /** Verify argv run on the integration branch before cleanup. */
+    integrate: ConfigArgvSchema.optional(),
+    /** Exported as CATENEXT_VERIFY_MAX_WORKERS. */
+    max_workers: z.number().int().min(1).max(64).default(DEFAULT_VERIFY_MAX_WORKERS),
+  })
+  .strict();
+export type VerifyConfig = z.infer<typeof VerifyConfigSchema>;
+
+export const CLEANUP_AFTER_MODES = ["integrate", "ask", "never"] as const;
+export const CleanupAfterSchema = z.enum(CLEANUP_AFTER_MODES);
+export type CleanupAfter = z.infer<typeof CleanupAfterSchema>;
+
+export const CleanupConfigSchema = z
+  .object({
+    after: CleanupAfterSchema,
+  })
+  .strict();
+export type CleanupConfig = z.infer<typeof CleanupConfigSchema>;
+
 /**
  * Isi .catenext/config.yaml. File ini milik manusia: tidak ada tool MCP yang boleh
  * menulisnya. State orkestrator disimpan secara lokal di .catenext/catenext.sqlite.
@@ -107,6 +189,14 @@ export const CatenextConfigSchema = z.object({
   embeddings: EmbeddingsConfigSchema.optional(),
   retention: RetentionConfigSchema.optional(),
   approval: ApprovalConfigSchema.optional(),
+  /** Absent ⇒ legacy per-task worktrees (`task`). */
+  isolation: IsolationConfigSchema.optional(),
+  /** Optional confirmed repo facts. Absence keeps stack-only consumers compatible. */
+  project_context: z.lazy(() => ProjectContextSchema).optional(),
+  setup: SetupConfigSchema.optional(),
+  cache: CacheConfigSchema.optional(),
+  verify: VerifyConfigSchema.optional(),
+  cleanup: CleanupConfigSchema.optional(),
   overrides: z
     .object({
       default_agent_alias: AgentAliasSchema.optional(),
@@ -117,6 +207,11 @@ export const CatenextConfigSchema = z.object({
 });
 
 export type CatenextConfig = z.infer<typeof CatenextConfigSchema>;
+
+/** Effective isolation mode: absent config ⇒ legacy `task` (upgrade-safe). */
+export function resolveIsolationMode(config: Pick<CatenextConfig, "isolation">): IsolationMode {
+  return config.isolation?.mode ?? LEGACY_ISOLATION_MODE;
+}
 
 export type ConfigCompatibility =
   | { ok: true }

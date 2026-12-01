@@ -4,7 +4,9 @@ import {
   type CatenextConfig,
   ClaimTaskInput,
   GetReadyTasksInput,
+  type IsolationMode,
   type McpToolOutput,
+  resolveIsolationMode,
 } from "@catenext/shared";
 import type { LocalService } from "../../service/index.js";
 import { createClaimWorktree, readManagedWorktree, WorktreeError } from "../../worktrees/index.js";
@@ -132,11 +134,15 @@ export interface ClaimOptions {
   json?: boolean;
   worktree?: boolean;
   createWorktree?: boolean;
+  isolation?: IsolationMode;
   branch?: string;
   base?: string;
   path?: string;
   cwd?: string;
-  project?: { root: string; config: Pick<CatenextConfig, "project_id" | "repo_name"> };
+  project?: {
+    root: string;
+    config: Pick<CatenextConfig, "project_id" | "repo_name" | "isolation">;
+  };
 }
 
 async function claimNewWorktree(
@@ -151,7 +157,13 @@ async function claimNewWorktree(
   // Validate task/persona syntax before touching Git. Only LocalService authorizes actual claims.
   const claim = prepare(
     ClaimTaskInput,
-    { task_id: taskId, agent_alias: opts.as, compact: true, include_context: true },
+    {
+      task_id: taskId,
+      agent_alias: opts.as,
+      isolation: opts.isolation,
+      compact: true,
+      include_context: true,
+    },
     ["task_id", "agent_alias"],
   );
   const checkout = await createClaimWorktree(root, cwd, config, claim.task_id, randomUUID(), opts);
@@ -192,7 +204,22 @@ async function claimNewWorktree(
 
 export async function taskClaim(service: LocalService, taskId: string, opts: ClaimOptions) {
   const cwd = opts.cwd ?? process.cwd();
-  if (opts.createWorktree) return claimNewWorktree(service, taskId, cwd, opts);
+  const isEpicMode =
+    (opts.isolation ?? resolveIsolationMode(opts.project?.config ?? {})) === "epic";
+  if (isEpicMode) {
+    if (
+      opts.worktree ||
+      opts.branch !== undefined ||
+      opts.path !== undefined ||
+      opts.base !== undefined
+    ) {
+      throw new PlanningInputError(
+        "Mode epic mengelola checkout secara otomatis. Gunakan --isolation task untuk --worktree, --branch, --path, atau --base.",
+      );
+    }
+  } else if (opts.createWorktree) {
+    return claimNewWorktree(service, taskId, cwd, opts);
+  }
   if (opts.branch !== undefined || opts.path !== undefined) {
     throw new PlanningInputError("--branch dan --path hanya berlaku bersama --create-worktree.");
   }
@@ -216,6 +243,7 @@ export async function taskClaim(service: LocalService, taskId: string, opts: Cla
     ClaimTaskInput,
     {
       task_id: taskId,
+      isolation: opts.isolation,
       compact: true,
       include_context: true,
       ...(opts.as ? { agent_alias: opts.as } : {}),
@@ -244,7 +272,17 @@ export async function taskClaim(service: LocalService, taskId: string, opts: Cla
         }
       : undefined;
   const res = await service.callTool("claim_task", payload, { beforeClaim: validate });
+  if (isEpicMode && opts.createWorktree) {
+    console.error(
+      "! Mode epic mengelola checkout secara otomatis; --create-worktree diabaikan (gunakan --isolation task untuk checkout manual).",
+    );
+  }
   if (opts.json) return console.log(JSON.stringify(res, null, 2));
   console.log(renderClaim(res));
   printClaimWarnings(res);
+  if (res.worktree?.kind === "epic") {
+    console.log(
+      `\nCheckout epic tersedia: ${JSON.stringify(res.worktree.path)} (${res.worktree.branch}). Pindah ke folder ini sebelum bekerja.`,
+    );
+  }
 }

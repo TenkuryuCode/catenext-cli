@@ -33,7 +33,7 @@ import { LocalService } from "../service/index.js";
 import { createGitTemplate, type GitTemplate } from "../test-helpers/git-template.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { slow } from "../test-helpers/slow.js";
-import type { McpRole } from "./catalog.js";
+import { type McpRole, TOOLS_LIST_PAGE_BUDGET, toolsForRole } from "./catalog.js";
 import { createCatenextMcpServer } from "./server.js";
 import type { McpTransport } from "./stdio.js";
 
@@ -108,6 +108,22 @@ async function createTempGitRepo(prefix: string): Promise<string> {
 async function gitHead(cwd: string): Promise<string> {
   const { stdout } = await exec("git", ["rev-parse", "HEAD"], { cwd });
   return stdout.trim();
+}
+
+/** Follow MCP `tools/list` cursors until exhausted, recording each page's result bytes. */
+async function listAllTools(client: Client) {
+  const tools: Array<{ name: string }> = [];
+  const pageBytes: number[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools(cursor ? { cursor } : undefined);
+    pageBytes.push(
+      Buffer.byteLength(JSON.stringify({ tools: page.tools, nextCursor: page.nextCursor })),
+    );
+    tools.push(...page.tools);
+    cursor = page.nextCursor;
+  } while (cursor && pageBytes.length < 50);
+  return { tools, pageBytes };
 }
 
 async function connectMcp(
@@ -255,6 +271,8 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
 
       const summary: Array<{
         profile: string;
+        pages: number;
+        maxPageBytes: number;
         toolCount: number;
         responseBytes: number;
         proxyTokenEstimate: number;
@@ -265,11 +283,22 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
           role: profile.role,
           allowCrud: profile.allowCrud,
         });
-        const listed = await client.listTools();
+        const listed = await listAllTools(client);
         const json = JSON.stringify({ tools: listed.tools });
         const bytes = Buffer.byteLength(json, "utf8");
+        const budget = profile.role ? TOOLS_LIST_PAGE_BUDGET[profile.role] : undefined;
+        if (budget === undefined) expect(listed.pageBytes).toHaveLength(1);
+        for (const pageBytes of listed.pageBytes) {
+          if (budget !== undefined) expect(pageBytes).toBeLessThanOrEqual(budget);
+        }
+        expect(new Set(listed.tools.map((t) => t.name)).size).toBe(listed.tools.length);
+        expect(listed.tools.map((t) => t.name)).toEqual(
+          toolsForRole(profile.role, profile.allowCrud),
+        );
         summary.push({
           profile: profile.name,
+          pages: listed.pageBytes.length,
+          maxPageBytes: Math.max(...listed.pageBytes),
           toolCount: listed.tools.length,
           responseBytes: bytes,
           proxyTokenEstimate: estimateTokens(json),
@@ -292,6 +321,90 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
 
       if (process.env.CATENEXT_BENCHMARK_PRINT === "1") {
         console.log("TOOLS_LIST_BENCHMARK", JSON.stringify(summary));
+      }
+    },
+    slow(30_000),
+  );
+
+  it(
+    "rejects malformed and cross-role tools/list cursors and keeps the legacy catalog behind CATENEXT_MCP_COMPACT=0",
+    async () => {
+      const repoRoot = await createTempGitRepo("catenext-bench-cursor-");
+      const { service } = await setupSeededProject(repoRoot);
+      const worker = await connectMcp(service, repoRoot, { role: "worker" });
+      const orch = await connectMcp(service, repoRoot, { role: "orchestrator" });
+      const first = await worker.listTools();
+      const cursor = requireValue(first.nextCursor, "worker catalog must paginate");
+      await expect(orch.listTools({ cursor })).rejects.toThrow(/cursor/i);
+      for (const bad of [
+        "not-a-cursor!",
+        "",
+        Buffer.from("catenext-tools-v1:worker:999").toString("base64url"),
+      ]) {
+        await expect(worker.listTools({ cursor: bad })).rejects.toThrow(/cursor/i);
+      }
+      const workerAll = await listAllTools(worker);
+      expect(workerAll.tools.map((t) => t.name)).not.toContain("create_tasks");
+      expect(workerAll.tools.map((t) => t.name)).not.toContain("manage_task");
+
+      const prev = process.env.CATENEXT_MCP_COMPACT;
+      process.env.CATENEXT_MCP_COMPACT = "0";
+      try {
+        const legacy = await connectMcp(service, repoRoot, { role: "worker" });
+        const page = await legacy.listTools();
+        expect(page.nextCursor).toBeUndefined();
+        expect(page.tools.map((t) => t.name)).toEqual(toolsForRole("worker"));
+      } finally {
+        if (prev === undefined) delete process.env.CATENEXT_MCP_COMPACT;
+        else process.env.CATENEXT_MCP_COMPACT = prev;
+      }
+    },
+    slow(30_000),
+  );
+
+  it(
+    "session_brief over MCP returns one complete pending card (<=1.5KB) by default and all cards with verbose",
+    async () => {
+      const repoRoot = await createTempGitRepo("catenext-bench-brief-");
+      const { service, epicId } = await setupSeededProject(repoRoot);
+      await service.callTool("create_tasks", {
+        epic_id: epicId,
+        tasks: ["a", "b", "c", "d"].map((ref) => ({
+          ref,
+          title: `Pending plan ${ref} with a reasonably descriptive title`,
+          prompt_instruction: `Implement ${ref} carefully. `.repeat(20),
+          persona: "be",
+          repo_name: "catenext",
+        })),
+      });
+      const client = await connectMcp(service, repoRoot, { role: "orchestrator" });
+      const compact = await callMcpTool(client, "session_brief", {});
+      const brief = JSON.parse(compact.text) as {
+        pending_approvals: Array<Record<string, unknown>>;
+        pending_approvals_total: number;
+        approvals_by_epic?: Array<{ draft: number }>;
+      };
+      expect(compact.responseBytes).toBeLessThanOrEqual(1536);
+      expect(brief.pending_approvals).toHaveLength(1);
+      expect(brief.pending_approvals_total).toBe(4);
+      expect(brief.approvals_by_epic?.[0]?.draft).toBe(4);
+      const card = requireValue(brief.pending_approvals[0], "missing card");
+      expect(card.task_id).toEqual(expect.any(String));
+      expect(card.status).toBe("DRAFT");
+      expect(card.approval_snapshot).toMatch(/^[a-f0-9]{64}$/);
+
+      const verbose = await callMcpTool(client, "session_brief", { verbose: true });
+      const full = JSON.parse(verbose.text) as { pending_approvals: unknown[] };
+      expect(full.pending_approvals).toHaveLength(4);
+      // Same safety card leads both payloads.
+      expect((full.pending_approvals[0] as Record<string, unknown>).approval_snapshot).toBe(
+        card.approval_snapshot,
+      );
+      if (process.env.CATENEXT_BENCHMARK_PRINT === "1") {
+        console.log(
+          "SESSION_BRIEF_BENCHMARK",
+          JSON.stringify({ compact: compact.responseBytes, verbose: verbose.responseBytes }),
+        );
       }
     },
     slow(30_000),

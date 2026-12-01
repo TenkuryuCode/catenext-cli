@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { PlatformId, RuntimeContext } from "@catenext/shared";
 import { SUBAGENT_DIRS } from "../agents/subagents.js";
-import { buildMcpToolCatalog, toolsForRole } from "./catalog.js";
+import {
+  buildMcpToolCatalog,
+  paginateToolsList,
+  toolsForRole,
+  toolsListPageBudget,
+} from "./catalog.js";
 import { getPrompt, listPrompts } from "./handlers/prompts.js";
 import {
   type ClientCapabilities,
@@ -144,6 +149,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
   const log = opts.log ?? ((m: string) => process.stderr.write(`[catenext] ${m}\n`));
   const tools = buildMcpToolCatalog(opts.role, opts.allowCrud);
   const allowedTools = new Set<string>(tools.map((tool) => tool.name));
+  const toolsPageBudget = toolsListPageBudget(opts.role);
   const requestTimeoutMs = opts.elicitationTimeoutMs ?? DEFAULT_SERVER_REQUEST_TIMEOUT_MS;
   let activeTransport: McpTransport | undefined;
   let supportsResourceLinks = false;
@@ -360,13 +366,27 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
         case "ping":
           await sendResult(transport, id, {});
           return;
-        case "tools/list":
-          await sendResult(transport, id, {
-            tools: supportsStructuredContent
-              ? tools
-              : tools.map(({ outputSchema: _outputSchema, ...rest }) => rest),
+        case "tools/list": {
+          const listed = supportsStructuredContent
+            ? tools
+            : tools.map(({ outputSchema: _outputSchema, ...rest }) => rest);
+          if (toolsPageBudget === undefined) {
+            await sendResult(transport, id, { tools: listed });
+            return;
+          }
+          const paged = paginateToolsList(listed, {
+            cursor: isPlainObject(params) ? params.cursor : undefined,
+            maxBytes: toolsPageBudget,
+            role: opts.role,
+            allowCrud: opts.allowCrud,
           });
+          if (!paged.ok) {
+            await sendError(transport, id, JSONRPC_INVALID_PARAMS, "Invalid tools/list cursor.");
+            return;
+          }
+          await sendResult(transport, id, paged.page);
           return;
+        }
         case "resources/list":
           await sendHandlerResult(transport, id, await listResources(opts.context));
           return;

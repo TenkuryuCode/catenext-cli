@@ -342,7 +342,10 @@ export const SessionBriefOutput = z.object({
   ready_count: z.number().int().min(0),
   blocked_count: z.number().int().min(0),
   draft_count: z.number().int().min(0),
-  /** Human decisions the orchestrator must present (chat or numbered options). */
+  /**
+   * Human decisions the orchestrator must present (chat or numbered options). Compact (default)
+   * returns only the next complete card; `verbose: true` returns up to 10 cards.
+   */
   pending_approvals: z.array(PendingApprovalSchema).max(10).default([]),
   /** Total pending approvals (DRAFT + NEEDS_REVIEW); `pending_approvals` is capped for display. */
   pending_approvals_total: z.number().int().min(0).default(0),

@@ -1,4 +1,4 @@
-import { DOCUMENT_KINDS } from "@catenext/shared";
+import { DOCUMENT_KINDS, renderRepoContext } from "@catenext/shared";
 import type { Command } from "commander";
 import {
   permissionGrant,
@@ -6,7 +6,7 @@ import {
   permissionRevoke,
   permissionSet,
 } from "../cli/handlers/fallback-index.js";
-import { cliService } from "../cli/handlers/planning-context.js";
+import { cliService, requireRoot } from "../cli/handlers/planning-context.js";
 import {
   docArchive,
   docGet,
@@ -21,6 +21,55 @@ import { friendly, parseIntRange } from "./shared.js";
 
 /** Register `root`, `permission`, `index`, `doc`, and `search` commands. */
 export function registerProjectCommands(program: Command) {
+  const context = program.command("context").description("Show or verify confirmed repo context");
+  for (const name of ["show", "verify"] as const) {
+    context
+      .command(name)
+      .option("--json", "Keluaran JSON")
+      .action((opts: { json?: boolean }) =>
+        friendly(async () => {
+          const root = await requireRoot(true);
+          const { readConfig } = await import("../core/config.js");
+          // Do not echo YAML or validation diagnostics that may quote input values.
+          const config = await readConfig(root).catch(() => null);
+          if (!config) {
+            process.exitCode = 1;
+            const error = { ok: false, error: "Invalid or unreadable project configuration." };
+            console.log(opts.json ? JSON.stringify(error) : error.error);
+            return;
+          }
+          if (name === "show") {
+            const content = renderRepoContext(config.project_context, config.stack);
+            console.log(
+              opts.json
+                ? JSON.stringify({
+                    configured: config.project_context?.confirmed === true,
+                    content,
+                  })
+                : content,
+            );
+          } else {
+            const { verifyRepoContext } = await import("../init/drift.js");
+            const report = await verifyRepoContext(
+              root,
+              config.project_context,
+              program.version() || "0.0.0-dev",
+            );
+            const ok = report.issues.length === 0 && !report.incomplete;
+            if (!ok) process.exitCode = 1;
+            console.log(
+              opts.json
+                ? JSON.stringify({ ok, ...report })
+                : !report.configured
+                  ? "No confirmed repo context; using stack-only fallback."
+                  : ok
+                    ? "Repo context is current."
+                    : `Repo context requires review: ${[...report.issues, ...(report.incomplete ? ["incomplete bounded scan"] : [])].join(", ")}.`,
+            );
+          }
+        }),
+      );
+  }
   const rootCmd = program
     .command("root")
     .description("Workspace roots di luar (atau di dalam) checkout; dimiliki persona");
@@ -236,7 +285,7 @@ export function registerProjectCommands(program: Command) {
     .argument("<query>", "Query pencarian")
     .option(
       "--source <src>",
-      "Sumber: document|skill|task|code (bisa diulang)",
+      "Sumber: document|skill|task|code|epic_summary (bisa diulang; tanpa --source = semua sumber, termasuk code)",
       (v, prev: string[]) => [...prev, v],
       [] as string[],
     )

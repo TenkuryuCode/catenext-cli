@@ -14,11 +14,13 @@ import {
 } from "../core/config.js";
 import { backupDatabase, restoreDatabase } from "../db/backup.js";
 import { formatDoctorReport, runDoctor } from "../doctor/index.js";
+import { extractAgentsBlock } from "../init/agents-md.js";
+import { readGeneratedVersion } from "../init/drift.js";
 import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { formatChecks, verifySetup } from "../verify/index.js";
-import { decideApply, editActions } from "./apply-gate.js";
+import { decideApply } from "./apply-gate.js";
 import {
   confirm,
   defaultMcpCommand,
@@ -79,6 +81,7 @@ export function registerOpsCommands(program: Command, version: string) {
           };
           const plan = await planSync({
             root,
+            version,
             platforms: opts.platform,
             fix: Boolean(opts.fix),
             force: Boolean(opts.force),
@@ -96,6 +99,7 @@ export function registerOpsCommands(program: Command, version: string) {
               stack: config.stack ?? [],
               repoName: config.repo_name,
               layout: config.layout,
+              projectContext: config.project_context,
             },
             { force: Boolean(opts.force) },
           );
@@ -112,16 +116,28 @@ export function registerOpsCommands(program: Command, version: string) {
           });
           for (const line of formatSkillCatalogSummary(skillCatalog)) out(line);
 
-          const { computeSetupDrift } = await import("../init/drift.js");
-          const { renderSetupDriftPlan } = await import("../init/preview.js");
-          const drift = computeSetupDrift(allEdits, { cliVersion: version });
-          for (const l of renderSetupDriftPlan(drift)) out(l);
+          const { setupFileSummary } = await import("../init/preview.js");
+          const files = setupFileSummary(allEdits);
+          const promptBefore = allEdits.find((edit) => edit.path === "AGENTS.md")?.before;
+          const promptBlock = promptBefore ? extractAgentsBlock(promptBefore) : undefined;
+          const promptMigration = Boolean(
+            promptBlock && readGeneratedVersion(promptBlock) !== version,
+          );
+          if (promptMigration)
+            out(
+              "Generated AGENTS.md block will be updated. Text outside the managed block is kept.",
+            );
+          for (const file of files)
+            out(
+              `${file.action} ${file.path} (${file.token_delta >= 0 ? "+" : ""}${file.token_delta} est. tokens)`,
+            );
           for (const path of sub.skipped)
             out(`! ${path} already exists and is not Catenext-managed; skipped.`);
           if (fixable && !opts.fix && !opts.force) {
             // Blocked MCP/settings changes are previewed too: what `--fix` would write.
             const fixPlan = await planSync({
               root,
+              version,
               platforms: opts.platform,
               fix: true,
               force: false,
@@ -131,7 +147,7 @@ export function registerOpsCommands(program: Command, version: string) {
             const blocked = fixPlan.edits.filter((e) => !planned.has(e.path));
             if (blocked.length) {
               out("Akan berubah hanya dengan `catenext sync --fix`:");
-              for (const l of renderSetupDriftPlan(computeSetupDrift(blocked))) out(l);
+              for (const file of setupFileSummary(blocked)) out(`${file.action} ${file.path}`);
             }
           }
 
@@ -139,7 +155,8 @@ export function registerOpsCommands(program: Command, version: string) {
             ok: true,
             applied: false,
             dry_run: Boolean(opts.dryRun),
-            files: editActions(allEdits),
+            files,
+            ...(promptMigration ? { prompt_migration: true } : {}),
             findings: plan.findings,
             skipped: sub.skipped,
             next_steps: [] as string[],

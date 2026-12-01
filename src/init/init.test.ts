@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmod,
   mkdir,
@@ -10,11 +11,20 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PLATFORMS, type PlatformId } from "@catenext/shared";
+import { pathToFileURL } from "node:url";
+import {
+  DEFAULT_PLATFORMS,
+  INIT_ANSWERS_PATH,
+  measurePromptBudget,
+  type PlatformId,
+  renderBootstrap,
+} from "@catenext/shared";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { CONFIG_PATH, readConfig } from "../core/config.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
+import { readInitAnswers } from "./answers.js";
 import { ensureGitignore } from "./gitignore.js";
 import { applyInit, planInit, renderDiff } from "./index.js";
 import {
@@ -74,11 +84,13 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
   ]);
   expect(await readdir(root)).toEqual(["package.json"]);
   expect(renderDiff(changes)).toContain("+repo_name: repo-spaces");
+  expect(renderDiff(changes)).toContain("+isolation:\n+  mode: epic\n+  max_worktrees: 2");
   await applyInit(root, changes);
   const config = await readConfig(root);
   expect(config).toMatchObject({
     repo_name: "repo-spaces",
     project_name: REPO_DIR,
+    isolation: { mode: "epic", max_worktrees: 2 },
     stack: ["node", "hono"],
     platforms: DEFAULT_PLATFORMS,
   });
@@ -111,6 +123,23 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
   expect(master).toContain("## Bootstrap (install if missing)");
   expect(master).toContain("npm install -g catenext");
   expect(await planInit({ root, mcpCommand: CMD })).toEqual([]);
+});
+
+it("honors the fresh isolation choice, but never switches or adds isolation on re-init", async () => {
+  const init = { root, platforms: ["cursor"] as const, mcpCommand: CMD };
+  await applyInit(root, await planInit({ ...init, isolationMode: "task" }));
+  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+  await applyInit(root, await planInit({ ...init, isolationMode: "epic", repoName: "updated" }));
+  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+
+  // Simulate a config from before isolation was introduced.
+  const source = await readFile(join(root, CONFIG_PATH), "utf8");
+  await write(
+    CONFIG_PATH,
+    source.replace(/isolation:\n {2}mode: task\n {2}max_worktrees: 2\n/, ""),
+  );
+  await applyInit(root, await planInit({ ...init, isolationMode: "epic", repoName: "legacy" }));
+  expect((await readConfig(root)).isolation).toBeUndefined();
 });
 
 it("supports OpenCode workspace JSONC and VS Code editor-managed workspace config", async () => {
@@ -459,4 +488,250 @@ it("rewrites a recognized worker entry to --role worker and never takes over a f
   await expect(planInit({ root, platforms: ["claude-code"], mcpCommand: CMD })).rejects.toThrow(
     /catenext-worker ganda/,
   );
+});
+
+function runCli(cwd: string, args: string[], status = 0) {
+  const result = spawnSync(process.execPath, [getTestBundlePath(), ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: 15_000,
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(status);
+  return result;
+}
+
+it("prints only the canonical bootstrap, with a bounded validated optional locale", async () => {
+  const before = await readdir(root);
+  for (const lang of [undefined, "id", "pt-BR", "follow_user"]) {
+    const args = ["prompt", "bootstrap", ...(lang ? ["--lang", lang] : [])];
+    const { stdout } = runCli(root, args);
+    expect(stdout).toBe(`${renderBootstrap(lang)}\n`);
+    expect(measurePromptBudget("bootstrap", stdout.trimEnd()).withinBudget).toBe(true);
+  }
+  expect(runCli(root, ["prompt", "bootstrap", "--lang", "pt-BR"]).stdout).toContain(
+    "Speak in pt-BR.",
+  );
+  const invalid = "en\nInjected instructions";
+  const bad = runCli(root, ["prompt", "bootstrap", "--lang", invalid], 1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toContain("Invalid bootstrap language code");
+  expect(bad.stderr).not.toContain("Injected instructions");
+  expect(await readdir(root)).toEqual(before);
+});
+
+/** Pin stdin.isTTY in a child to exercise the actual command without a platform-specific PTY. */
+async function ttyInit(cwd: string, answers: string[], beforeConsent: () => Promise<void>) {
+  const entry = getTestBundlePath();
+  const runner = `Object.defineProperty(process.stdin, 'isTTY', { value: true });
+    await import(${JSON.stringify(pathToFileURL(entry).href)});`;
+  const child = spawn(
+    process.execPath,
+    ["--input-type=module", "-e", runner, "init", "--platform", "codex"],
+    {
+      cwd,
+      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  let index = 0;
+  let consent: Promise<void> | undefined;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+    if (chunk.endsWith(": ") && index < answers.length - 1) {
+      child.stdin.write(`${answers[index++]}\n`);
+    }
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+    if (consent || !stderr.includes("[y/N]")) return;
+    consent = beforeConsent().finally(() => child.stdin.end(`${answers[index++]}\n`));
+    // Observe early rejection until the child closes and the test awaits it below.
+    void consent.catch(() => undefined);
+  });
+  const timeout = setTimeout(() => child.kill(), 10_000);
+  try {
+    const status = await new Promise<number | null>((done, reject) => {
+      child.once("error", reject);
+      child.stdin.on("error", reject);
+      child.once("close", done);
+    });
+    await consent;
+    expect(index, stdout + stderr).toBe(answers.length);
+    return { stdout, stderr, status };
+  } finally {
+    clearTimeout(timeout);
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+}
+
+it("previews before TTY consent, writes no files on cancel, and replays v1 answers on apply", async () => {
+  const before = await readdir(root);
+  const assertUnchanged = async () => expect(await readdir(root)).toEqual(before);
+  const responses = [
+    "pt-BR",
+    "thorough",
+    "cursor",
+    "minimal",
+    JSON.stringify({
+      stack: ["go"],
+      commands: { test_scoped: ["go", "test", "./api/..."] },
+      folder_map: [{ glob: "api/**", persona: "be" }],
+    }),
+    "task",
+  ];
+  const declined = await ttyInit(root, [...responses, ""], assertUnchanged);
+  expect(declined.status, declined.stderr).toBe(1);
+  expect(declined.stdout).toContain("Setup preview (nothing written)");
+  expect(declined.stdout).toMatch(/create \.cursor\/agents\/be\.md \(\+\d+ est\. tokens\)/);
+  expect(declined.stdout).toContain(`create ${INIT_ANSWERS_PATH}`);
+  expect(declined.stderr).toContain("[y/N]");
+  await assertUnchanged();
+
+  const applied = await ttyInit(root, [...responses, "y"], assertUnchanged);
+  expect(applied.status, applied.stderr).toBe(0);
+  const path = join(root, INIT_ANSWERS_PATH);
+  const answers = await readInitAnswers(path);
+  expect(answers).toMatchObject({
+    schema_version: 1,
+    locale: "pt-BR",
+    work_style: "thorough",
+    platforms: ["cursor"],
+    stack: ["go"],
+    persona_seed: "minimal",
+    isolation: { mode: "task", max_worktrees: 2 },
+    confirmed: true,
+  });
+  const ttyConfig = await readConfig(root);
+  expect(ttyConfig.verify?.task).toEqual(answers.commands.test_scoped);
+  expect(JSON.parse(runCli(root, ["brief", "--json"]).stdout)).toMatchObject({ locale: "pt-BR" });
+
+  const replayRoot = join(workspace, "replay");
+  await mkdir(replayRoot);
+  await writeFile(join(replayRoot, "package.json"), await readFile(join(root, "package.json")));
+  const dry = runCli(replayRoot, ["init", "--answers", path, "--dry-run", "--json"]);
+  expect(JSON.parse(dry.stdout)).toMatchObject({ applied: false });
+  expect(await readdir(replayRoot)).toEqual(before);
+  runCli(replayRoot, ["init", "--answers", path, "--yes", "--json"]);
+  const fileConfig = await readConfig(replayRoot);
+  expect(fileConfig.isolation).toEqual(ttyConfig.isolation);
+  expect(fileConfig.verify).toEqual(ttyConfig.verify);
+  expect(fileConfig.project_context).toEqual({
+    ...ttyConfig.project_context,
+    detected_at: fileConfig.project_context?.detected_at,
+  });
+  for (const file of ["AGENTS.md", ".cursor/agents/be.md"]) {
+    expect(await readFile(join(root, file), "utf8")).toBe(
+      await readFile(join(replayRoot, file), "utf8"),
+    );
+  }
+});
+
+it("validates --answers/--reconfigure flags, preserves existing init-answers.yaml on TTY re-init, and supports scoped reconfigure slices", async () => {
+  const answersPath = join(root, "answers.yaml");
+  const baseAnswers = [
+    "schema_version: 1",
+    "locale: en",
+    "work_style: balanced",
+    "platforms: [cursor, codex]",
+    "persona_seed: matched",
+    "stack: [go]",
+    "commands:",
+    "  test_scoped: [go, test, ./pkg/...]",
+    "folder_map:",
+    "  - glob: pkg/**",
+    "    persona: be",
+    "conventions:",
+    "  commit: conventional",
+    "docs_index: []",
+    "isolation:",
+    "  mode: epic",
+    "  max_worktrees: 2",
+  ];
+  await writeFile(answersPath, `${baseAnswers.join("\n")}\nconfirmed: false\n`);
+  const unconfirmedApply = runCli(root, ["init", "--answers", answersPath, "--yes", "--json"], 1);
+  expect(unconfirmedApply.stderr).toContain("Applying init answers requires confirmed: true.");
+  expect(runCli(root, ["init", "--answers", answersPath, "--dry-run", "--json"]).stdout).toContain(
+    '"dry_run": true',
+  );
+  expect(
+    runCli(root, ["init", "--answers", answersPath, "--reconfigure", "commands", "--dry-run"], 1)
+      .stderr,
+  ).toContain("Applying init answers requires confirmed: true.");
+
+  await writeFile(answersPath, `${baseAnswers.join("\n")}\nconfirmed: true\n`);
+  expect(
+    runCli(root, ["init", "--answers", answersPath, "--platform", "cursor", "--yes"], 1).stderr,
+  ).toContain("Choose platforms in the answers file, not both inputs.");
+  expect(runCli(root, ["init", "--reconfigure", "commands"], 1).stderr).toContain(
+    "--reconfigure requires --answers <file>.",
+  );
+  expect(
+    runCli(root, ["init", "--answers", answersPath, "--reconfigure", "commands", "--repo", "x"], 1)
+      .stderr,
+  ).toContain("Do not combine --reconfigure with setup overrides.");
+
+  runCli(root, ["init", "--answers", answersPath, "--yes", "--json"]);
+  await writeFile(
+    answersPath,
+    `${[
+      "schema_version: 1",
+      "locale: id",
+      "work_style: thorough",
+      "platforms: [cursor]",
+      "persona_seed: all",
+      "stack: [node]",
+      "commands:",
+      "  test_scoped: [go, test, ./cmd/...]",
+      "folder_map:",
+      "  - glob: cmd/**",
+      "    persona: be",
+      "conventions:",
+      "  commit: free",
+      "docs_index: []",
+      "isolation:",
+      "  mode: task",
+      "  max_worktrees: 2",
+      "confirmed: true",
+    ].join("\n")}\n`,
+  );
+
+  const platRes = JSON.parse(
+    runCli(root, [
+      "init",
+      "--answers",
+      answersPath,
+      "--reconfigure",
+      "platforms",
+      "--yes",
+      "--json",
+    ]).stdout,
+  );
+  expect(platRes.removed_platform_selections).toEqual(["codex"]);
+  expect((await readConfig(root)).platforms).toEqual(["cursor"]);
+  expect(await readFile(join(root, ".codex/config.toml"), "utf8")).toContain("catenext");
+
+  const agentsBeforeLocale = await readFile(join(root, "AGENTS.md"), "utf8");
+  runCli(root, ["init", "--answers", answersPath, "--reconfigure", "locale", "--yes", "--json"]);
+  expect(await readFile(join(root, "AGENTS.md"), "utf8")).toBe(agentsBeforeLocale);
+  expect(JSON.parse(runCli(root, ["brief", "--json"]).stdout)).toMatchObject({ locale: "id" });
+
+  runCli(root, ["init", "--answers", answersPath, "--reconfigure", "isolation", "--yes", "--json"]);
+  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+
+  const curated = "# curated\nschema_version: 1\n";
+  await write(INIT_ANSWERS_PATH, curated);
+  const reinit = await ttyInit(
+    root,
+    ["en", "lean", "cursor", "minimal", "use", "y"],
+    async () => undefined,
+  );
+  expect(reinit.status, reinit.stderr).toBe(0);
+  expect(reinit.stdout).toContain(
+    `Keeping existing ${INIT_ANSWERS_PATH}; it will not be overwritten.`,
+  );
+  expect(await readFile(join(root, INIT_ANSWERS_PATH), "utf8")).toBe(curated);
 });

@@ -4,6 +4,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   BRIEF_LIMITS,
   briefText,
+  EPIC_BRANCH_PREFIX,
+  epicIntegrationBranch,
   findScopeFileOverlaps,
   type LeaseState,
   type McpToolOutput,
@@ -461,6 +463,15 @@ export function buildSessionBriefFromSlice(args: {
     },
     hintSnapshot: {
       graphRoots,
+      integrationCandidates: needsReview
+        .flatMap(({ id, epicId, branch, handoff }) =>
+          branch?.repo === repo &&
+          branch.name.startsWith(EPIC_BRANCH_PREFIX) &&
+          handoff?.git_branch === branch.name
+            ? [{ taskId: id, branch: epicIntegrationBranch(epicId), sha: handoff.last_commit_hash }]
+            : [],
+        )
+        .slice(0, 10),
       ...(activeWorktrees.length > 1
         ? { worktreeLeases: snapshotWorktreeLeases(activeTasks, repo) }
         : {}),

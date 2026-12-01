@@ -1,6 +1,6 @@
-import type { PlatformId } from "@catenext/shared";
+import { estimateTokens, type PlatformId } from "@catenext/shared";
 import { planSubagents } from "../agents/subagents.js";
-import { CONFIG_PATH, parseConfig } from "../core/config.js";
+import { CONFIG_PATH, parseConfig, readConfig } from "../core/config.js";
 import {
   discoverSkillCatalog,
   formatSkillCatalogSummary,
@@ -29,20 +29,33 @@ export async function planInitDryRunPreview(opts: {
   stack: string[];
   includeUserGlobalSkills?: boolean;
   homeDir?: string;
+  useExistingConfig?: boolean;
+  createOnly?: boolean;
 }): Promise<InitDryRunPreview> {
   const configChange = opts.changes.find((c) => c.path === CONFIG_PATH);
-  const config = configChange ? parseConfig(configChange.after) : null;
+  const config = configChange
+    ? parseConfig(configChange.after)
+    : opts.useExistingConfig
+      ? await readConfig(opts.root).catch(() => null)
+      : null;
   const stack = config?.stack ?? opts.stack;
   const personas = personasForSeed(opts.personaSeed, stack).map((p) => ({
     ...p,
     scope: "project" as const,
   }));
   const [sub, skillCatalog] = await Promise.all([
-    planSubagents(opts.root, personas, opts.platforms, {
-      stack,
-      repoName: config?.repo_name,
-      layout: config?.layout,
-    }),
+    planSubagents(
+      opts.root,
+      personas,
+      opts.platforms,
+      {
+        stack,
+        repoName: config?.repo_name,
+        layout: config?.layout,
+        projectContext: config?.project_context,
+      },
+      { keepObsolete: true, createOnly: opts.createOnly },
+    ),
     discoverSkillCatalog(opts.root, {
       platforms: opts.platforms,
       includeUserGlobal: opts.includeUserGlobalSkills,
@@ -93,6 +106,15 @@ export function renderSetupDriftPlan(
     lines.push("");
   }
   return lines;
+}
+
+/** Setup preview never emits raw existing or generated file content. */
+export function setupFileSummary(edits: readonly FileEdit[]) {
+  return edits.map(({ path, before, after }) => ({
+    path: path.replaceAll("\\", "/"),
+    action: after === null ? "delete" : before === null ? "create" : "update",
+    token_delta: estimateTokens(after ?? "") - estimateTokens(before ?? ""),
+  }));
 }
 
 export function formatInitDryRunPreview(

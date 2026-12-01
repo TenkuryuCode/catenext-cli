@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MCP_TOOLS, type McpToolOutput } from "@catenext/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { readConfig } from "../core/config.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { slow } from "../test-helpers/slow.js";
 import {
@@ -21,13 +22,105 @@ afterAll(() => h.teardownAll());
 
 describe("CLI stdio — worktree lifecycle & parallel claims", () => {
   it(
+    "previews epic isolation without writes and persists it with --yes",
+    async () => {
+      const args = ["init", "--platform", "claude-code"];
+      expect(h.cli([...args, "--dry-run"])).toContain("+isolation:\n+  mode: epic");
+      await expect(lstat(join(h.root, ".catenext"))).rejects.toMatchObject({ code: "ENOENT" });
+      h.cli([...args, "--yes"]);
+      expect((await readConfig(h.root)).isolation).toEqual({ mode: "epic", max_worktrees: 2 });
+    },
+    slow(60_000),
+  );
+
+  it(
+    "lets the service create exactly one epic checkout with config default",
+    async () => {
+      const makeTask = await h.initWorktreeProject();
+      const taskId = await makeTask("Epic lane");
+      const primarySha = h.git("rev-parse", "HEAD");
+      const first = h.cliJson("claim_task", ["claim", taskId, "--create-worktree"]);
+      const worktree = first.worktree;
+      if (!worktree?.epic_id) throw new Error("Missing epic checkout");
+      expect(worktree).toMatchObject({
+        kind: "epic",
+        created: true,
+        branch: `catenext/epic/${worktree.epic_id}/${taskId}`,
+        integration_branch: `catenext/epic/${worktree.epic_id}/integration`,
+      });
+      expect((await lstat(worktree.path)).isDirectory()).toBe(true);
+      expect(h.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+      expect(h.git("branch", "--list", `catenext/${taskId}`)).toBe("");
+      expect(h.git("rev-parse", "HEAD")).toBe(primarySha);
+      expect(h.cli(["worktree", "list"])).toContain("Isolasi claim (default proyek): epic");
+      const status = h.cliJson("worktree_status", ["worktree", "status"]);
+      expect(status.worktrees).toContainEqual(
+        expect.objectContaining({ path: worktree.path, kind: "epic", branch: worktree.branch }),
+      );
+      expect(h.cliJson("session_brief", ["brief"]).hints).toEqual(
+        expect.arrayContaining([expect.stringContaining("one coding task per epic at a time")]),
+      );
+
+      h.cliJson("complete_handoff", [
+        "done",
+        taskId,
+        "--lease",
+        first.lease_id,
+        "--notes",
+        "Fixture handoff",
+      ]);
+      const idle = h.cliJson("worktree_status", ["worktree", "status"]);
+      expect(idle.worktrees).toContainEqual(
+        expect.objectContaining({ path: worktree.path, kind: "epic", branch: null }),
+      );
+      expect(h.cli(["worktree", "list"])).toContain("(detached)");
+      expect(h.cli(["worktree", "status"])).toContain("[epic, clean]");
+      expect(h.cli(["worktree", "prune", "--help"])).toContain("verify.integrate");
+      expect(h.cli(["worktree", "prune"])).toContain("Pratinjau saja");
+      expect((await lstat(worktree.path)).isDirectory()).toBe(true);
+    },
+    slow(60_000),
+  );
+
+  it(
+    "overrides legacy task mode with --isolation epic",
+    async () => {
+      const makeTask = await h.initWorktreeProject();
+      const taskId = await makeTask("Override lane");
+      const configPath = join(h.root, ".catenext/config.yaml");
+      const fresh = await readFile(configPath, "utf8");
+      await writeFile(
+        configPath,
+        fresh.replace(/isolation:\n {2}mode: epic\n {2}max_worktrees: 2\n/, ""),
+      );
+      expect((await readConfig(h.root)).isolation).toBeUndefined();
+      const claim = h.cliJson("claim_task", ["claim", taskId, "--isolation", "epic"]);
+      expect(claim.worktree).toMatchObject({ kind: "epic", created: true });
+      expect(h.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+      expect(h.git("branch", "--list", `catenext/${taskId}`)).toBe("");
+    },
+    slow(60_000),
+  );
+  it(
     "covers claim --create-worktree, worktree list|prune preview, and doctor read-only glue",
     async () => {
       const makeTask = await h.initWorktreeProject();
+      // Exercise a config from before isolation was introduced.
+      const configPath = join(h.root, ".catenext/config.yaml");
+      const fresh = await readFile(configPath, "utf8");
+      await writeFile(
+        configPath,
+        fresh.replace(/isolation:\n {2}mode: epic\n {2}max_worktrees: 2\n/, ""),
+      );
+      expect((await readConfig(h.root)).isolation).toBeUndefined();
       const activeId = await makeTask("active lane");
       const orphanId = await makeTask("orphan lane");
 
       const active = h.claimNew(activeId, "active-lane");
+      expect(h.cli(["worktree", "list"])).toContain("Isolasi claim (default proyek): task");
+      expect(h.cliJson("worktree_status", ["worktree", "status"]).worktrees).toContainEqual(
+        expect.objectContaining({ path: active.worktree.worktree_path, kind: "task" }),
+      );
       expect(active.worktree.branch).toBe("feat/active-lane");
       expect((await lstat(active.worktree.worktree_path)).isDirectory()).toBe(true);
 
@@ -197,10 +290,32 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
       });
 
       const claimBe = claimSchema.parse(
-        JSON.parse(h.cli(["claim", beTask.task_id, "--as", "be", "--create-worktree", "--json"])),
+        JSON.parse(
+          h.cli([
+            "claim",
+            beTask.task_id,
+            "--as",
+            "be",
+            "--isolation",
+            "task",
+            "--create-worktree",
+            "--json",
+          ]),
+        ),
       );
       const claimFe = claimSchema.parse(
-        JSON.parse(h.cli(["claim", feTask.task_id, "--as", "fe", "--create-worktree", "--json"])),
+        JSON.parse(
+          h.cli([
+            "claim",
+            feTask.task_id,
+            "--as",
+            "fe",
+            "--isolation",
+            "task",
+            "--create-worktree",
+            "--json",
+          ]),
+        ),
       );
 
       expect(claimBe.worktree.branch).not.toBe("main");

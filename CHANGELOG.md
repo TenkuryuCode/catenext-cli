@@ -11,6 +11,28 @@ Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
 ## [Belum dirilis]
 
+## [0.25.0] - 2026-12-01
+
+### Ditambahkan
+- **Isolasi worktree per epic (`isolation.mode: "epic"`):**
+  - `catenext init` proyek baru kini default ke `isolation.mode: "epic"` (`max_worktrees: 2`), sementara konfigurasi lama tanpa `isolation` tetap memakai mode `task` (re-init tidak mengubah mode yang ada). Override satu claim dengan `catenext claim --isolation epic|task`.
+  - Checkout epic terkelola (`apps/cli/src/worktrees/epic.ts`) dan penyiapan dependensi berbasis hash lockfile (`apps/cli/src/worktrees/setup.ts`).
+  - Claim task pada mode epic memakai/membuat checkout epic lalu memarkirnya detached setelah `complete_handoff`; `catenext review approve` mengintegrasikan SHA handoff persis ke branch integrasi epic (bukan `main`).
+  - Pembersihan otomatis saat `cleanup.after: integrate` (menjalankan `verify.integrate` bila dikonfigurasi, menahan checkout bila verifikasi gagal, mempertahankan branch integrasi). `worktree status` dan `session_brief` melaporkan `kind` (`epic` / `task`).
+- **Setup berbasis agen, deteksi proyek & konteks repo (`init-answers.yaml`):**
+  - `catenext detect [--json]`: deteksi read-only untuk stack, perintah (array argv), kepemilikan folder (kedalaman `<= 3`), konvensi, dan indeks dokumen tanpa menulis file.
+  - `catenext prompt bootstrap [--lang <code>]`: mencetak prompt bootstrap agar agen bisa membantu setup awal sebelum MCP terpasang.
+  - Skema jawaban `.catenext/init-answers.yaml` (v1), `catenext init --answers <file> [--reconfigure <slice>]`, wizard TTY interaktif untuk konteks repo, dan `catenext context verify [--json]` untuk memverifikasi `project_context` terhadap repo.
+- **Edit & arsip section Markdown berversi (`save_document`):** dukungan parameter `section`, `section_content`, `archive`, dan `archive_section` pada tool MCP `save_document` agar pembaruan parsial dokumen seperti `sync-board` lebih hemat token.
+
+### Diubah
+- **Prompt hemat-token (`AGENTS.md` & stub persona):** saat `project_context` terkonfirmasi, L1 `AGENTS.md` menampilkan blok ringkas `Repo context` dan stub persona terkonfirmasi (`implementer` / `reviewer` / `read-verify`) dirender ringkas (`<= 400` token); stub legacy yang belum terkonfirmasi tetap utuh secara byte.
+- **MCP kompak (`tools/list` & `session_brief`):** `tools/list` per role dipaginasi menggunakan cursor sesuai anggaran halaman (`4096 B` orchestrator, `2560 B` worker/reviewer; set `CATENEXT_MCP_COMPACT=0` untuk katalog penuh legacy), dan `session_brief` diringkas ke kartu persetujuan tunggal.
+- **Dokumentasi CLI & mirror npm:** `apps/cli/mirror/README.md`, `apps/cli/mirror/docs/WORKFLOW.md`, `apps/cli/mirror/docs/BENCHMARKS.md`, `apps/cli/mirror/docs/UPGRADE.md`, dan `apps/cli/mirror/docs/REFERENCE.md` disusun dalam bahasa Inggris yang ramah pemula untuk alur `v0.25.0`, bukti benchmark penghematan token/kecepatan, dan panduan upgrade dari versi sebelumnya, serta penyelarasan `README.md` dan bantuan `catenext search --source`.
+
+### Diperbaiki & Keamanan
+- **Hardening isolasi epic (F1–F7):** allowlist env untuk setup dan `verify.integrate` (termasuk `NO_PROXY`, `no_proxy`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, serta penyaringan `GIT_*` case-insensitive dan variabel bertipe secret), pin tip branch integrasi (`integration_moved` / `integration_drift` / `integration_conflict` + recovery hints), menolak merge driver, `core.fsmonitor=false` di helper git, cache hint `session_brief` per-call, peringatan non-fatal `--create-worktree` pada mode epic, serta peringatan stderr bila `files_modified` melebihi 15 entri.
+
 ## [0.24.1] - 2026-11-30
 
 ### BREAKING

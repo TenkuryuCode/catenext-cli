@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import type { PlatformId } from "@catenext/shared";
+import { measurePromptBudget, type PlatformId, ProjectContextSchema } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import {
   renderCodexOrchestrator,
   renderCodexSubagent,
   renderOrchestratorAgent,
   renderOrchestratorStub,
+  renderPersonaStubBody,
   renderSubagent,
   renderSubagentBody,
 } from "../agents/subagents.js";
@@ -246,14 +247,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Hashes captured from the renderer (1/2/3-only flow, no removed approve queue; deliberately re-frozen for 0.24.1); any byte change fails here.
+  // Frozen after adding epic isolation guidance; approval and authorization assertions remain above.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "61e68cf6074cd2cae6d8c1690048775db49ce2cd04e573c7432b143b6a13860d",
-    antigravity: "990836073eac61051ef9489b3fbe525d170f98e82afa35fb9989c90403f8aa44",
-    opencode: "c0b5040f19ecc0c859357207d59b521de195f4417eb52c5475f626c240d0e9ec",
-    codex: "c419195f103e8a9f305d6f631f76fa95a445eb3882a5a1a6effa6c6056464963",
-    vscode: "15e28c4d4a2bcebc73b0ec1c648a7429d9f256c56af37114b177ea6eeb3774a6",
-    windsurf: "bdc3774d869421cbbe28b15fc91bb7bfa5fa4635caad5d068ef559986b2de9d8",
+    cursor: "35086e36cd11f67c795a3209de8225b7c10dbdc539270988fb31842524041598",
+    antigravity: "dc339baf41bcbffe7353b08b28a45f42a725a01ae73bb546126406ed3e45038a",
+    opencode: "33fe8bd82c78eb93403b669b10de9eb3767361cdb26c94fbe094585e517985a4",
+    codex: "18c75227b7b48bfa00cee812ec3c3d482b2e114de78ca58e9f15c070be61401e",
+    vscode: "4e23d1d1609e5184b69e1269d66f2753a1ef1505128033347f66faaf9a8be59b",
+    windsurf: "df1af64658fd596adcdfce20e0e5995c4e89dbaacf60bdd4e5b80973cb276bca",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -285,7 +286,7 @@ describe("non-claude stub output is frozen", () => {
 
   it("platform-less renderSubagentBody is byte-identical", () => {
     const body = personas.map((p) => renderSubagentBody(p, ctx)).join("\u0000");
-    expect(sha(body)).toBe("46ae826d171925629b7bd3e7d6796831784308a73d5d31fcf1e97de79cfe598f");
+    expect(sha(body)).toBe("6f9c0063402585a8026e95d011ba66276b28db7f61ca3f7235deacc12dbc496a");
   });
 });
 
@@ -330,5 +331,133 @@ describe("orchestrator stubs describe the 1/2/3 approval flow only", () => {
     );
     expect(agent).toContain("`2` means revise and `3` means next; neither runs approve.");
     expect(agent).not.toContain("catenext approve");
+  });
+});
+
+describe("persona stub token budgets with confirmed projectContext", () => {
+  const confirmed = ProjectContextSchema.parse({
+    schema_version: 1,
+    platforms: ["claude-code", "cursor", "antigravity", "opencode", "codex", "vscode"],
+    work_style: "balanced",
+    persona_seed: "matched",
+    stack: ["node", "typescript"],
+    commands: { test_scoped: ["pnpm", "exec", "vitest", "run", "--changed"] },
+    folder_map: [{ glob: "apps/api/**", persona: "be" }],
+    conventions: { commit: "conventional" },
+    docs_index: [{ path: "docs/arch.md", title: "Arch" }],
+    confirmed: true,
+    detected_at: "2026-12-01T00:00:00.000Z",
+    fingerprint: "a".repeat(64),
+  });
+  const platforms = [
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "opencode",
+    "codex",
+    "vscode",
+  ] as const satisfies readonly PlatformId[];
+
+  const reviewer = {
+    alias: "reviewer",
+    role: "reviewer",
+    rules: ["Review PRs"],
+    repos: [],
+    scope: "project" as const,
+  };
+  const security = {
+    alias: "security",
+    role: "security",
+    rules: ["Review auth, secrets handling, and input validation."],
+    repos: [],
+    scope: "project" as const,
+  };
+  const arch = {
+    alias: "arch",
+    role: "architect",
+    rules: ["Design contracts"],
+    repos: [],
+    scope: "project" as const,
+  };
+  const confirmedPersonas = [adel, reviewer, security, arch] as const;
+
+  it.each(platforms)(
+    "keeps confirmed renderPersonaStubBody within persona_stub budget (<=400 tokens) across implementer, reviewer, security, and read-verify on %s",
+    (platform) => {
+      const ctx = {
+        stack: ["node", "typescript"],
+        personas: [...confirmedPersonas],
+        projectContext: confirmed,
+      };
+      for (const persona of confirmedPersonas) {
+        const subagentBody = renderSubagentBody(persona, ctx, platform);
+        const body = renderPersonaStubBody(persona, ctx, platform);
+        const stub = renderSubagent(persona, ctx, platform);
+        const subBudget = measurePromptBudget("persona_stub", subagentBody);
+        const stubBodyBudget = measurePromptBudget("persona_stub", body);
+
+        expect(
+          subBudget.withinBudget,
+          `${platform}/${persona.alias} subagentBody=${subBudget.estimatedTokens}`,
+        ).toBe(true);
+        expect(
+          stubBodyBudget.withinBudget,
+          `${platform}/${persona.alias} personaStubBody=${stubBodyBudget.estimatedTokens}`,
+        ).toBe(true);
+        expect(body).not.toContain("## Tool hygiene");
+        expect(body).not.toContain("node, typescript");
+        expect(body).toContain("grep/rg");
+        expect(body).toContain("worktree root");
+        expect(body).toContain("git stash");
+
+        if (persona.alias === "reviewer") {
+          expect(body).toContain("review_pull_request");
+          expect(body).toContain("review_context_pack");
+          expect(body).toContain("Tool capabilities: read/verify only");
+          expect(body).not.toContain("context_pack.repo_slice");
+        } else if (persona.alias === "arch") {
+          expect(body).toContain("claim_task");
+          expect(body).toContain("Tool capabilities: read/verify only");
+          expect(body).toContain("context_pack.repo_slice");
+        } else {
+          expect(body).toContain("context_pack.repo_slice");
+          expect(stub).toContain("context_pack.repo_slice");
+        }
+
+        if (platform === "claude-code") {
+          expect(stub).toContain("disallowedTools:");
+          expect(body).toContain("catenext-worker");
+          expect(body).toContain(
+            persona.alias === "reviewer"
+              ? "mcp__catenext-worker__review_pull_request"
+              : "mcp__catenext-worker__claim_task",
+          );
+        }
+        if (platform === "opencode" && (persona.alias === "reviewer" || persona.alias === "arch")) {
+          expect(stub).toContain("  edit: deny");
+        }
+        if (platform === "codex" && (persona.alias === "reviewer" || persona.alias === "arch")) {
+          expect(stub).toContain('sandbox_mode = "read-only"');
+        }
+      }
+    },
+  );
+
+  it("keeps legacy ## Tool hygiene and restricted workflows for unconfirmed projectContext", () => {
+    const unconfirmedCtx = {
+      stack: ["node"],
+      personas: [adel, reviewer, arch],
+      projectContext: { ...confirmed, confirmed: false },
+    };
+    for (const platform of platforms) {
+      for (const persona of [adel, reviewer, arch]) {
+        const body = renderPersonaStubBody(persona, unconfirmedCtx, platform);
+        expect(body).toContain("## Tool hygiene");
+      }
+    }
+    const confirmedCtx = { stack: ["node"], personas: [adel, reviewer], projectContext: confirmed };
+    const revBody = renderSubagentBody(reviewer, confirmedCtx, "cursor");
+    expect(revBody).toContain("review_context_pack");
+    expect(revBody).not.toContain("context_pack.repo_slice");
   });
 });

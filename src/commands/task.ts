@@ -1,5 +1,5 @@
 import { BLOCKER_CATEGORIES, ManageTaskInput, ReleaseTaskInput } from "@catenext/shared";
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 import {
   type ClaimOptions,
   taskBlock,
@@ -16,6 +16,7 @@ import {
 } from "../cli/handlers/planning-context.js";
 import { taskCancel, taskCreate, taskDeps, taskUpdate } from "../cli/handlers/planning-task.js";
 import { readConfig } from "../core/config.js";
+import { LocalService } from "../service/index.js";
 import { approveWithHumanGate, collect, confirm, friendly } from "./shared.js";
 
 /** Register `task` subcommands and `unblock`. */
@@ -162,11 +163,17 @@ export function registerNextClaimCommands(program: Command) {
     .description("Kunci task dan cetak instruksi + handoff dependensinya (setara claim_task)")
     .argument("<task_id>")
     .option("--as <alias>", "Bekerja sebagai persona ini; task milik persona lain ditolak")
-    .option(
-      "--worktree",
-      "Reservasi branch checkout + lease sesi (wajib di proyek layout monorepo)",
+    .addOption(
+      new Option("--isolation <mode>", "Timpa mode isolasi proyek untuk claim ini").choices([
+        "epic",
+        "task",
+      ]),
     )
-    .option("--create-worktree", "Buat branch dan checkout baru, lalu claim dalam mode worktree")
+    .option("--worktree", "Mode task: reservasi branch checkout dan lease sesi")
+    .option(
+      "--create-worktree",
+      "Mode task: buat checkout per task; mode epic: checkout dikelola layanan secara otomatis",
+    )
     .option(
       "--branch <branch>",
       "Branch baru untuk --create-worktree (default: catenext/<task_id>)",
@@ -179,10 +186,12 @@ export function registerNextClaimCommands(program: Command) {
     .option("--json", "Keluaran JSON")
     .action((taskId: string, opts: ClaimOptions) =>
       friendly(async () => {
-        if (!opts.createWorktree) return taskClaim(await cliService(), taskId, opts);
         const root = await requireRoot(true);
         const config = await readConfig(root);
-        return taskClaim(await cliService(root), taskId, { ...opts, project: { root, config } });
+        return taskClaim(new LocalService(root, config), taskId, {
+          ...opts,
+          project: { root, config },
+        });
       }),
     );
 }

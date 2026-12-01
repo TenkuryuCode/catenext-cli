@@ -10,6 +10,7 @@ import {
 } from "../../core/scrubber.js";
 import { LocalService } from "../../service/index.js";
 import { loadCatalogSkill, saveSkill } from "../../skills/index.js";
+import { mcpCompactEnabled } from "../catalog.js";
 import { type ElicitFn, handleRequestApproval } from "./approval.js";
 import { isPlainObject, JSONRPC_INVALID_PARAMS } from "./protocol.js";
 import { buildResourceLinksForToolResult } from "./resources.js";
@@ -47,6 +48,23 @@ const json = (
 
 function zodIssues(error: z.ZodError): string {
   return error.issues.map((i) => `- ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n");
+}
+
+/**
+ * MCP compact default for session_brief: keep only the next complete approval card (all safety
+ * fields intact) plus totals/groups. `verbose: true` or `CATENEXT_MCP_COMPACT=0` keep every card.
+ */
+export function compactSessionBrief(
+  name: McpToolName,
+  parsed: unknown,
+  result: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): unknown {
+  if (name !== "session_brief" || !mcpCompactEnabled(env) || !isPlainObject(result)) return result;
+  if (isPlainObject(parsed) && parsed.verbose === true) return result;
+  const cards = (result as Record<string, unknown>).pending_approvals;
+  if (!Array.isArray(cards) || cards.length <= 1) return result;
+  return { ...result, pending_approvals: cards.slice(0, 1) };
 }
 
 async function runTool(
@@ -89,7 +107,7 @@ async function runTool(
     const saved = await saveSkill(root, MCP_TOOLS.save_repo_skill.input.parse(parsed));
     return { path: saved.path, created: saved.created };
   }
-  const result = await service.callTool(name, parsed);
+  const result = compactSessionBrief(name, parsed, await service.callTool(name, parsed));
   if (
     (name === "session_brief" || name === "get_project_context") &&
     service instanceof LocalService &&

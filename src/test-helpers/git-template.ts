@@ -50,6 +50,7 @@ export async function createGitTemplate(options: GitTemplateOptions = {}): Promi
   git(["init", "-b", defaultBranch]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  git(["config", "core.autocrlf", "false"]);
 
   const hasFiles = Object.keys(files).length > 0;
   for (const [relPath, content] of Object.entries(files)) {

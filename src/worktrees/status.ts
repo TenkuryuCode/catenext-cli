@@ -1,7 +1,9 @@
 import { isAbsolute } from "node:path";
 import type { ScopeFileOverlap } from "@catenext/shared";
+import { readConfig } from "../core/config.js";
 import { scrubText } from "../core/scrubber.js";
 import { checkBadge, createStyler, renderTable, type Styler } from "../ui/index.js";
+import { readManagedCheckout } from "./create.js";
 import {
   canonicalPath,
   exists,
@@ -32,6 +34,8 @@ import {
 } from "./types.js";
 
 const MAX_MODIFIED_FILES = 50;
+type StatusEntry = WorktreeStatusEntry & { kind?: "epic" | "task" };
+type StatusResult = Omit<WorktreeStatusResult, "worktrees"> & { worktrees: StatusEntry[] };
 
 /** Full CLI status. Keep normal per-command Git timeouts and SQLite lease enrichment. */
 export async function readWorktreeStatus(
@@ -41,7 +45,7 @@ export async function readWorktreeStatus(
     mergeDryRun?: boolean;
     plannedOverlaps?: readonly ScopeFileOverlap[];
   },
-): Promise<WorktreeStatusResult> {
+): Promise<StatusResult> {
   const result = await scanWorktreeStatus(cwd, {
     ...(options?.leases ? { leases: options.leases } : {}),
     ...(options?.mergeDryRun ? { mergeDryRun: true } : {}),
@@ -77,7 +81,7 @@ export async function readWorktreeOverlapHint(
 async function scanWorktreeStatus(
   cwd: string,
   hint?: { leases?: readonly ActiveWorktreeLease[]; signal?: AbortSignal; mergeDryRun?: boolean },
-): Promise<WorktreeStatusResult> {
+): Promise<StatusResult> {
   const signal = hint?.signal;
   const gitRunner: GitRunner = (dir, args) => runGit(dir, args, signal);
   let rawList: string;
@@ -104,10 +108,12 @@ async function scanWorktreeStatus(
       worktreePaths: await Promise.all(lease.worktreePaths.map(canonicalPath)),
     });
   }
+  // The hint scan must remain bounded and must not read config.
+  const config = !signal ? await readConfig(primaryPath).catch(() => undefined) : undefined;
   const defaultBase = await resolveDefaultBaseRef(gitRunner, primaryPath, primary.branch);
 
   const inspected: Array<
-    WorktreeStatusEntry & {
+    StatusEntry & {
       allDirtyFiles: string[];
       allAheadFiles: string[];
       bare: boolean;
@@ -150,8 +156,21 @@ async function scanWorktreeStatus(
       ? { task_id: leaseRecord.task_id, persona: leaseRecord.persona }
       : undefined;
 
+    const checkout =
+      config && index > 0 && !prunable && !rawTree.bare
+        ? await readManagedCheckout(path)
+        : undefined;
+    const marker =
+      checkout?.primary === primaryPath &&
+      checkout.marker.project_id === config?.project_id &&
+      checkout.marker.repo === config.repo_name
+        ? checkout.marker
+        : undefined;
+    const kind = marker ? ("kind" in marker ? marker.kind : "task") : undefined;
+    const epic = marker && "kind" in marker ? marker : undefined;
     if (!prunable && !rawTree.bare && rawTree.branch && rawTree.head) {
       const preferredBase =
+        epic?.integration_branch ??
         leaseRecord?.baseBranch ??
         (index > 0 ? await readMarkerBaseBranch(gitRunner, path, rawTree.branch, signal) : null);
       if (preferredBase && isValidGitRef(preferredBase)) {
@@ -225,6 +244,7 @@ async function scanWorktreeStatus(
       ahead_count: allAheadFiles.length,
       ahead_files: allAheadFiles.slice(0, MAX_MODIFIED_FILES),
       ...(lease ? { lease } : {}),
+      ...(kind ? { kind } : {}),
       ...(merged ? { merged: true } : {}),
       allDirtyFiles,
       allAheadFiles,
@@ -262,10 +282,7 @@ async function scanWorktreeStatus(
   };
 }
 
-export function formatWorktreeStatus(
-  result: WorktreeStatusResult,
-  opts: { styler?: Styler } = {},
-): string {
+export function formatWorktreeStatus(result: StatusResult, opts: { styler?: Styler } = {}): string {
   const styler = opts.styler ?? createStyler();
   const lines: string[] = [];
   if (result.worktrees.length > 0) {
@@ -273,6 +290,7 @@ export function formatWorktreeStatus(
       const branchLabel = wt.branch ?? "(detached)";
       const headLabel = wt.head ? wt.head.slice(0, 7) : "-";
       const stateParts: string[] = [];
+      if (wt.kind === "epic") stateParts.push("epic");
       if (wt.prunable) stateParts.push("missing/prunable");
       stateParts.push(wt.dirty_count === 0 ? "clean" : `${wt.dirty_count} dirty`);
       if (wt.merged) stateParts.push("merged");

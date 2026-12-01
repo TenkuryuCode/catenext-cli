@@ -10,11 +10,18 @@ import { z } from "zod";
 import {
   buildMcpToolCatalog,
   compactJsonSchema,
+  decodeToolsCursor,
+  encodeToolsCursor,
   MCP_ROLES,
+  mcpCompactEnabled,
+  mcpCrudEnabled,
+  paginateToolsList,
   ROLE_TOOLS,
   TOOL_ANNOTATIONS,
   TOOL_DESCRIPTIONS,
+  TOOLS_LIST_PAGE_BUDGET,
   toolsForRole,
+  toolsListPageBudget,
   zodToCompactJsonSchema,
 } from "./catalog.js";
 
@@ -71,9 +78,14 @@ describe("MCP tool catalog compaction & role filtering", () => {
     const rawJson = JSON.stringify(rawCatalog);
     const compactJson = JSON.stringify(compactCatalog);
     const workerJson = JSON.stringify(workerCatalog);
-    // Compact catalog includes standard MCP annotations on every tool, so allow up to 76% of raw.
-    expect(compactJson.length).toBeLessThan(rawJson.length * 0.76);
-    expect(estimateTokens(compactJson)).toBeLessThan(estimateTokens(rawJson) * 0.76);
+    // Compact catalog adds MCP annotations + outputSchema on every tool; raw descriptions are
+    // already <=120 chars, so allow up to 80% of raw overall and 65% for schema+description only.
+    const bareJson = JSON.stringify(
+      compactCatalog.map(({ annotations: _a, outputSchema: _o, ...rest }) => rest),
+    );
+    expect(compactJson.length).toBeLessThan(rawJson.length * 0.8);
+    expect(estimateTokens(compactJson)).toBeLessThan(estimateTokens(rawJson) * 0.8);
+    expect(bareJson.length).toBeLessThan(rawJson.length * 0.65);
     expect(workerJson.length).toBeLessThan(rawJson.length * 0.45);
   });
 
@@ -216,5 +228,142 @@ describe("MCP tool catalog compaction & role filtering", () => {
     for (const tool of fullCatalog) {
       expect(tool.outputSchema).toEqual({ type: "object" });
     }
+  });
+
+  it("keeps every MCP description (compact and registry) within 120 chars", () => {
+    for (const name of MCP_TOOL_NAMES) {
+      expect(TOOL_DESCRIPTIONS[name].length, name).toBeLessThanOrEqual(120);
+      expect(MCP_TOOLS[name].description.length, name).toBeLessThanOrEqual(120);
+    }
+  });
+});
+
+describe("tools/list cursor pagination", () => {
+  const roleCases = MCP_ROLES.flatMap((role) => [
+    { role, allowCrud: false },
+    { role, allowCrud: true },
+  ]);
+
+  function walk(
+    tools: ReturnType<typeof buildMcpToolCatalog>,
+    maxBytes: number,
+    role?: (typeof MCP_ROLES)[number],
+    allowCrud = false,
+  ) {
+    const pages: Array<{ names: string[]; bytes: number }> = [];
+    let cursor: string | undefined;
+    do {
+      const res = paginateToolsList(tools, { cursor, maxBytes, role, allowCrud });
+      if (!res.ok) throw new Error("unexpected invalid cursor");
+      pages.push({
+        names: res.page.tools.map((t) => t.name),
+        bytes: Buffer.byteLength(JSON.stringify(res.page)),
+      });
+      cursor = res.page.nextCursor;
+    } while (cursor && pages.length < 100);
+    return pages;
+  }
+
+  it.each(roleCases)(
+    "returns the exact role catalog across pages within budget ($role, crud=$allowCrud)",
+    ({ role, allowCrud }) => {
+      const budget = TOOLS_LIST_PAGE_BUDGET[role];
+      for (const structured of [true, false]) {
+        const tools = buildMcpToolCatalog(role, allowCrud).map((t) =>
+          structured ? t : { ...t, outputSchema: undefined },
+        );
+        const pages = walk(tools, budget, role, allowCrud);
+        const names = pages.flatMap((p) => p.names);
+        expect(names).toEqual(toolsForRole(role, allowCrud));
+        expect(new Set(names).size).toBe(names.length);
+        expect(pages.length).toBeGreaterThan(1);
+        for (const page of pages) expect(page.bytes).toBeLessThanOrEqual(budget);
+      }
+    },
+  );
+
+  it("never broadens visibility: worker/reviewer pages exclude CRUD and orchestrator-only tools", () => {
+    for (const role of ["worker", "reviewer"] as const) {
+      const names = walk(
+        buildMcpToolCatalog(role, true),
+        TOOLS_LIST_PAGE_BUDGET[role],
+        role,
+        true,
+      ).flatMap((p) => p.names);
+      for (const crud of MCP_CRUD_TOOLS) expect(names).not.toContain(crud);
+      expect(names).not.toContain("create_tasks");
+      expect(names).not.toContain("manage_task");
+      expect(names.every((n) => ROLE_TOOLS[role].includes(n as never))).toBe(true);
+    }
+  });
+
+  it("emits an oversized single tool alone instead of dropping or truncating it", () => {
+    const tools = buildMcpToolCatalog("worker");
+    const pages = walk(tools, 64, "worker");
+    expect(pages.map((p) => p.names.length)).toEqual(tools.map(() => 1));
+    expect(pages.flatMap((p) => p.names)).toEqual(tools.map((t) => t.name));
+  });
+
+  it("rejects malformed, foreign-scope, out-of-range, and non-string cursors", () => {
+    const tools = buildMcpToolCatalog("worker");
+    const opts = { maxBytes: TOOLS_LIST_PAGE_BUDGET.worker, role: "worker" as const };
+    const good = encodeToolsCursor("worker", 1);
+    expect(decodeToolsCursor(good, "worker", tools.length)).toBe(1);
+    expect(paginateToolsList(tools, { ...opts, cursor: good }).ok).toBe(true);
+    for (const cursor of [
+      encodeToolsCursor("orchestrator", 1),
+      encodeToolsCursor("worker+crud", 1),
+      encodeToolsCursor("worker", 0),
+      encodeToolsCursor("worker", tools.length),
+      "../etc",
+      "",
+      42,
+      null,
+    ]) {
+      expect(paginateToolsList(tools, { ...opts, cursor }).ok, String(cursor)).toBe(false);
+    }
+  });
+
+  it("paginates only role-filtered compact catalogs; CATENEXT_MCP_COMPACT=0 restores legacy", () => {
+    expect(mcpCompactEnabled({})).toBe(true);
+    expect(mcpCompactEnabled({ CATENEXT_MCP_COMPACT: "0" })).toBe(false);
+    expect(toolsListPageBudget(undefined, {})).toBeUndefined();
+    expect(toolsListPageBudget("orchestrator", {})).toBe(4096);
+    expect(toolsListPageBudget("worker", {})).toBe(2560);
+    expect(toolsListPageBudget("reviewer", {})).toBe(2560);
+    expect(toolsListPageBudget("orchestrator", { CATENEXT_MCP_COMPACT: "0" })).toBeUndefined();
+    expect(toolsListPageBudget("worker", { CATENEXT_MCP_COMPACT: "0" })).toBeUndefined();
+    expect(toolsListPageBudget("reviewer", { CATENEXT_MCP_COMPACT: "0" })).toBeUndefined();
+  });
+
+  it("enforces mcpCrudEnabled role narrowing and cursor offset/scope edge cases", () => {
+    expect(mcpCrudEnabled(undefined, true)).toBe(true);
+    expect(mcpCrudEnabled("orchestrator", true)).toBe(true);
+    expect(mcpCrudEnabled("worker", true)).toBe(false);
+    expect(mcpCrudEnabled("reviewer", true)).toBe(false);
+    expect(mcpCrudEnabled(undefined, false)).toBe(false);
+
+    const tools = buildMcpToolCatalog("reviewer");
+    const lastIdx = tools.length - 1;
+    const validLast = encodeToolsCursor("reviewer", lastIdx);
+    expect(decodeToolsCursor(validLast, "reviewer", tools.length)).toBe(lastIdx);
+    expect(decodeToolsCursor("x".repeat(129), "reviewer", tools.length)).toBeUndefined();
+    expect(
+      decodeToolsCursor(
+        Buffer.from("catenext-tools-v1:reviewer:01", "utf8").toString("base64url"),
+        "reviewer",
+        tools.length,
+      ),
+    ).toBeUndefined();
+    expect(
+      decodeToolsCursor(
+        Buffer.from("catenext-tools-v1:reviewer:-1", "utf8").toString("base64url"),
+        "reviewer",
+        tools.length,
+      ),
+    ).toBeUndefined();
+    expect(
+      decodeToolsCursor(encodeToolsCursor("all+crud", 1), "all", tools.length),
+    ).toBeUndefined();
   });
 });

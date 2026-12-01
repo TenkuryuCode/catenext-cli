@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { MCP_TOOLS, type McpCrudToolName, type McpToolOutput } from "@catenext/shared";
+import { isWithin, samePath } from "../core/paths.js";
 import { loadProject } from "../db/project-codec.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { fullSha, localCommit } from "../epic-run/git.js";
@@ -11,8 +12,17 @@ import {
   saveRun,
 } from "../epic-run/index.js";
 import { offlineReview } from "../review/workflow.js";
+import {
+  epicReservationReason,
+  lockEpicReservation,
+  ownsEpicReservation,
+  parkEpicCheckout,
+  unlockEpicReservation,
+} from "../worktrees/epic.js";
+import { gitDir } from "../worktrees/git-parsers.js";
+import { readManagedCheckout } from "../worktrees/index.js";
 import { updateEpic } from "./epic.js";
-import { advance, endLease, returnClaim } from "./lease.js";
+import { advance, endLease, epicLeaseCheckout, returnClaim } from "./lease.js";
 import { cancelTask, setTaskDependencies, updateTask } from "./task-crud.js";
 import {
   assertHeldTask,
@@ -145,94 +155,151 @@ export async function callSingleTaskMutation(
     }
     case "complete_handoff": {
       const parsed = MCP_TOOLS.complete_handoff.input.parse(input);
-      out = await ctx.store.taskTransaction(
-        projectId,
-        repo,
-        parsed.task_id,
-        (task, dirty, db, afterSave) => {
-          assertHeldTask(task, repo, parsed.lease_id);
-          const handoff = parsed.handoff_summary;
-          if (task.branch && task.branch.name !== handoff.git_branch) {
-            fail("branch_mismatch", `Kirim handoff dari branch "${task.branch.name}".`);
-          }
-          const iso = new Date(Date.now()).toISOString();
-          const rawRun = readRun(db, projectId, task.epicId);
-          const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
-          if (run) {
-            const project = loadProject(db, projectId);
-            assertRunHealthy(run, project, db, projectId);
-            if (
-              handoff.pull_request ||
-              !fullSha.test(handoff.last_commit_hash) ||
-              localCommit(ctx.repoRoot, runBranch(task.epicId, task.id)) !==
-                handoff.last_commit_hash
-            ) {
-              fail(
-                "run_handoff",
-                "Run handoff needs the current local branch tip (full SHA), without PR metadata.",
-              );
+      let reservation: { path: string; common: string; reason: string } | undefined;
+      let switchAttempted = false;
+      let committed = false;
+      try {
+        out = await ctx.store.taskTransaction(
+          projectId,
+          repo,
+          parsed.task_id,
+          async (task, dirty, db, afterSave) => {
+            assertHeldTask(task, repo, parsed.lease_id);
+            const handoff = parsed.handoff_summary;
+            if (task.branch && task.branch.name !== handoff.git_branch) {
+              fail("branch_mismatch", `Kirim handoff dari branch "${task.branch.name}".`);
             }
-            try {
-              runTaskChanges(ctx.repoRoot, run, project, task, handoff.last_commit_hash);
-            } catch (error) {
+            const epic = epicLeaseCheckout(task, repo);
+            const iso = new Date(Date.now()).toISOString();
+            const rawRun = readRun(db, projectId, task.epicId);
+            const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
+            if (run) {
+              if (epic)
+                fail("run_active", "Cannot park an epic checkout during an active epic run.");
+              const project = loadProject(db, projectId);
+              assertRunHealthy(run, project, db, projectId);
               if (
-                !(error instanceof LocalServiceError) ||
-                !["run_scope", "run_risk"].includes(error.code)
+                handoff.pull_request ||
+                !fullSha.test(handoff.last_commit_hash) ||
+                localCommit(ctx.repoRoot, runBranch(task.epicId, task.id)) !==
+                  handoff.last_commit_hash
               ) {
-                throw error;
+                fail(
+                  "run_handoff",
+                  "Run handoff needs the current local branch tip (full SHA), without PR metadata.",
+                );
               }
-              run.status = "PAUSED";
-              run.reason = error.message;
-              delete run.ready_head;
-              afterSave((txDb) => {
-                saveRun(txDb, projectId, run);
-              });
+              try {
+                runTaskChanges(ctx.repoRoot, run, project, task, handoff.last_commit_hash);
+              } catch (error) {
+                if (
+                  !(error instanceof LocalServiceError) ||
+                  !["run_scope", "run_risk"].includes(error.code)
+                ) {
+                  throw error;
+                }
+                run.status = "PAUSED";
+                run.reason = error.message;
+                delete run.ready_head;
+                afterSave((txDb) => {
+                  saveRun(txDb, projectId, run);
+                });
+              }
             }
-          }
-          const fromStatus = task.status;
-          const actor = task.lease?.alias ?? task.persona ?? ctx.caller;
-          advance(task, "complete");
-          task.handoff = handoff;
-          if (handoff.pull_request) {
-            task.review = {
-              ref: handoff.pull_request,
-              repo,
-              author: task.lease?.alias ?? null,
-              updatedAt: iso,
-              approvedLocally: false,
-            };
-          } else {
-            delete task.review;
-          }
-          endLease(task);
-          dirty();
-          afterSave((txDb) => {
-            insertTaskEvents(txDb, projectId, [
-              {
-                task_id: task.id,
-                event: "handoff",
-                actor,
-                note: handoff.notes_for_next_agent,
-                detail: {
-                  from: fromStatus,
-                  to: task.status,
-                  git_branch: handoff.git_branch,
-                  last_commit_hash: handoff.last_commit_hash,
-                  files_count: handoff.files_modified.length,
-                  ...(handoff.pull_request?.url ? { pr_url: handoff.pull_request.url } : {}),
+            if (epic) {
+              const { path, branch, integrationBranch } = epic;
+              const root = ctx.repoRoot;
+              const checkout = await readManagedCheckout(path);
+              const marker = checkout?.marker;
+              if (
+                !marker ||
+                !("kind" in marker) ||
+                marker.project_id !== projectId ||
+                marker.repo !== repo ||
+                marker.epic_id !== task.epicId ||
+                marker.integration_branch !== integrationBranch ||
+                !samePath(checkout.primary, root) ||
+                isWithin(path, root) ||
+                isWithin(root, path)
+              ) {
+                fail("worktree_changed", "Epic checkout marker does not match the lease.");
+              }
+              const common = await gitDir(root, "--git-common-dir");
+              const reason = epicReservationReason("handoff");
+              // File lock in taskTransaction serializes ownership through Git and DB commit.
+              // release_stale and release_task use the same state lock, and claim also takes
+              // this Git reservation before switching outside its short state-lock section.
+              await lockEpicReservation(root, path, reason);
+              reservation = { path, common, reason };
+              await parkEpicCheckout(path, {
+                taskBranch: branch,
+                handoffSha: handoff.last_commit_hash,
+                integrationBranch,
+                beforeSwitch: async () => {
+                  if (!(await ownsEpicReservation(path, common, reason))) {
+                    fail("worktree_changed", "Epic checkout reservation changed before parking.");
+                  }
+                  switchAttempted = true;
                 },
-                created_at: iso,
-              },
-            ]);
-          });
-          return {
-            task_id: task.id,
-            status: "NEEDS_REVIEW",
-            unlocked_task_ids: [],
-            next_step_hint: `Handoff dicatat. Task hilir menunggu approve lokal.${handoff.pull_request ? ` ${offlineReview}` : ""}`,
-          } satisfies McpToolOutput<"complete_handoff">;
-        },
-      );
+              });
+              if (!(await ownsEpicReservation(path, common, reason))) {
+                fail("worktree_changed", "Epic checkout reservation changed while parking.");
+              }
+            }
+            const fromStatus = task.status;
+            const actor = task.lease?.alias ?? task.persona ?? ctx.caller;
+            advance(task, "complete");
+            task.handoff = handoff;
+            if (handoff.pull_request) {
+              task.review = {
+                ref: handoff.pull_request,
+                repo,
+                author: task.lease?.alias ?? null,
+                updatedAt: iso,
+                approvedLocally: false,
+              };
+            } else {
+              delete task.review;
+            }
+            endLease(task);
+            dirty();
+            afterSave((txDb) => {
+              insertTaskEvents(txDb, projectId, [
+                {
+                  task_id: task.id,
+                  event: "handoff",
+                  actor,
+                  note: handoff.notes_for_next_agent,
+                  detail: {
+                    from: fromStatus,
+                    to: task.status,
+                    git_branch: handoff.git_branch,
+                    last_commit_hash: handoff.last_commit_hash,
+                    files_count: handoff.files_modified.length,
+                    ...(handoff.pull_request?.url ? { pr_url: handoff.pull_request.url } : {}),
+                  },
+                  created_at: iso,
+                },
+              ]);
+            });
+            return {
+              task_id: task.id,
+              status: "NEEDS_REVIEW",
+              unlocked_task_ids: [],
+              next_step_hint: `Handoff dicatat. Task hilir menunggu approve lokal.${handoff.pull_request ? ` ${offlineReview}` : ""}`,
+            } satisfies McpToolOutput<"complete_handoff">;
+          },
+        );
+        committed = true;
+      } finally {
+        // If Git may have switched but state did not commit, retain the guard. An expired
+        // holder can release the lease, but neither claim nor handoff may reclaim that tree
+        // until a human inspects the mismatch. Do not roll back refs or checkout contents.
+        if (reservation && (committed || !switchAttempted)) {
+          const { path, common, reason } = reservation;
+          await unlockEpicReservation(ctx.repoRoot, path, common, reason);
+        }
+      }
       break;
     }
   }

@@ -41,6 +41,15 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("ACCESS NEEDED");
   });
 
+  it("describes epic and legacy isolation without weakening human gates", () => {
+    const block = upsertAgentsBlock(null);
+    expect(block).toContain("existing configs without `isolation` stay in legacy `task` mode");
+    expect(block).toContain("one coding task per epic at a time");
+    expect(block).toContain("parks it detached after handoff");
+    expect(block).toContain("exact handoff SHA into the epic integration branch");
+    expect(block).toContain("human authorization before applying manual cleanup");
+  });
+
   it("orchestrator builds --if-snapshot command for terminal or orchestrator CLI", () => {
     const block = upsertAgentsBlock(null);
     expect(block).toContain("1) approve");

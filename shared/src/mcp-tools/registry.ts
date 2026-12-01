@@ -108,27 +108,27 @@ export const MCP_TOOLS = {
     z.object({ task_id: IdSchema, status: z.enum(["TODO", "REVISION_REQUESTED"]) }),
   ),
   get_project_board: tool(
-    "Khusus orchestrator: papan seluruh proyek lintas repo (epic, task, status, persona, repo, dependensi) untuk membagi, melanjutkan, dan menyerahkan task.",
+    "Khusus orchestrator: papan proyek lintas repo (epic, task, status, persona, repo, dependensi).",
     GetProjectBoardInput,
     GetProjectBoardOutput,
   ),
   search_context: tool(
-    "Cari kata kunci di dokumen proyek, indeks skill, task lokal, dan kode (sources: code). Pakai sebelum load_skill/get_document/baca file buta.",
+    "Cari kata kunci di dokumen, indeks skill, task lokal, dan kode. Pakai sebelum get_document/baca file buta.",
     SearchContextInput,
     SearchContextOutput,
   ),
   get_document: tool(
-    "Baca isi dokumen proyek lokal (blueprint, ERD, arsitektur, kontrak API, keputusan) berdasarkan slug dari get_project_context.",
+    "Baca dokumen proyek lokal (blueprint, ERD, arsitektur, kontrak API) per slug; outline/section opsional.",
     GetDocumentInput,
     GetDocumentOutput,
   ),
   save_document: tool(
-    "Buat/perbarui dokumen proyek lokal agar sesi/IDE/CLI lain tidak kehilangan konteks. Markdown ringkas, tanpa code dump atau secret. Kirim expected_version dari versi yang Anda baca (0 = baru).",
+    "Simpan Markdown utuh atau section (replace/append/archive). Kirim expected_version (0 = baru); tanpa secret.",
     SaveDocumentInput,
     SaveDocumentOutput,
   ),
   archive_document: tool(
-    "Arsipkan dokumen proyek (soft-archive: set archived_at). Dokumen terarsip tidak muncul di indeks get_project_context, search_context, atau doc list kecuali include_archived.",
+    "Arsipkan dokumen proyek (soft-archive); disembunyikan dari indeks default kecuali include_archived.",
     ArchiveDocumentInput,
     ArchiveDocumentOutput,
   ),
@@ -138,12 +138,12 @@ export const MCP_TOOLS = {
     RestoreDocumentOutput,
   ),
   manage_task: tool(
-    "Khusus orchestrator (agen utama, bukan subagent persona): request_revision memindahkan task NEEDS_REVIEW/DONE ke kolom Revisi dengan feedback; assign mengatur persona/role; return_to_draft menarik kembali TODO; unblock mengembalikan BLOCKED -> TODO. MCP tidak dapat menyetujui. Setelah persetujuan eksplisit manusia, gunakan CLI bersyarat atau minta manusia menjalankan: `catenext task approve <id>` atau `catenext review approve <id>`.",
+    "Khusus orchestrator: revisi, assign, return_to_draft, unblock, release stale. MCP tidak bisa approve; pakai CLI.",
     ManageTaskInput,
     ManageTaskOutput,
   ),
   review_pull_request: tool(
-    "Antrean, claim dan keputusan review berdasarkan PR yang dicatat di handoff. Refresh hanya membaca state lokal; tidak mengecek host atau merge.",
+    "Antrean, claim, dan keputusan review PR dari handoff. Hanya state lokal; tidak cek host atau merge.",
     z.object({ request: ReviewInput }),
     ReviewOutput,
   ),
@@ -153,17 +153,17 @@ export const MCP_TOOLS = {
     GetProjectContextOutput,
   ),
   get_ready_tasks: tool(
-    "Daftar ringkas task siap dikerjakan untuk repo ini (semua dependensi DONE). Dengan agent_alias, hanya task milik persona itu (dan task tanpa penanggung jawab yang role-nya cocok).",
+    "Task siap dikerjakan untuk repo ini (dependensi DONE); agent_alias memfilter ke persona/role itu.",
     GetReadyTasksInput,
     GetReadyTasksOutput,
   ),
   claim_task: tool(
-    "Kunci task (lease 30 menit, lease_id unik) dan ambil instruksi lengkap, handoff dependensi, serta aturan persona. Simpan lease_id: release_task, complete_handoff, dan report_blocker wajib mengirimnya. Bila project.layout=monorepo, kirim worktree (branch + session_id). Polyrepo: worktree opsional. Kirim agent_alias bila bekerja sebagai persona tertentu.",
+    "Kunci task (lease 30 menit) dan ambil instruksi, handoff dependensi, aturan persona. Simpan lease_id.",
     ClaimTaskInput,
     ClaimTaskOutput,
   ),
   complete_handoff: tool(
-    "Serahkan handoff terstruktur dengan commit lokal. pull_request opsional. Status NEEDS_REVIEW sampai approve lokal yang eksplisit; tidak ada verifikasi merge.",
+    "Serahkan handoff terstruktur dengan commit lokal; status NEEDS_REVIEW sampai approve manusia eksplisit.",
     CompleteHandoffInput,
     CompleteHandoffOutput,
   ),
@@ -173,7 +173,7 @@ export const MCP_TOOLS = {
     ReportBlockerOutput,
   ),
   create_tasks: tool(
-    "Ajukan rencana task berdependensi untuk sebuah epic (masuk sebagai DRAFT; persetujuan manusia diproses lewat CLI `catenext task approve`, bukan MCP).",
+    "Ajukan rencana task berdependensi untuk epic sebagai DRAFT; persetujuan manusia lewat CLI, bukan MCP.",
     CreateTasksInput,
     CreateTasksOutput,
   ),
@@ -218,7 +218,7 @@ export const MCP_TOOLS = {
     UpsertPersonaOutput,
   ),
   remove_persona: tool(
-    "Hapus persona proyek ini. Ditolak bila masih ada lease aktif pada task milik alias atau workspace root dengan owner_persona = alias.",
+    "Hapus persona proyek; ditolak bila alias masih punya lease aktif atau workspace root miliknya.",
     RemovePersonaInput,
     RemovePersonaOutput,
   ),
@@ -233,12 +233,12 @@ export const MCP_TOOLS = {
     SaveRepoSkillOutput,
   ),
   interview_setup: tool(
-    "Compact setup option cards for orchestrator interviews (platform, personas, locale). Present options; wait for user choice before writing setup.",
+    "Compact setup option cards (platform, personas, locale). Present options; wait for user choice.",
     InterviewSetupInput,
     InterviewSetupOutput,
   ),
   session_brief: tool(
-    "Token-cheap session summary: ready/blocked/draft counts and short next-ask lines. Prefer this over dumping the full board.",
+    "Token-cheap session summary: counts, next pending approval card, short next-ask lines.",
     SessionBriefInput,
     SessionBriefOutput,
   ),
@@ -278,7 +278,7 @@ export const MCP_TOOLS = {
     EpicRunOutput,
   ),
   request_approval: tool(
-    "Orchestrator-only: request human approval or revision for pending DRAFT/NEEDS_REVIEW cards via MCP elicitation (when approval.mode=chat).",
+    "Orchestrator-only: ask human to approve/revise one pending card via MCP elicitation (approval.mode=chat).",
     RequestApprovalInput,
     RequestApprovalOutput,
   ),

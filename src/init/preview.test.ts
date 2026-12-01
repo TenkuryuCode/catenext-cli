@@ -1,8 +1,20 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  type InitAnswers,
+  measurePromptBudget,
+  renderRepoContext,
+  sliceForPersona,
+} from "@catenext/shared";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { CONFIG_PATH, readConfig, stateFilePath } from "../core/config.js";
+import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
 import { planInit } from "./index.js";
 import { formatInitDryRunPreview, planInitDryRunPreview } from "./preview.js";
 
@@ -79,4 +91,237 @@ it("discovers pre-existing native skills during init dry-run preview without mod
   expect(rendered).toContain("✓ dokumen starter:");
   expect(rendered).toContain("(dry-run) Stub agen");
   expect(rendered).toContain("(dry-run) Skills:");
+});
+
+const answersFixture: InitAnswers = {
+  schema_version: 1,
+  locale: "en",
+  work_style: "lean",
+  platforms: ["claude-code"],
+  persona_seed: "minimal",
+  stack: ["python", "go"],
+  isolation: { mode: "task", max_worktrees: 2 },
+  commands: { test: ["uv", "run", "pytest"], test_scoped: ["go", "test", "./api/..."] },
+  folder_map: [{ glob: "api/**", persona: "be" }],
+  conventions: { commit: "free" },
+  docs_index: [],
+  confirmed: true,
+};
+
+async function fixtureAnswers(patch: Partial<InitAnswers> = {}) {
+  const path = join(workspace, "answers.yaml");
+  await writeFile(path, stringify({ ...answersFixture, ...patch }));
+  return path;
+}
+
+function cli(args: string[], expectedStatus = 0) {
+  const result = spawnSync(process.execPath, [getTestBundlePath(), ...args], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 20_000,
+    env: { ...process.env, NO_COLOR: "1" },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(expectedStatus);
+  return result;
+}
+
+it("validates untrusted answers without echoing their contents or running commands", async () => {
+  const path = await fixtureAnswers({ confirmed: false });
+  expect(cli(["init", "--answers", path, "--yes"], 1).stderr).toContain("confirmed: true");
+  const preview = cli(["init", "--answers", path, "--dry-run", "--json"]);
+  expect(JSON.parse(preview.stdout)).toMatchObject({
+    schema_version: 1,
+    applied: false,
+    dry_run: true,
+  });
+  await fixtureAnswers({ commands: { test: ["echo", "password=synthetic-fixture-credential"] } });
+  const invalid = cli(["init", "--answers", path, "--dry-run", "--json"], 1);
+  expect(invalid.stderr).toContain("project_context_secret");
+  expect(invalid.stdout + invalid.stderr).not.toContain("synthetic-fixture-credential");
+  await writeFile(path, "template: &base [one]\nstack: *base\n");
+  expect(cli(["init", "--answers", path, "--dry-run"], 1).stderr).toContain("without aliases");
+  expect(await readdir(root)).toEqual(["package.json"]);
+});
+
+it("persists confirmed context, preserves user prompt edits and renders compact persona stubs", async () => {
+  const path = await fixtureAnswers({
+    commands: {
+      ...answersFixture.commands,
+      build: [
+        process.execPath,
+        "-e",
+        "require('node:fs').writeFileSync('ran-command','unexpected')",
+      ],
+    },
+  });
+  await mkdir(join(root, "api"));
+  const personal = "# Existing repo rules\r\nKeep this exactly.\r\n";
+  await writeFile(join(root, "AGENTS.md"), personal);
+  const result = cli(["init", "--answers", path, "--yes", "--json"]);
+  expect(JSON.parse(result.stdout)).toMatchObject({ applied: true });
+  const config = await readConfig(root);
+  expect(config).toMatchObject({
+    stack: ["python", "go"],
+    isolation: answersFixture.isolation,
+    verify: { task: answersFixture.commands.test_scoped },
+    project_context: {
+      confirmed: true,
+      commands: expect.objectContaining(answersFixture.commands),
+    },
+  });
+  expect(await readFile(join(root, "AGENTS.md"), "utf8")).toMatch(
+    /^# Existing repo rules\r\nKeep this exactly\.\r\n/,
+  );
+  const rules = renderRepoContext(config.project_context, config.stack);
+  expect(measurePromptBudget("repo_context", rules).withinBudget).toBe(true);
+  expect(JSON.parse(cli(["context", "show", "--json"]).stdout)).toEqual({
+    configured: true,
+    content: rules,
+  });
+  const stub = await readFile(join(root, ".claude/agents/be.md"), "utf8");
+  expect(stub).toContain("context_pack.repo_slice");
+  expect(stub).not.toContain("./api/...");
+  expect(sliceForPersona(config.project_context, "be")).toContain("Scoped test");
+  expect(sliceForPersona(config.project_context, "fe")).not.toContain("Scoped test");
+  expect(await readdir(root)).not.toContain("ran-command");
+  expect(JSON.parse(cli(["context", "verify", "--json"]).stdout)).toMatchObject({
+    ok: true,
+    configured: true,
+    issues: [],
+  });
+  const configBefore = await readFile(join(root, CONFIG_PATH), "utf8");
+  cli(["init", "--answers", path, "--yes", "--json"]);
+  expect(await readFile(join(root, CONFIG_PATH), "utf8")).toBe(configBefore);
+});
+
+it("reconfigures only the confirmed slice and reports drift without exposing raw file changes", async () => {
+  const path = await fixtureAnswers();
+  await mkdir(join(root, "api"));
+  cli(["init", "--answers", path, "--yes", "--json"]);
+  const original = await readConfig(root);
+  await writeFile(join(root, "go.mod"), "module example.com/fixture\n");
+  await rename(join(root, "api"), join(root, "backend"));
+  expect(JSON.parse(cli(["context", "verify", "--json"], 1).stdout)).toMatchObject({
+    issues: ["commands", "folder_map"],
+  });
+  const service = new LocalService(root, original);
+  const brief = await service.callTool("session_brief", {});
+  expect(brief.hints?.filter((line) => line.startsWith("context_drift:"))).toHaveLength(1);
+  const agents = join(root, "AGENTS.md");
+  const current = await readFile(agents, "utf8");
+  const userText = "# Team-only text: synthetic value not for preview\n";
+  await writeFile(
+    agents,
+    userText + current.replace(/catenext:version [^ ]+/, "catenext:version 0.0.1"),
+  );
+  expect(JSON.parse(cli(["context", "verify", "--json"], 1).stdout)).toMatchObject({
+    issues: ["commands", "folder_map", "prompts"],
+  });
+  await fixtureAnswers({
+    stack: ["unrelated"],
+    commands: { test_scoped: ["go", "test", "./backend/..."] },
+    folder_map: [{ glob: "backend/**", persona: "be" }],
+    work_style: "thorough",
+  });
+  const args = ["init", "--reconfigure", "commands", "--answers", path, "--json"];
+  const dry = cli([...args, "--dry-run"]);
+  expect(dry.stdout).not.toContain("synthetic value");
+  expect((await readConfig(root)).project_context).toEqual(original.project_context);
+  cli([...args, "--yes"]);
+  const next = await readConfig(root);
+  expect(next).toMatchObject({
+    stack: original.stack,
+    project_context: {
+      work_style: "lean",
+      folder_map: answersFixture.folder_map,
+      commands: { test_scoped: ["go", "test", "./backend/..."] },
+    },
+  });
+  expect((await readFile(agents, "utf8")).startsWith(userText)).toBe(true);
+  expect(JSON.parse(cli(["context", "verify", "--json"], 1).stdout)).toMatchObject({
+    issues: ["folder_map"],
+  });
+  cli(["init", "--reconfigure", "folder_map", "--answers", path, "--yes", "--json"]);
+  expect(JSON.parse(cli(["context", "verify", "--json"]).stdout)).toMatchObject({ ok: true });
+});
+
+it("skips the shutdown checkpoint for read-only setup commands with an active WAL", async () => {
+  const path = await fixtureAnswers();
+  await mkdir(join(root, "api"));
+  cli(["init", "--answers", path, "--yes", "--json"]);
+  const file = stateFilePath(root, await readConfig(root));
+  const writer = new DatabaseSync(file);
+  try {
+    writer.exec(
+      "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE wal_fixture (id INTEGER); INSERT INTO wal_fixture VALUES (1)",
+    );
+    const paths = [
+      file,
+      `${file}-wal`,
+      `${file}-shm`,
+      join(root, CONFIG_PATH),
+      join(root, "AGENTS.md"),
+    ];
+    const before = await Promise.all(paths.map((path) => readFile(path)));
+    expect(before[1]?.length).toBeGreaterThan(0);
+    for (const args of [
+      ["init", "--answers", path, "--dry-run", "--json"],
+      ["context", "show", "--json"],
+      ["context", "verify", "--json"],
+    ]) {
+      cli(args);
+      const after = await Promise.all(paths.map((path) => readFile(path)));
+      expect(
+        after.every((bytes, index) => bytes.equals(before[index] ?? Buffer.alloc(0))),
+        args.join(" "),
+      ).toBe(true);
+    }
+    // A normal action still uses the existing checkpoint path.
+    cli(["init", "--reconfigure", "locale", "--answers", path, "--yes", "--json"]);
+    const remaining = await readFile(`${file}-wal`).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err;
+      return Buffer.alloc(0);
+    });
+    expect(remaining.length).toBe(0);
+    expect((await readFile(file)).equals(before[0] ?? Buffer.alloc(0))).toBe(false);
+  } finally {
+    writer.close();
+  }
+});
+
+it("adds platform integrations without removing deselected files, and only adds missing personas", async () => {
+  const path = await fixtureAnswers();
+  cli(["init", "--answers", path, "--yes", "--json"]);
+  const initial = await readConfig(root);
+  const service = new LocalService(root, initial);
+  await service.callTool("upsert_persona", {
+    alias: "be",
+    role: "backend",
+    rules: ["Custom rule"],
+  });
+  const originalMcp = await readFile(join(root, ".mcp.json"), "utf8");
+  const customStub = join(root, ".claude/agents/be.md");
+  const stub = await readFile(customStub, "utf8");
+  await writeFile(customStub, `${stub}\nUser addition\n`);
+  await fixtureAnswers({ persona_seed: "all", platforms: ["cursor"] });
+  cli(["init", "--answers", path, "--reconfigure", "personas", "--json", "--yes"]);
+  const { personas } = await service.callTool("list_personas", {});
+  expect(personas).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ alias: "be", rules: ["Custom rule"] }),
+      expect.objectContaining({ alias: "android" }),
+    ]),
+  );
+  expect(await readFile(customStub, "utf8")).toBe(`${stub}\nUser addition\n`);
+  expect((await readConfig(root)).platforms).toEqual(["claude-code"]);
+  const result = cli(["init", "--answers", path, "--reconfigure", "platforms", "--json", "--yes"]);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    removed_platform_selections: ["claude-code"],
+    applied: true,
+  });
+  expect((await readConfig(root)).platforms).toEqual(["cursor"]);
+  expect(await readFile(join(root, ".mcp.json"), "utf8")).toBe(originalMcp);
+  expect(await readFile(customStub, "utf8")).toBe(`${stub}\nUser addition\n`);
+  expect(await readFile(join(root, ".cursor/mcp.json"), "utf8")).toContain("catenext");
 });

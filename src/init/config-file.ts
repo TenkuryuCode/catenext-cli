@@ -1,10 +1,17 @@
-import { type CatenextConfig, CONFIG_SCHEMA_VERSION } from "@catenext/shared";
-import { isNode, parseDocument } from "yaml";
+import {
+  type CatenextConfig,
+  CONFIG_SCHEMA_VERSION,
+  DEFAULT_ISOLATION_MAX_WORKTREES,
+  type IsolationMode,
+} from "@catenext/shared";
+import { isMap, isNode, parseDocument } from "yaml";
 import { parseConfig } from "../core/config.js";
+
+export const FRESH_INIT_ISOLATION_MODE = "epic" satisfies IsolationMode;
 
 type ConfigFields = Pick<
   CatenextConfig,
-  "project_id" | "project_name" | "repo_name" | "stack" | "platforms"
+  "project_id" | "project_name" | "repo_name" | "stack" | "platforms" | "project_context" | "verify"
 >;
 
 const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
@@ -39,11 +46,21 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   },
 ];
 
-export function renderNewConfig(fields: ConfigFields): string {
+export function renderNewConfig(
+  fields: ConfigFields,
+  isolationMode: IsolationMode = FRESH_INIT_ISOLATION_MODE,
+  isolation?: CatenextConfig["isolation"],
+): string {
   const rendered = updateConfig(
     "# Identitas repo ini di Catenext. File milik manusia: agen tidak boleh mengubahnya.\n" +
       `schema_version: ${CONFIG_SCHEMA_VERSION}\n`,
-    fields,
+    {
+      ...fields,
+      isolation: isolation ?? {
+        mode: isolationMode,
+        max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      },
+    },
   );
   return ensureOptionalConfigComments(rendered);
 }
@@ -71,14 +88,26 @@ export function ensureOptionalConfigComments(source: string): string {
 }
 
 /** Perbarui hanya field yang diminta, sambil mempertahankan komentar YAML. */
-export function updateConfig(source: string, changes: Partial<ConfigFields>): string {
+export function updateConfig(
+  source: string,
+  changes: Partial<ConfigFields & Pick<CatenextConfig, "isolation">>,
+): string {
   const doc = parseDocument(source);
   let changed = false;
-  for (const [key, value] of Object.entries(changes)) {
-    if (value === undefined) continue;
-    const current: unknown = doc.get(key, true);
-    if (JSON.stringify(isNode(current) ? current.toJSON() : current) === JSON.stringify(value)) {
-      continue;
+  const update = (path: string[], value: unknown) => {
+    const current: unknown = doc.getIn(path, true);
+    if (JSON.stringify(isNode(current) ? current.toJSON() : current) === JSON.stringify(value))
+      return;
+    if (value === undefined) {
+      if (doc.deleteIn(path)) changed = true;
+      return;
+    }
+    if (isMap(current) && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      const fields: Record<string, unknown> = { ...value };
+      for (const key of new Set([...Object.keys(current.toJSON()), ...Object.keys(fields)])) {
+        update([...path, key], Object.hasOwn(fields, key) ? fields[key] : undefined);
+      }
+      return;
     }
     const node = doc.createNode(value, { flow: Array.isArray(value) });
     if (isNode(current)) {
@@ -86,8 +115,11 @@ export function updateConfig(source: string, changes: Partial<ConfigFields>): st
       node.commentBefore = current.commentBefore;
       node.spaceBefore = current.spaceBefore;
     }
-    doc.set(key, node);
+    doc.setIn(path, node);
     changed = true;
+  };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value !== undefined) update([key], value);
   }
   if (!changed) return source;
   const out = doc.toString();

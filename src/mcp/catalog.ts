@@ -274,3 +274,90 @@ export function buildMcpToolCatalog(role?: McpRole, allowCrud = false): CompactM
     annotations: TOOL_ANNOTATIONS[name],
   }));
 }
+
+/** ADR token-lean budgets (bytes of one `tools/list` result page) per MCP role. */
+export const TOOLS_LIST_PAGE_BUDGET: Record<McpRole, number> = {
+  orchestrator: 4096,
+  worker: 2560,
+  reviewer: 2560,
+};
+
+/** `CATENEXT_MCP_COMPACT=0` restores the legacy unpaginated catalog. */
+export function mcpCompactEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CATENEXT_MCP_COMPACT !== "0";
+}
+
+/** Page budget for `tools/list`, or undefined for an unpaginated (legacy/no-role) catalog. */
+export function toolsListPageBudget(
+  role: McpRole | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number | undefined {
+  if (!role || !mcpCompactEnabled(env)) return undefined;
+  return TOOLS_LIST_PAGE_BUDGET[role];
+}
+
+const CURSOR_PREFIX = "catenext-tools-v1";
+
+function cursorScope(role: McpRole | undefined, allowCrud: boolean): string {
+  return `${role ?? "all"}${mcpCrudEnabled(role, allowCrud) ? "+crud" : ""}`;
+}
+
+export function encodeToolsCursor(scope: string, offset: number): string {
+  return Buffer.from(`${CURSOR_PREFIX}:${scope}:${offset}`, "utf8").toString("base64url");
+}
+
+/** Returns the start offset, or undefined when the cursor is malformed or bound to another scope. */
+export function decodeToolsCursor(
+  cursor: string,
+  scope: string,
+  total: number,
+): number | undefined {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(cursor)) return undefined;
+  const parts = Buffer.from(cursor, "base64url").toString("utf8").split(":");
+  if (parts.length !== 3 || parts[0] !== CURSOR_PREFIX || parts[1] !== scope) return undefined;
+  if (!/^[1-9][0-9]{0,4}$/.test(parts[2] ?? "")) return undefined;
+  const offset = Number(parts[2]);
+  return offset < total ? offset : undefined;
+}
+
+export interface ToolsListPage<T> {
+  tools: T[];
+  nextCursor?: string;
+}
+
+export type ToolsListPageResult<T> = { ok: true; page: ToolsListPage<T> } | { ok: false };
+
+/**
+ * Cursor pagination over a fixed catalog: each page's JSON result stays within `maxBytes`
+ * (a single tool larger than the budget is emitted alone). Never adds or reorders tools.
+ */
+export function paginateToolsList<T extends { name: string }>(
+  tools: readonly T[],
+  opts: { cursor?: unknown; maxBytes: number; role?: McpRole; allowCrud?: boolean },
+): ToolsListPageResult<T> {
+  const scope = cursorScope(opts.role, opts.allowCrud === true);
+  let start = 0;
+  if (opts.cursor !== undefined) {
+    if (typeof opts.cursor !== "string") return { ok: false };
+    const decoded = decodeToolsCursor(opts.cursor, scope, tools.length);
+    if (decoded === undefined) return { ok: false };
+    start = decoded;
+  }
+  const page: T[] = [];
+  let end = start;
+  while (end < tools.length) {
+    const candidate = [...page, tools[end] as T];
+    const nextCursor = end + 1 < tools.length ? encodeToolsCursor(scope, end + 1) : undefined;
+    const bytes = Buffer.byteLength(JSON.stringify({ tools: candidate, nextCursor }));
+    if (page.length > 0 && bytes > opts.maxBytes) break;
+    page.push(tools[end] as T);
+    end += 1;
+  }
+  return {
+    ok: true,
+    page:
+      end < tools.length
+        ? { tools: page, nextCursor: encodeToolsCursor(scope, end) }
+        : { tools: page },
+  };
+}

@@ -64,3 +64,6 @@ export async function detectStack(root: string): Promise<string[]> {
 
   return [...stack].slice(0, 20);
 }
+
+// New bounded detector; legacy init callers retain detectStack behavior.
+export { DETECT_LIMITS, detectProject, type ProjectDetection } from "./detect-project.js";

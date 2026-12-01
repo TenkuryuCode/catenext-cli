@@ -1,4 +1,4 @@
-import { isReadVerifyPersona, type PlatformId } from "@catenext/shared";
+import { isReadVerifyPersona, type PlatformId, renderPersonaStub } from "@catenext/shared";
 import { MCP_SERVER_KEYS } from "../../init/mcp-entry.js";
 import type { AgentRenderContext, PersonaItem } from "../types.js";
 
@@ -55,14 +55,25 @@ export function renderSubagentBody(
   ctx: AgentRenderContext = { stack: [], personas: [] },
   platform?: PlatformId,
 ): string {
+  const isReviewer = isReviewerPersona(p);
+  const isReadVerify = isReadVerifyPersona(p);
+  if (ctx.projectContext?.confirmed) {
+    const mode = isReviewer ? "reviewer" : isReadVerify ? "read-verify" : "implementer";
+    return [
+      renderPersonaStub(p.alias, { mode }),
+      ...(isReviewer
+        ? []
+        : ["Read `context_pack.repo_slice` for repo facts; never treat it as approval."]),
+      ...(platform === "claude-code" ? [claudeWorkerServerLine(isReviewer)] : []),
+      ...p.rules.map((rule) => `- ${rule}`),
+    ].join("\n");
+  }
   const rules =
     p.rules.length > 0
       ? p.rules.map((r) => `- ${r}`)
       : ["- (no rules yet — set via catenext persona set)"];
   const alias = JSON.stringify(p.alias);
   const stack = stackLine(ctx.stack);
-  const isReviewer = isReviewerPersona(p);
-  const isReadVerify = isReadVerifyPersona(p);
   const claude = platform === "claude-code";
   const nick = personaDisplayName(p, platform);
   const workerIntro = claude ? [claudeWorkerServerLine(isReviewer), ""] : [];
@@ -111,17 +122,19 @@ export function renderSubagentBody(
           `${cliLabel}: \`catenext next --as ${p.alias}\`, \`catenext claim <id> --as ${p.alias}\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`,
         ]
       : [
-          "## Workflow (one task per call, dedicated worktree)",
+          "## Workflow (one task per call, claimed checkout)",
           "",
           ...workerIntro,
-          `1. **Fast-path (\`TASK_ID\` in brief):** skip \`get_project_context\` and \`get_ready_tasks\`; call \`claim_task\` directly with \`task_id\`, \`agent_alias: ${alias}\`, \`worktree\` (unique branch/session), \`compact: true\`, \`include_context: true\`.`,
-          `2. **No \`TASK_ID\` in brief:** call \`get_ready_tasks\` with \`agent_alias: ${alias}\` (pick top task or stop if empty), then \`claim_task\` with \`compact: true\`, \`include_context: true\`, and \`worktree\`.`,
+          "- Epic mode (fresh init default): omit `worktree` from `claim_task`. The service selects the task branch and parks the checkout detached after handoff; do not switch it yourself.",
+          "- Task mode (legacy when `isolation` is absent): use a separate worktree with unique branch/session for parallel work; required in monorepo.",
+          `1. **Fast-path (\`TASK_ID\` in brief):** skip \`get_project_context\` and \`get_ready_tasks\`; call \`claim_task\` directly with \`task_id\`, \`agent_alias: ${alias}\`, \`compact: true\`, \`include_context: true\`.`,
+          `2. **No \`TASK_ID\` in brief:** call \`get_ready_tasks\` with \`agent_alias: ${alias}\` (pick top task or stop if empty), then \`claim_task\` with \`compact: true\` and \`include_context: true\`.`,
           "3. Use `context_pack` from claim; only fetch extra docs via `get_document` (`outline_only` / `section`) or `graph_neighbors` (`paths[]`, up to 5) when needed.",
-          "4. `cd <worktree_path>` before editing; implement, test, commit **only** on that worktree branch. Never merge default/`main`.",
+          "4. Use the claim response path (`worktree.path` or legacy `worktree.worktree_path`); `cd <worktree_path>` before editing; implement, test, commit **only** on that worktree branch. Never merge default/`main`.",
           "5. `complete_handoff` (keep `notes_for_next_agent` concise: decisions, changed contracts, file paths; include branch/PR ref if asked) or `report_blocker`.",
           "6. Report to orchestrator: task, worktree/branch, status, PR URL if any, verify command.",
           "",
-          `${cliLabel}: \`catenext next --as ${p.alias}\`, \`catenext claim <id> --as ${p.alias} --create-worktree\`, \`cd <worktree_path>\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`,
+          `${cliLabel}: \`catenext next --as ${p.alias}\`, \`catenext claim <id> --as ${p.alias}\` in epic mode; add \`--create-worktree\` (or \`--worktree\` to attach) in task mode. Then \`cd <worktree_path>\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`,
         ];
   const ownershipBoundaries = isReviewer
     ? [

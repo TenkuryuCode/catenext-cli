@@ -4,8 +4,11 @@ import { resolveBin } from "../core/bin-resolve.js";
 import { scrubText } from "../core/scrubber.js";
 import {
   cleanGitEnv,
+  customMergeDrivers,
   isValidCommitSha,
   parseMergeTreeConflicts,
+  runGit,
+  SAFE_GIT_ARGS,
   shortRefName,
 } from "./git-parsers.js";
 import type { WorktreeMergeConflict } from "./types.js";
@@ -29,10 +32,17 @@ export async function runMergeTreeDryRun(
   if (!git) return null;
   const timeout = AbortSignal.timeout(MERGE_DRY_RUN_TIMEOUT_MS);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  // Custom merge drivers are arbitrary commands from repo config: no dry-run result.
+  try {
+    if ((await customMergeDrivers((c, a) => runGit(c, a, combinedSignal), cwd)).length) return null;
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
   const child = exec(
     git,
     [
-      "--no-optional-locks",
+      ...SAFE_GIT_ARGS,
       "merge-tree",
       "--write-tree",
       "--name-only",

@@ -1,16 +1,30 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ApprovalCardOutcome,
-  McpToolOutput,
-  Persona,
-  RuntimeContext,
-  TaskSummary,
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import {
+  type ApprovalCardOutcome,
+  EPIC_BRANCH_PREFIX,
+  epicIntegrationBranch,
+  epicTaskBranch,
+  type McpToolOutput,
+  type Persona,
+  type RuntimeContext,
+  type TaskSummary,
 } from "@catenext/shared";
 import { type ApprovalAction, ApprovalSnapshotSchema } from "../core/approval-policy.js";
+import { isMissingFile } from "../core/config.js";
+import { isWithin, samePath } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { acceptedReview, assertRunHealthy, readRun } from "../epic-run/index.js";
 import { archiveDoneEpicsInProject, filterVisibleTasks } from "../retention/index.js";
 import { reviseTask } from "../review/workflow.js";
+import { readManagedCheckout } from "../worktrees/create.js";
+import {
+  EPIC_CREATION_GUARD,
+  lastApprovedIntegrationSha,
+  prepareEpicIntegration,
+} from "../worktrees/epic.js";
+import { gitDir, readGitWorktreeRegistrations } from "../worktrees/git-parsers.js";
 import { approvalSnapshot } from "./brief.js";
 import {
   advance,
@@ -131,11 +145,89 @@ export function createTasks(
   return { created };
 }
 
+/** Only persisted epic reservations enter Git integration, including explicit claim overrides. */
+async function integrateHandoff(wf: WorkflowContext, task: LocalTask) {
+  const branch = task.branch;
+  if (!branch?.name.startsWith(EPIC_BRANCH_PREFIX)) return;
+  if (task.status !== "NEEDS_REVIEW" || task.lease || task.stale) {
+    fail("invalid_transition", "Epic approval requires a current handoff without a lease.");
+  }
+  const origin = epicTaskBranch(task.epicId, task.id);
+  const integration = epicIntegrationBranch(task.epicId);
+  const path = branch.worktree_path;
+  const handoff = task.handoff;
+  if (
+    branch.repo !== wf.repo ||
+    !path ||
+    !isAbsolute(path) ||
+    isWithin(path, wf.root) ||
+    isWithin(wf.root, path) ||
+    (branch.name !== origin &&
+      (!branch.name.startsWith(`${origin}-r`) ||
+        !/^[1-9]\d*$/.test(branch.name.slice(origin.length + 2)))) ||
+    !handoff ||
+    handoff.git_branch !== branch.name
+  ) {
+    fail("worktree_changed", "Epic handoff does not match its branch reservation.");
+  }
+  const checkout = await readManagedCheckout(path);
+  const marker = checkout?.marker;
+  const [primary, ...linked] = await readGitWorktreeRegistrations(wf.root);
+  const tree = linked.find((entry) => samePath(entry.path, path));
+  if (
+    !tree ||
+    tree.prunable ||
+    !primary ||
+    !samePath(primary.path, wf.root) ||
+    !checkout ||
+    !samePath(checkout.primary, wf.root) ||
+    !marker ||
+    !("kind" in marker) ||
+    marker.project_id !== wf.config.project_id ||
+    marker.repo !== wf.repo ||
+    marker.epic_id !== task.epicId ||
+    marker.integration_branch !== integration
+  ) {
+    fail("worktree_changed", "Epic handoff checkout identity changed.");
+  }
+  if (
+    tree.locked ||
+    [primary, ...linked].some((t) => t.branch === integration || t.branch === branch.name)
+  ) {
+    fail("epic_busy", "Epic checkout is guarded or an integration ref is checked out.");
+  }
+  const common = await gitDir(wf.root, "--git-common-dir");
+  const unstable = await lstat(join(common, EPIC_CREATION_GUARD)).then(
+    () => true,
+    (error) => {
+      if (isMissingFile(error)) return false;
+      throw error;
+    },
+  );
+  if (unstable)
+    fail("epic_busy", "Epic checkout has an interrupted or conflicting creation guard.");
+  const prepared = await prepareEpicIntegration(wf.root, {
+    integrationBranch: integration,
+    taskBranch: branch.name,
+    sha: handoff.last_commit_hash,
+    message: `catenext: merge ${task.id} (${task.title})`,
+    // F3: integration must still be where the last approval (or epic creation) left it.
+    expectedIntegrationSha:
+      lastApprovedIntegrationSha(wf.db, wf.config.project_id, integration) ?? marker.base_sha,
+  });
+  if (!wf.stageEpicApproval)
+    fail("invalid_transition", "Epic integration requires the approval transaction.");
+  const integrated = { branch: integration, sha: prepared.result.integration_sha };
+  wf.stageEpicApproval({ epicId: task.epicId, path, ...integrated, apply: prepared.apply });
+  task.integrated_commit = integrated;
+  return integrated;
+}
+
 export function manageTask(
   wf: WorkflowContext,
   input: Parsed<"manage_task">,
   snapshot?: string,
-): McpToolOutput<"manage_task"> {
+): McpToolOutput<"manage_task"> | Promise<McpToolOutput<"manage_task">> {
   if (input.action === "release_stale") {
     const mcpRole = process.env.CATENEXT_MCP_ROLE;
     if (wf.caller === "agent" && (mcpRole === "worker" || mcpRole === "reviewer")) {
@@ -182,7 +274,38 @@ export function manageTask(
   }
   const fromStatus = task.status;
   let stale: string[] = [];
-  let unlocked: string[] | undefined;
+  if (input.action === "approve") {
+    return (async () => {
+      if (task.branch?.name.startsWith(EPIC_BRANCH_PREFIX) && snapshot === undefined) {
+        fail("invalid_input", "Epic approval requires the human approval snapshot.");
+      }
+      const integrated = await integrateHandoff(wf, task);
+      const unlocked = finalizeApproveTask(wf, task, "approve");
+      wf.recordEvent({
+        task_id: task.id,
+        event: "approve",
+        actor: wf.caller,
+        note: unlocked?.length ? `unlocked ${unlocked.length} task(s)` : null,
+        detail: {
+          from: fromStatus,
+          to: task.status,
+          ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
+          ...(snapshot !== undefined ? { dispatch: "conditional_cli" } : {}),
+          ...(integrated ? { integrated_commit: integrated } : {}),
+        },
+      });
+      wf.dirty();
+      return {
+        task_id: task.id,
+        status: task.status,
+        persona: task.persona,
+        role: task.role,
+        revision_count: task.revision,
+        stale_task_ids: [],
+        ...(unlocked ? { unlocked_task_ids: unlocked } : {}),
+      };
+    })();
+  }
   if (input.action === "release_stale") return releaseStale(wf, task, input);
   if (input.action === "assign" || input.action === "request_revision") {
     if (input.action === "request_revision")
@@ -232,24 +355,7 @@ export function manageTask(
     }
   } else {
     advance(task, input.action);
-    if (input.action === "approve") {
-      if (task.review) {
-        task.review.approvedLocally = true;
-        task.review.updatedAt = wf.iso;
-        delete task.review.lease;
-      }
-      delete task.branch;
-      unlocked = wf.project.tasks
-        .filter((child) => child.dependencies.includes(task.id) && readyByDeps(wf, child))
-        .map((child) => child.id);
-      if (wf.config.retention?.auto_archive_done) {
-        archiveDoneEpicsInProject(wf.db, wf.config.project_id, wf.project, {
-          keep: wf.config.retention.keep_recent_done_epics ?? 3,
-          dry_run: false,
-          nowIso: wf.iso,
-        });
-      }
-    } else if (input.action === "unblock") {
+    if (input.action === "unblock") {
       delete task.blocker;
       if (task.handoff) task.status = "REVISION_REQUESTED";
     }
@@ -257,11 +363,10 @@ export function manageTask(
       task_id: task.id,
       event: input.action,
       actor: wf.caller,
-      note: unlocked?.length ? `unlocked ${unlocked.length} task(s)` : null,
+      note: null,
       detail: {
         from: fromStatus,
         to: task.status,
-        ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
         ...(snapshot !== undefined ? { dispatch: "conditional_cli" } : {}),
       },
     });
@@ -274,7 +379,6 @@ export function manageTask(
     role: task.role,
     revision_count: task.revision,
     stale_task_ids: stale,
-    ...(unlocked ? { unlocked_task_ids: unlocked } : {}),
   };
 }
 
@@ -283,6 +387,8 @@ function releaseStale(
   task: LocalTask,
   input: Parsed<"manage_task">,
 ): McpToolOutput<"manage_task"> {
+  // Called under the state write lock also held by handoff until commit. Stale release
+  // only changes the lease; interrupted Git reservations remain untouched for inspection.
   const lease = task.lease;
   if (task.status !== "IN_PROGRESS" || !lease)
     fail("no_active_lease", "Task tidak sedang IN_PROGRESS dengan lease aktif.");
@@ -368,7 +474,7 @@ function finalizeApproveTask(
  * Keeps `manage_task` locked against `caller === "agent"` while enforcing
  * snapshot and status invariants on both `approve` and `revise`.
  */
-export function applyElicitationDecisionInWorkflow(
+export async function applyElicitationDecisionInWorkflow(
   wf: WorkflowContext,
   input: {
     taskId: string;
@@ -378,7 +484,7 @@ export function applyElicitationDecisionInWorkflow(
     feedback?: string;
     runtime?: RuntimeContext;
   },
-): ApprovalCardOutcome {
+): Promise<ApprovalCardOutcome> {
   if (!ApprovalSnapshotSchema.safeParse(input.ifSnapshot).success) {
     fail("invalid_input", "Snapshot persetujuan tidak valid.");
   }
@@ -459,6 +565,7 @@ export function applyElicitationDecisionInWorkflow(
     };
   }
 
+  const integrated = input.action === "approve" ? await integrateHandoff(wf, task) : undefined;
   const unlocked = finalizeApproveTask(wf, task, input.action);
   wf.recordEvent({
     task_id: task.id,
@@ -469,6 +576,7 @@ export function applyElicitationDecisionInWorkflow(
       from: fromStatus,
       to: task.status,
       ...elicitationMeta,
+      ...(integrated ? { integrated_commit: integrated } : {}),
       ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
     },
   });
@@ -478,6 +586,5 @@ export function applyElicitationDecisionInWorkflow(
     action: input.action,
     status: "approved",
     new_status: task.status,
-    ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
   };
 }

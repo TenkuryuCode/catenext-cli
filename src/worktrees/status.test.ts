@@ -479,8 +479,11 @@ describe("readWorktreeStatus", () => {
       await writeFile(
         join(bin, "git"),
         `#!/bin/sh
-printf '%s\\n' "$2" >> "$CATENEXT_TEST_GIT_TRACE"
-case "$2" in
+# Shared helpers must always pass these global options first (F5).
+[ "$1 $2 $3" = "--no-optional-locks -c core.fsmonitor=false" ] || exit 97
+shift 3
+printf '%s\\n' "$1" >> "$CATENEXT_TEST_GIT_TRACE"
+case "$1" in
   worktree)
     printf 'worktree %s\\nHEAD ${"a".repeat(40)}\\nbranch refs/heads/main\\n\\n' "$PWD"
     printf 'worktree %s/linked\\nHEAD ${"b".repeat(40)}\\nbranch refs/heads/linked\\n\\n' "$PWD"
@@ -538,5 +541,32 @@ esac
     const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-nongit-")));
     tempDirs.push(dir);
     await expect(readWorktreeStatus(dir)).rejects.toBeInstanceOf(WorktreeError);
+  });
+});
+
+it("reports an identity-matched detached epic checkout as epic", async () => {
+  const { dir, root } = await initGitRepo();
+  const config = CatenextConfigSchema.parse({
+    schema_version: 1,
+    project_id: randomUUID(),
+    repo_name: "fixture",
+  });
+  await mkdir(join(root, ".catenext"), { recursive: true });
+  await writeFile(join(root, ".catenext", "config.yaml"), JSON.stringify(config));
+  const { ensureEpicWorktree } = await import("./epic.js");
+  const path = join(dir, "epic");
+  git(root, "branch", "base", "main");
+  await ensureEpicWorktree(root, { config, epicId: randomUUID(), baseBranch: "base", path });
+  git(path, "switch", "--detach", "main");
+  const status = await readWorktreeStatus(root);
+  expect(status.worktrees.find((worktree) => worktree.path === path)).toMatchObject({
+    kind: "epic",
+    branch: null,
+  });
+  expect(formatWorktreeStatus(status)).toContain("[epic, clean]");
+  const mcp = await new LocalService(root, config, "agent").callTool("worktree_status", {});
+  expect(mcp.worktrees.find((worktree) => worktree.path === path)).toMatchObject({
+    kind: "epic",
+    branch: null,
   });
 });

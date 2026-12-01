@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { registerApprovalModeCommand } from "./commands/approval-mode.js";
+import { registerDetectCommand } from "./commands/detect.js";
 import { registerEpicCommands } from "./commands/epic.js";
 import { registerInitCommand } from "./commands/init.js";
 import { registerInspectCommands } from "./commands/inspect.js";
 import { registerOpsCommands } from "./commands/ops.js";
 import { registerPersonaCommands } from "./commands/persona.js";
 import { registerProjectCommands } from "./commands/project.js";
+import { registerPromptCommands } from "./commands/prompt.js";
 import { registerReviewCommands } from "./commands/review.js";
 import { registerSkillCommands } from "./commands/skill.js";
 import {
@@ -30,6 +32,8 @@ program
   .version(VERSION);
 
 registerInitCommand(program);
+registerDetectCommand(program);
+registerPromptCommands(program);
 registerEpicCommands(program);
 registerTaskCommands(program);
 registerPersonaCommands(program);
@@ -44,9 +48,26 @@ registerUnlockCommand(program);
 registerSkillCommands(program);
 registerOpsCommands(program, VERSION);
 
-const READ_ONLY_OR_DAEMON_TOP_COMMANDS = new Set(["doctor", "watch", "mcp", "config", "verify"]);
+const READ_ONLY_OR_DAEMON_TOP_COMMANDS = new Set([
+  "detect",
+  "doctor",
+  "watch",
+  "mcp",
+  "config",
+  "verify",
+]);
 
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  if (
+    (actionCommand.parent === program &&
+      actionCommand.name() === "init" &&
+      (actionCommand.opts().dryRun === true || Boolean(process.exitCode))) ||
+    (actionCommand.parent?.parent === program &&
+      actionCommand.parent.name() === "context" &&
+      ["show", "verify"].includes(actionCommand.name())) ||
+    (actionCommand.parent?.parent === program && actionCommand.parent.name() === "prompt")
+  )
+    return;
   if (
     actionCommand.parent === program &&
     READ_ONLY_OR_DAEMON_TOP_COMMANDS.has(actionCommand.name())

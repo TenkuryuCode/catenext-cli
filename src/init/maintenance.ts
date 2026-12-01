@@ -8,7 +8,7 @@ import {
   PLATFORM_ENTRY_FILES,
   renderMasterPrompt,
 } from "../agents/entry-pointers.js";
-import { catenextSubagentFiles, SUBAGENT_DIRS } from "../agents/subagents.js";
+import { catenextSubagentFiles, generatorVersion, SUBAGENT_DIRS } from "../agents/subagents.js";
 import { CONFIG_PATH, configuredPlatforms, parseConfig, stateFilePath } from "../core/config.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
 import { AGENTS_MD, BLOCK_START, removeAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
@@ -64,6 +64,7 @@ export async function planSync(opts: {
   platforms?: readonly PlatformId[];
   fix: boolean;
   force?: boolean;
+  version?: string;
   defaultCommand: () => McpServerEntry;
 }): Promise<SyncPlan> {
   const root = resolve(opts.root);
@@ -223,7 +224,16 @@ export async function planSync(opts: {
   );
   const agents = await readRepoFile(root, AGENTS_MD);
   if (agents?.includes(BLOCK_START) || opts.force)
-    add(AGENTS_MD, agents, upsertAgentsBlock(agents));
+    add(
+      AGENTS_MD,
+      agents,
+      upsertAgentsBlock(
+        agents,
+        config.project_context,
+        config.stack,
+        config.project_context ? (opts.version ?? generatorVersion()) : undefined,
+      ),
+    );
   const master = await readRepoFile(root, MASTER_PROMPT_FILE);
   if (master?.includes(MASTER_MARKER)) add(MASTER_PROMPT_FILE, master, renderMasterPrompt());
   return { edits, findings };

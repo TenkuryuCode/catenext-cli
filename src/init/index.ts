@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import {
+  type CatenextConfig,
   DEFAULT_PLATFORMS,
+  DEFAULT_VERIFY_MAX_WORKERS,
   IdSchema,
+  type InitAnswers,
+  type IsolationMode,
   type PlatformId,
   PlatformIdSchema,
   RepoNameSchema,
 } from "@catenext/shared";
 import { createTwoFilesPatch } from "diff";
 import { planEntryPointers } from "../agents/entry-pointers.js";
+import { generatorVersion } from "../agents/subagents.js";
 import {
   CONFIG_PATH,
   ConfigError,
@@ -16,10 +21,12 @@ import {
   parseConfig,
   stateFilePath,
 } from "../core/config.js";
-import { AGENTS_MD, upsertAgentsBlock } from "./agents-md.js";
+import { AGENTS_MD, BLOCK_START, upsertAgentsBlock } from "./agents-md.js";
+import { buildProjectContext, type ReconfigureSlice, selectContextSlice } from "./answers.js";
 import { planClaudeSettings } from "./claude-settings.js";
 import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
 import { detectStack } from "./detect.js";
+import { inspectContextInputs } from "./detect-project.js";
 import { ensureGitignore } from "./gitignore.js";
 import {
   adapterServerKeys,
@@ -40,10 +47,15 @@ import { applyRepoEdits, type FileEdit, readRepoFile } from "./repo-files.js";
 
 export interface InitOptions {
   root: string;
+  answers?: InitAnswers;
+  reconfigure?: ReconfigureSlice;
+  version?: string;
   projectId?: string;
   projectName?: string;
   repoName?: string;
   stack?: string[];
+  /** New config only. Init never switches isolation in an existing config. */
+  isolationMode?: IsolationMode;
   platforms?: readonly PlatformId[];
   mcpCommand: McpServerEntry;
   /** Explicit `--mcp-command`; otherwise keep valid existing launchers. */
@@ -77,7 +89,7 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
   if (opts.repoName !== undefined && !RepoNameSchema.safeParse(opts.repoName).success) {
     throw new ConfigError("--repo harus slug huruf kecil (a-z, 0-9, '-' atau '_').");
   }
-  for (const platform of opts.platforms ?? []) {
+  for (const platform of opts.platforms ?? opts.answers?.platforms ?? []) {
     if (!PlatformIdSchema.safeParse(platform).success)
       throw new ConfigError(`Platform tidak didukung: ${platform}`);
     if (platform === "windsurf") throw new McpConfigError(WINDSURF_UNSUPPORTED);
@@ -90,28 +102,82 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     );
   }
   const previous = config ? configuredPlatforms(config) : [];
-  const platforms = [
-    ...new Set([...previous, ...(opts.platforms ?? (previous.length ? [] : DEFAULT_PLATFORMS))]),
-  ];
+  const { answers, reconfigure } = opts;
+  if (reconfigure && (!config?.project_context || !answers?.confirmed)) {
+    throw new ConfigError("Reconfigure requires existing repo context and confirmed init answers.");
+  }
+  const selected =
+    opts.platforms ?? answers?.platforms ?? (previous.length ? previous : DEFAULT_PLATFORMS);
+  const platforms =
+    reconfigure === "platforms"
+      ? [...(answers?.platforms ?? [])]
+      : [...new Set([...previous, ...selected])];
+  const projectContext = answers
+    ? reconfigure && config?.project_context
+      ? selectContextSlice(config.project_context, answers, reconfigure)
+      : await buildProjectContext(root, answers, config?.project_context)
+    : config?.project_context;
+  if (reconfigure === "commands" && projectContext) {
+    projectContext.fingerprint = (await inspectContextInputs(root)).fingerprint;
+  }
+  const scopedTest = projectContext?.confirmed ? projectContext.commands.test_scoped : undefined;
+  const verify =
+    !reconfigure || reconfigure === "commands"
+      ? scopedTest &&
+        (config?.verify?.task === undefined ||
+          JSON.stringify(config.verify.task) ===
+            JSON.stringify(config.project_context?.commands.test_scoped))
+        ? {
+            ...config?.verify,
+            task: scopedTest,
+            max_workers: config?.verify?.max_workers ?? DEFAULT_VERIFY_MAX_WORKERS,
+          }
+        : reconfigure === "commands" &&
+            config?.verify?.task &&
+            !scopedTest &&
+            JSON.stringify(config.verify.task) ===
+              JSON.stringify(config.project_context?.commands.test_scoped)
+          ? { ...config.verify, task: undefined }
+          : undefined
+      : undefined;
   const fields = {
     project_name:
       opts.projectName ?? (config ? undefined : basename(root).slice(0, 120) || "Catenext"),
     repo_name: opts.repoName,
-    stack: opts.stack,
+    stack: opts.stack ?? answers?.stack,
     platforms,
+    project_context: projectContext,
+    verify,
   };
+  const scopedFields: Partial<CatenextConfig> = {
+    project_context: reconfigure === "locale" ? undefined : projectContext,
+    ...(reconfigure === "platforms" ? { platforms } : {}),
+    ...(reconfigure === "isolation" ? { isolation: answers?.isolation } : {}),
+    ...(verify ? { verify } : {}),
+  };
+  if (reconfigure === "isolation" && !answers?.isolation)
+    throw new ConfigError("Isolation answers are required for isolation reconfigure.");
   const configAfter =
     configBefore !== null
-      ? ensureOptionalConfigComments(updateConfig(configBefore, fields))
-      : renderNewConfig({
-          ...fields,
-          project_id: opts.projectId ?? randomUUID(),
-          repo_name: fields.repo_name ?? slugifyRepoName(basename(root)),
-          stack: fields.stack ?? (await detectStack(root)),
-        });
+      ? reconfigure
+        ? updateConfig(configBefore, scopedFields)
+        : ensureOptionalConfigComments(updateConfig(configBefore, fields))
+      : renderNewConfig(
+          {
+            ...fields,
+            project_id: opts.projectId ?? randomUUID(),
+            repo_name: fields.repo_name ?? slugifyRepoName(basename(root)),
+            stack: fields.stack ?? (await detectStack(root)),
+          },
+          opts.isolationMode,
+          answers?.isolation,
+        );
   const changes: FileChange[] = [{ path: CONFIG_PATH, before: configBefore, after: configAfter }];
+  const integrations = !reconfigure || reconfigure === "platforms";
   const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));
-  for (const adapter of await selectedAdapters(root, opts.platforms ?? platforms)) {
+  const integrationPlatforms =
+    reconfigure === "platforms" ? selected.filter((id) => !previous.includes(id)) : selected;
+  for (const adapter of integrations ? await selectedAdapters(root, integrationPlatforms) : []) {
     const before = await readRepoFile(root, adapter.path);
     let text = before;
     // Launcher of the primary entry; a missing secondary entry reuses it.
@@ -163,25 +229,48 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     }
     if (text !== null) changes.push({ path: adapter.path, before, after: text });
   }
-  if ((opts.platforms ?? platforms).includes("claude-code")) {
+  if (integrations && integrationPlatforms.includes("claude-code")) {
     // `init` always prunes stale namespace values (ADR claude-permissions-adr §2).
-    const settings = await planClaudeSettings(root, { prune: true });
+    const settings = await planClaudeSettings(root, { prune: !reconfigure });
     for (const message of settings.warnings) warn(message);
     changes.push(...settings.edits);
   }
-  const gitignore = await readRepoFile(root, ".gitignore");
-  changes.push({
-    path: ".gitignore",
-    before: gitignore,
-    after: ensureGitignore(gitignore, { claudeCode: platforms.includes("claude-code") }),
-  });
-  if (opts.agentsMd !== false) {
-    const before = await readRepoFile(root, AGENTS_MD);
-    changes.push({ path: AGENTS_MD, before, after: upsertAgentsBlock(before) });
+  if (integrations) {
+    const gitignore = await readRepoFile(root, ".gitignore");
+    changes.push({
+      path: ".gitignore",
+      before: gitignore,
+      after: ensureGitignore(gitignore, {
+        claudeCode: [...previous, ...platforms].includes("claude-code"),
+      }),
+    });
   }
-  for (const edit of await planEntryPointers(root, platforms)) {
-    if (edit.after !== null)
-      changes.push({ path: edit.path, before: edit.before, after: edit.after });
+  const before = await readRepoFile(root, AGENTS_MD);
+  if (
+    opts.agentsMd !== false &&
+    reconfigure !== "locale" &&
+    (!reconfigure || before?.includes(BLOCK_START))
+  ) {
+    const stack = parseConfig(configAfter).stack;
+    changes.push({
+      path: AGENTS_MD,
+      before,
+      after: upsertAgentsBlock(
+        before,
+        projectContext,
+        stack,
+        projectContext ? (opts.version ?? generatorVersion()) : undefined,
+      ),
+    });
+  }
+  if (integrations) {
+    for (const edit of await planEntryPointers(
+      root,
+      reconfigure === "platforms" ? integrationPlatforms : platforms,
+    )) {
+      if (edit.after !== null && (!reconfigure || edit.before === null))
+        changes.push({ path: edit.path, before: edit.before, after: edit.after });
+    }
   }
   const state = stateFilePath(root, config ?? {});
   return changes.filter(({ before, after, path }) => {

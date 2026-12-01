@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { MCP_TOOLS, type McpToolName, type McpToolOutput } from "@catenext/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -66,6 +67,21 @@ afterEach(async () => {
 afterAll(async () => {
   if (scratch) await rmTemp(scratch);
 });
+
+/** Follow MCP `tools/list` cursors until absent so role catalogs are read in full. */
+async function listAllTools(client: {
+  listTools: (params?: { cursor?: string }) => Promise<{ tools: Tool[]; nextCursor?: string }>;
+}): Promise<{ tools: Tool[] }> {
+  const tools: Tool[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const res = await client.listTools(cursor ? { cursor } : undefined);
+    tools.push(...res.tools);
+    cursor = res.nextCursor;
+    if (!cursor) break;
+  }
+  return { tools };
+}
 
 function runCli(args: string[], extraEnv?: Record<string, string>) {
   const result = spawnSync(process.execPath, [entry, ...args], {
@@ -179,7 +195,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
         const flags = [entry, "mcp", "--root", root, "--role", role];
         if (allowCrud) flags.push("--allow-crud");
         await withMcp(flags, async (client) => {
-          const listed = (await client.listTools()).tools.map((tool) => tool.name).sort();
+          const listed = (await listAllTools(client)).tools.map((tool) => tool.name).sort();
           const expected = [...toolsForRole(role, allowCrud)].sort();
           expect(listed, `role=${role} allowCrud=${allowCrud}`).toEqual(expected);
         });
@@ -247,7 +263,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       await withMcp(
         mcpJson.mcpServers.catenext.args,
         async (client) => {
-          const names = (await client.listTools()).tools.map((t) => t.name).sort();
+          const names = (await listAllTools(client)).tools.map((t) => t.name).sort();
           expect(names).toEqual([...toolsForRole("orchestrator")].sort());
         },
         mcpJson.mcpServers.catenext.command,
@@ -255,7 +271,7 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       await withMcp(
         mcpJson.mcpServers["catenext-worker"].args,
         async (client) => {
-          const names = (await client.listTools()).tools.map((t) => t.name).sort();
+          const names = (await listAllTools(client)).tools.map((t) => t.name).sort();
           expect(names).toEqual([...toolsForRole("worker")].sort());
         },
         mcpJson.mcpServers["catenext-worker"].command,

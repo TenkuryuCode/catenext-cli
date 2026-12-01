@@ -12,9 +12,11 @@ import { loadSessionBriefSlice } from "../db/project-codec.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { saveRun } from "../epic-run/index.js";
 import { enrichReviewResult, type PreparedReviewResult } from "../review/workflow.js";
+import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { formatBoardSlice } from "./board.js";
 import { buildSessionBriefFromSlice } from "./brief.js";
 import { sessionBriefHints } from "./brief-hints.js";
+import type { PreparedEpicClaim } from "./claim.js";
 import { type ClaimContextSnapshot, enrichClaimContext } from "./claim-context.js";
 import { rerankClaimContextPack } from "./claim-response.js";
 import { requireCrudPermission } from "./permissions.js";
@@ -35,7 +37,8 @@ export async function callServiceTool<K extends McpToolName>(
   name: K,
   input: unknown,
   local?: {
-    beforeClaim?: K extends "claim_task" ? () => Promise<void> : never;
+    beforeClaim?: K extends "claim_task" ? (() => Promise<void>) | undefined : never;
+    epicClaim?: K extends "claim_task" ? PreparedEpicClaim | undefined : never;
     approvalSnapshot?: K extends "manage_task" ? string : never;
   },
 ): Promise<McpToolOutput<K>> {
@@ -140,65 +143,73 @@ export async function callServiceTool<K extends McpToolName>(
     return out;
   }
   const existed = existsSync(ctx.stateFile);
-  const { out, hintSnapshot, claimContext, reviewContext } = await ctx.store.transaction(
-    ctx.config.project_id,
-    ctx.config.repo_name,
-    async (project, dirty, db, afterSave) => {
-      if (name === "claim_task") await local?.beforeClaim?.();
-      const tools = new LocalWorkflow(
-        project,
-        ctx.config,
-        ctx.repoRoot,
-        db,
-        Date.now(),
-        dirty,
-        ctx.caller,
-        resolveEmbeddingClient(ctx),
-        ctx.resolveRuntime(),
-      );
-      tools.tick(leaseId, name);
-      if (toolName === "session_brief") {
-        const { verbose } = MCP_TOOLS.session_brief.input.parse(parsed.data);
-        const { brief, hintSnapshot } = tools.sessionBrief(Boolean(verbose));
-        return { out: contract.output.parse(brief) as McpToolOutput<K>, hintSnapshot };
-      }
-      let result: unknown;
-      let claimContext: ClaimContextSnapshot | undefined;
-      let reviewContext: PreparedReviewResult | undefined;
-      if (toolName === "claim_task") {
-        ({ result, context: claimContext } = tools.claim(
-          MCP_TOOLS.claim_task.input.parse(parsed.data),
-        ));
-      } else if (toolName === "review_pull_request") {
-        const prepared = tools.reviewPullRequest(
-          MCP_TOOLS.review_pull_request.input.parse(parsed.data),
+  const { out, hintSnapshot, claimContext, reviewContext, epicApproval } =
+    await ctx.store.transaction(
+      ctx.config.project_id,
+      ctx.config.repo_name,
+      async (project, dirty, db, afterSave) => {
+        if (name === "claim_task") await local?.beforeClaim?.();
+        const tools = new LocalWorkflow(
+          project,
+          ctx.config,
+          ctx.repoRoot,
+          db,
+          Date.now(),
+          dirty,
+          ctx.caller,
+          resolveEmbeddingClient(ctx),
+          ctx.resolveRuntime(),
         );
-        result = prepared.result;
-        if (prepared.contextSnapshot || prepared.includeByteLength) {
-          reviewContext = prepared;
+        tools.tick(leaseId, name);
+        if (toolName === "session_brief") {
+          const { verbose } = MCP_TOOLS.session_brief.input.parse(parsed.data);
+          const { brief, hintSnapshot } = tools.sessionBrief(Boolean(verbose));
+          return { out: contract.output.parse(brief) as McpToolOutput<K>, hintSnapshot };
         }
-      } else if (name === "manage_task" && local?.approvalSnapshot !== undefined) {
-        result = tools.manageTask(
-          MCP_TOOLS.manage_task.input.parse(parsed.data),
-          local.approvalSnapshot,
-        );
-      } else {
-        const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
-        result = await run(parsed.data);
-      }
-      const validated = contract.output.parse(result) as McpToolOutput<K>;
-      const events = tools.drainEvents();
-      const runs = tools.drainRuns();
-      if (events.length > 0 || runs.length > 0) {
-        afterSave((txDb) => {
-          for (const run of runs) saveRun(txDb, ctx.config.project_id, run);
-          insertTaskEvents(txDb, ctx.config.project_id, events);
-        });
-      }
-      return { out: validated, claimContext, reviewContext };
-    },
-  );
+        let result: unknown;
+        let claimContext: ClaimContextSnapshot | undefined;
+        let reviewContext: PreparedReviewResult | undefined;
+        if (toolName === "claim_task") {
+          ({ result, context: claimContext } = tools.claim(
+            MCP_TOOLS.claim_task.input.parse(parsed.data),
+            local?.epicClaim,
+          ));
+        } else if (toolName === "review_pull_request") {
+          const prepared = tools.reviewPullRequest(
+            MCP_TOOLS.review_pull_request.input.parse(parsed.data),
+          );
+          result = prepared.result;
+          if (prepared.contextSnapshot || prepared.includeByteLength) {
+            reviewContext = prepared;
+          }
+        } else if (name === "manage_task" && local?.approvalSnapshot !== undefined) {
+          result = await tools.manageTask(
+            MCP_TOOLS.manage_task.input.parse(parsed.data),
+            local.approvalSnapshot,
+          );
+        } else {
+          const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
+          result = await run(parsed.data);
+        }
+        const validated = contract.output.parse(result) as McpToolOutput<K>;
+        const events = tools.drainEvents();
+        const runs = tools.drainRuns();
+        if (events.length > 0 || runs.length > 0) {
+          afterSave((txDb) => {
+            for (const run of runs) saveRun(txDb, ctx.config.project_id, run);
+            insertTaskEvents(txDb, ctx.config.project_id, events);
+          });
+        }
+        const epicApproval = tools.drainEpicApproval();
+        if (epicApproval) afterSave(epicApproval.apply);
+        return { out: validated, claimContext, reviewContext, epicApproval };
+      },
+    );
   await ensurePrivateStateFile(existed, ctx.stateFile);
+  if (epicApproval) {
+    const warning = await cleanupAfterEpicApproval(ctx.repoRoot, ctx.config, epicApproval);
+    if (warning) return { ...out, cleanup_warning: warning };
+  }
   if (hintSnapshot) {
     const hints = await sessionBriefHints(ctx, hintSnapshot);
     if (hints.length > 0) return { ...out, hints };

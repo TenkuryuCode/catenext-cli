@@ -1,3 +1,5 @@
+import { matchesGlob } from "node:path";
+import type { ProjectContext } from "@catenext/shared";
 import { parse as parseJsonc } from "jsonc-parser";
 import {
   CLAUDE_ALLOW_RULES,
@@ -7,7 +9,9 @@ import {
   CLAUDE_DENY_RULES_RETIRED,
   isManagedServerName,
 } from "../platforms/claude-code/index.js";
-import type { FileEdit } from "./repo-files.js";
+import { AGENTS_MD, extractAgentsBlock } from "./agents-md.js";
+import { inspectContextInputs } from "./detect-project.js";
+import { type FileEdit, readRepoFile } from "./repo-files.js";
 
 /** `add` = +, `change` = ~, `retire` = - (managed entry removed), `user` = ! (user-written, untouched). */
 export type DriftKind = "add" | "change" | "retire" | "user";
@@ -171,4 +175,45 @@ export function computeSetupDrift(
     ),
   ];
   return { files, staleVersions, cliVersion: opts.cliVersion };
+}
+
+export async function verifyRepoContext(
+  root: string,
+  context: ProjectContext | undefined,
+  version: string,
+) {
+  if (!context?.confirmed) return { configured: false, issues: [] as string[], incomplete: false };
+  const observed = await inspectContextInputs(root);
+  const issues: string[] = [];
+  if (observed.fingerprint !== context.fingerprint) issues.push("commands");
+  if (!observed.scanTruncated) {
+    for (const { glob } of context.folder_map) {
+      let matched = false;
+      try {
+        // The bounded scanner returns only ordinary repo directories; no glob walks or file reads here.
+        matched =
+          glob === "." ||
+          glob === "./" ||
+          [...observed.folders].some((folder) =>
+            matchesGlob(
+              folder,
+              glob
+                .replace(/^\.\//, "")
+                .replace(/\/\*\*$/, "")
+                .replace(/\/$/, ""),
+            ),
+          );
+      } catch {
+        // Invalid glob syntax is reported as drift, not interpolated in output.
+      }
+      if (!matched) {
+        issues.push("folder_map");
+        break;
+      }
+    }
+  }
+  const agents = await readRepoFile(root, AGENTS_MD).catch(() => null);
+  const managed = agents ? extractAgentsBlock(agents) : undefined;
+  if (managed && readGeneratedVersion(managed) !== version) issues.push("prompts");
+  return { configured: true, issues, incomplete: observed.incomplete };
 }

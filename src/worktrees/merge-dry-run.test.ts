@@ -194,14 +194,19 @@ describe("readWorktreeStatus merge_dry_run", () => {
         join(bin, "git"),
         `#!/bin/sh
 env | grep '^GIT_' >> "$CATENEXT_TEST_ENV_TRACE" || true
-case "$2" in
+# Shared helpers must always pass these global options first (F5).
+[ "$1 $2 $3" = "--no-optional-locks -c core.fsmonitor=false" ] || exit 97
+set -f
+diff_args="$*"
+shift 3
+case "$1" in
   worktree)
     printf 'worktree %s\\nHEAD ${"a".repeat(40)}\\nbranch refs/heads/main\\n\\n' "$PWD"
     printf 'worktree %s/linked\\nHEAD ${"b".repeat(40)}\\nbranch refs/heads/feat/ahead\\n\\n' "$PWD"
     ;;
   symbolic-ref) exit 1 ;;
   rev-parse)
-    if [ "$3" = "--git-dir" ]; then exit 1; fi
+    if [ "$2" = "--git-dir" ]; then exit 1; fi
     case "$*" in
       *"refs/heads/main^{commit}"*) printf '%s\\n' '${"a".repeat(40)}' ;;
       *) exit 1 ;;
@@ -209,7 +214,7 @@ case "$2" in
     ;;
   status) exit 0 ;;
   diff)
-    printf '%s\\n' "$@" > "$CATENEXT_TEST_DIFF_ARGS"
+    for arg in $diff_args; do printf '%s\\n' "$arg"; done > "$CATENEXT_TEST_DIFF_ARGS"
     printf 'src/changed.ts\\0'
     ;;
   *) exit 1 ;;
@@ -234,6 +239,8 @@ esac
         const capturedDiffArgs = (await readFile(diffArgsTrace, "utf8")).trim().split("\n");
         expect(capturedDiffArgs).toEqual([
           "--no-optional-locks",
+          "-c",
+          "core.fsmonitor=false",
           "diff",
           "--no-ext-diff",
           "--no-textconv",

@@ -1,4 +1,4 @@
-import type { McpToolOutput, PlatformId } from "@catenext/shared";
+import type { McpToolOutput, PlatformId, ProjectContext } from "@catenext/shared";
 
 export type PersonaItem = Omit<McpToolOutput<"list_personas">["personas"][number], "id">;
 
@@ -6,6 +6,7 @@ export type AgentRenderContext = {
   stack: string[];
   personas: PersonaItem[];
   repoName?: string;
+  projectContext?: ProjectContext;
   layout?: "monorepo" | "polyrepo";
 };
 

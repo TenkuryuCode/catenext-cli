@@ -93,7 +93,16 @@ export type Handlers = {
   >]: (input: Parsed<N>) => McpToolOutput<N> | Promise<McpToolOutput<N>>;
 };
 
+export interface EpicApproval {
+  epicId: string;
+  path: string;
+  branch: string;
+  sha: string;
+  apply: () => void;
+}
+
 export interface SessionBriefHintSnapshot {
+  integrationCandidates?: { taskId: string; branch: string; sha: string }[];
   graphRoots: GraphRootDir[];
   worktreeLeases?: ActiveWorktreeLease[];
   scopeOverlaps?: ScopeFileOverlap[];
@@ -150,6 +159,7 @@ export interface WorkflowContext {
   readonly dirty: () => void;
   recordEvent(event: Omit<NewTaskEvent, "created_at">): void;
   pushRun(run: EpicRun): void;
+  stageEpicApproval?(approval: EpicApproval): void;
 }
 
 export const directives = [

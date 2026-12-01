@@ -1,3 +1,4 @@
+import { resolveIsolationMode } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../core/config.js";
 import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
@@ -14,6 +15,7 @@ describe("config-file optional commented options", () => {
 
     const parsed = parseConfig(fresh);
     expect(parsed.repo_name).toBe("demo");
+    expect(parsed.isolation).toEqual({ mode: "epic", max_worktrees: 2 });
     expect(parsed.embeddings).toBeUndefined();
     expect(fresh).toContain("# layout: polyrepo");
     expect(fresh).toContain("# state_file:");
@@ -40,6 +42,8 @@ describe("config-file optional commented options", () => {
     );
     const parsed = parseConfig(updated);
     expect(parsed.layout).toBe("monorepo");
+    expect(parsed.isolation).toBeUndefined();
+    expect(resolveIsolationMode(parsed)).toBe("task");
     expect(parsed.embeddings?.provider).toBe("ollama");
     expect(updated).not.toContain("# layout:");
     expect(updated).not.toContain("# embeddings:");

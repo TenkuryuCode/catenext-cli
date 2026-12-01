@@ -41,6 +41,11 @@ export function buildHandoff(opts: DoneOptions, gitState: GitState): Partial<Han
     throw new PlanningInputError("--pr dan --base opsional, tetapi harus diberikan bersama.");
   }
   const files = opts.file.length ? opts.file : gitState.changedFiles;
+  if (files.length > HANDOFF_LIMITS.maxFilesModified) {
+    console.error(
+      `! Peringatan: files_modified dipotong dari ${files.length} menjadi ${HANDOFF_LIMITS.maxFilesModified} file.`,
+    );
+  }
   return {
     files_modified: files.slice(0, HANDOFF_LIMITS.maxFilesModified),
     key_decisions: opts.decision,
@@ -173,6 +178,7 @@ export async function taskManage(
   const body = prepare(ManageTaskInput, input, ["action", "task_id", "agent_alias", "role"]);
   const res = await service.callTool("manage_task", body, { approvalSnapshot });
   if (json) return console.log(JSON.stringify(res, null, 2));
+  if (res.cleanup_warning) console.error(res.cleanup_warning);
   const owner = res.persona ? `@${res.persona}` : res.role ? `role ${res.role}` : "tanpa persona";
   if (body.action === "request_revision") {
     console.log(

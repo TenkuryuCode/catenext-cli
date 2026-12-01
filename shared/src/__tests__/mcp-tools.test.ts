@@ -21,6 +21,7 @@ import {
   GraphSummaryInput,
   ManageTaskInput,
   MCP_TOOL_NAMES,
+  MCP_TOOLS,
   PersonaDisplayNameSchema,
   PersonaModelNameSchema,
   PlannedTaskSchema,
@@ -825,5 +826,33 @@ describe("ApprovalCardOutcomeSchema response_ms", () => {
   it("rejects negative or non-integer response_ms", () => {
     expect(ApprovalCardOutcomeSchema.safeParse({ ...base, response_ms: -1 }).success).toBe(false);
     expect(ApprovalCardOutcomeSchema.safeParse({ ...base, response_ms: 1.5 }).success).toBe(false);
+  });
+});
+
+describe("save_document section contract", () => {
+  const input = MCP_TOOLS.save_document.input;
+  const base = { slug: "sync-board", section: "History", expected_version: 1 };
+  it("accepts legacy whole-document input and explicit section variants", () => {
+    expect(
+      input.safeParse({ slug: "sync-board", title: "Sync Board", kind: "other", content: "Body" })
+        .success,
+    ).toBe(true);
+    expect(input.safeParse({ ...base, op: "replace", content: "Body" }).success).toBe(true);
+    expect(
+      input.safeParse({ ...base, op: "append", content: "Body", auto_archive: true }).success,
+    ).toBe(true);
+    expect(input.safeParse({ ...base, op: "archive", summary: "Old history" }).success).toBe(true);
+  });
+  it.each([
+    { ...base, op: "replace", content: "Body", expected_version: undefined },
+    { ...base, op: "append", content: "Body", expected_version: 0 },
+    { ...base, op: "append" },
+    { ...base, op: "archive", content: "Body" },
+    { ...base, op: "archive", summary: "multi\nline" },
+    { ...base, op: "archive", auto_archive: true },
+    { ...base, content: "Body" },
+    { slug: "sync-board", content: "Body" },
+  ])("rejects invalid or incomplete input %j", (args) => {
+    expect(input.safeParse(args).success).toBe(false);
   });
 });

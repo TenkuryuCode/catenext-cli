@@ -2,10 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_PLATFORMS,
+  type InitAnswers,
   type PlatformId,
   PlatformIdSchema,
   SUPPORTED_PLATFORMS,
 } from "@catenext/shared";
+import { FRESH_INIT_ISOLATION_MODE } from "./config-file.js";
+import type { ProjectDetection } from "./detect-project.js";
 import { recommendPersonaAliases } from "./seed.js";
 
 export type SetupOptionCard = {
@@ -52,9 +55,51 @@ function detectPlatformHints(root: string): PlatformId[] {
 /** Compact option cards for orchestrator / CLI interview. Never essays. */
 export function buildInterviewSetup(
   root: string,
-  step: "platform" | "personas" | "locale" = "platform",
+  step: "platform" | "personas" | "locale" | "isolation" | "work_style" = "platform",
   stack: string[] = [],
 ): InterviewSetupResult {
+  if (step === "work_style") {
+    return {
+      step,
+      locale_hint: "follow_user",
+      recommended_ids: ["balanced"],
+      ask: "How much detail should Catenext use?",
+      options: [
+        { id: "lean", label: "Lean", recommended: false, why: "Keep replies short." },
+        { id: "balanced", label: "Balanced", recommended: true, why: "Use normal detail." },
+        {
+          id: "thorough",
+          label: "Thorough",
+          recommended: false,
+          why: "Prefer more review and verification.",
+        },
+      ],
+    };
+  }
+
+  if (step === "isolation") {
+    return {
+      step,
+      locale_hint: "follow_user",
+      options: [
+        {
+          id: "epic",
+          label: "One managed worktree per epic",
+          recommended: true,
+          why: "Tasks in the same epic run sequentially and reuse the checkout and its dependencies.",
+        },
+        {
+          id: "task",
+          label: "Separate worktrees per task",
+          recommended: false,
+          why: "Allows parallel work within an epic, but each worktree may use extra disk space for dependencies.",
+        },
+      ],
+      recommended_ids: [FRESH_INIT_ISOLATION_MODE],
+      ask: "How should Catenext isolate work in this new project?",
+    };
+  }
+
   if (step === "locale") {
     return {
       step,
@@ -125,8 +170,9 @@ export function buildInterviewSetup(
   const recommended = detected.length
     ? detected.filter((id) => id !== "windsurf")
     : [...DEFAULT_PLATFORMS];
-  const options: SetupOptionCard[] = SUPPORTED_PLATFORMS.filter((id) => id !== "windsurf").map(
-    (id) => ({
+  const options: SetupOptionCard[] = [...new Set([...detected, ...SUPPORTED_PLATFORMS])]
+    .filter((id) => id !== "windsurf")
+    .map((id) => ({
       id,
       label: id,
       recommended: recommended.includes(id),
@@ -135,8 +181,7 @@ export function buildInterviewSetup(
         : recommended.includes(id)
           ? "Common default for this CLI."
           : "Optional platform.",
-    }),
-  );
+    }));
   return {
     step: "platform",
     locale_hint: "follow_user",
@@ -164,4 +209,36 @@ export function parsePlatformChoices(
     if (parsed.data !== "windsurf") out.push(parsed.data);
   }
   return [...new Set(out)];
+}
+
+export type RepoSuggestions = Pick<
+  InitAnswers,
+  "stack" | "commands" | "folder_map" | "conventions" | "docs_index"
+>;
+
+export function repoSuggestions(detection?: ProjectDetection): RepoSuggestions {
+  return {
+    stack: detection?.stack ?? [],
+    commands: detection?.commands ?? {},
+    folder_map: detection?.folder_map.map(({ glob, persona }) => ({ glob, persona })) ?? [],
+    conventions: { commit: detection?.commit_convention ?? "free" },
+    docs_index: detection?.docs_index ?? [],
+  };
+}
+
+/** Show the actual choices in a few lines, without loading scripts or document bodies. */
+export function describeRepoSuggestions(
+  setup: RepoSuggestions,
+  detection: ProjectDetection,
+  stored: boolean,
+): string[] {
+  return [
+    `  Source: ${stored ? "existing repo context" : "bounded repo detection"}${detection.truncated ? " (scan incomplete)" : ""}`,
+    `  Stack: ${setup.stack.length ? JSON.stringify(setup.stack) : "not detected"}`,
+    `  Package manager detected: ${detection.package_manager ?? "none or ambiguous"}`,
+    `  Commands (argv): ${JSON.stringify(setup.commands)}`,
+    `  Folder map${stored ? "" : " (guessed)"}: ${JSON.stringify(setup.folder_map)}`,
+    `  Conventions: ${JSON.stringify(setup.conventions)}${!stored && !detection.commit_convention ? " (commit convention not detected; free is the recommendation)" : ""}`,
+    `  Docs index: ${JSON.stringify(setup.docs_index)}`,
+  ];
 }

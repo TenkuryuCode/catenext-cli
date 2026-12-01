@@ -1,10 +1,26 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ROLE_TOOLS } from "../catalog.js";
 import { createCatenextMcpServer, LOCAL_TOOLS } from "../server.js";
 import type { McpTransport } from "../stdio.js";
 import { createMcpTestHarness, HANDOFF, HANDOFF_SHA, TASK, textOf } from "./test-helpers.js";
+
+/** Follow MCP `tools/list` cursors until absent so role catalogs are read in full. */
+async function listAllTools(client: {
+  listTools: (params?: { cursor?: string }) => Promise<{ tools: Tool[]; nextCursor?: string }>;
+}): Promise<{ tools: Tool[] }> {
+  const tools: Tool[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const res = await client.listTools(cursor ? { cursor } : undefined);
+    tools.push(...res.tools);
+    cursor = res.nextCursor;
+    if (!cursor) break;
+  }
+  return { tools };
+}
 
 const h = createMcpTestHarness();
 const setup = h.setup.bind(h);
@@ -13,7 +29,7 @@ afterEach(() => h.teardown());
 describe("MCP server — tools & role RBAC", () => {
   it("mengekspos tool lokal tanpa input project_id/repo_name", async () => {
     const { client } = await setup();
-    const { tools } = await client.listTools();
+    const { tools } = await listAllTools(client);
     expect(tools.map((t) => t.name).sort()).toEqual([...LOCAL_TOOLS].sort());
     for (const t of tools) {
       const props = Object.keys(t.inputSchema.properties ?? {});
@@ -335,7 +351,7 @@ describe("MCP server — tools & role RBAC", () => {
 
   it("tools/list mengembalikan schema ringkas tanpa regex UUID panjang namun validasi runtime tetap ketat", async () => {
     const { client, calls } = await setup();
-    const { tools } = await client.listTools();
+    const { tools } = await listAllTools(client);
     expect(tools).toHaveLength(LOCAL_TOOLS.length);
     for (const t of tools) {
       expect(t.description ?? "").not.toContain("\n");
@@ -352,7 +368,7 @@ describe("MCP server — tools & role RBAC", () => {
 
   it("tools/list menyertakan MCP annotations pada setiap tool", async () => {
     const { client } = await setup();
-    const { tools } = await client.listTools();
+    const { tools } = await listAllTools(client);
     expect(tools).toHaveLength(LOCAL_TOOLS.length);
     for (const t of tools) {
       expect(t.annotations).toBeDefined();
@@ -386,7 +402,7 @@ describe("MCP server — tools & role RBAC", () => {
   it("memfilter tool tools/list saat role orchestrator atau worker diset", async () => {
     for (const role of ["orchestrator", "worker", "reviewer"] as const) {
       const { client } = await setup(undefined, undefined, role);
-      const list = await client.listTools();
+      const list = await listAllTools(client);
       expect(list.tools.map((t) => t.name).sort()).toEqual([...ROLE_TOOLS[role]].sort());
       await h.close?.();
       h.close = undefined;

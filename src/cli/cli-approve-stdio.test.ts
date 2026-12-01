@@ -123,7 +123,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       expect(status()).toEqual([{ id, status: "DRAFT" }]);
       expect((await approved("task", snapshot(brief()))).status).toBe("TODO");
       const submit = (taskId: string) => {
-        const { lease_id } = h.cliJson("claim_task", ["claim", taskId]);
+        const { lease_id } = h.cliJson("claim_task", ["claim", taskId, "--isolation", "task"]);
         expect(
           h.cliJson("complete_handoff", [
             "done",
@@ -315,7 +315,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
         });
         expect((await h.approveInProcess("approve_plan", first.task_id)).status).toBe("TODO");
         expect((await h.approveInProcess("approve_plan", second.task_id)).status).toBe("TODO");
-        const firstClaim = h.cliJson("claim_task", ["claim", first.task_id]);
+        const firstClaim = h.cliJson("claim_task", ["claim", first.task_id, "--isolation", "task"]);
         expect(firstClaim.task.status).toBe("IN_PROGRESS");
         expect(
           (
@@ -328,7 +328,10 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
           ).status,
         ).toBe("BLOCKED");
         expect(h.cliJson("manage_task", ["unblock", first.task_id]).status).toBe("TODO");
-        const secondClaim = await h.mcp(workerClient, "claim_task", { task_id: first.task_id });
+        const secondClaim = await h.mcp(workerClient, "claim_task", {
+          task_id: first.task_id,
+          isolation: "task",
+        });
         const secret = "sk_live_abcdefghijklmnop";
         expect(
           h.cliJson("complete_handoff", [
@@ -354,6 +357,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
         expect((await h.approveInProcess("approve", first.task_id)).status).toBe("DONE");
         const next = await h.mcp(workerClient, "claim_task", {
           task_id: second.task_id,
+          isolation: "task",
           compact: false,
         });
         expect(next.dependencies[0]?.handoff_summary).toMatchObject({
@@ -409,5 +413,35 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       }
     },
     slow(30_000),
+  );
+});
+
+it("keeps committed CLI approval successful when epic cleanup verification fails", async () => {
+  const create = await h.initWorktreeProject();
+  const id = await create("Epic cleanup warning");
+  const config = join(h.root, ".catenext/config.yaml");
+  await writeFile(
+    config,
+    `${(await readFile(config, "utf8")).trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
+  );
+  const claim = h.cliJson("claim_task", ["claim", id]);
+  if (!claim.worktree?.integration_branch) throw new Error("Missing epic checkout");
+  h.git("-C", claim.worktree.path, "commit", "--allow-empty", "-m", "Task changes");
+  h.cliJson(
+    "complete_handoff",
+    ["done", id, "--lease", claim.lease_id, "--notes", "Fixture handoff", "--verify", "pnpm test"],
+    claim.worktree.path,
+  );
+  const snap = h
+    .cliJson("session_brief", ["brief"])
+    .pending_approvals.find((card) => card.task_id === id)?.approval_snapshot;
+  if (!snap) throw new Error("Missing handoff snapshot");
+  const { result } = await h.approveWithTty("approve", id, snap);
+  expect(result).toMatchObject({
+    status: "DONE",
+    cleanup_warning: expect.stringContaining("Approval recorded"),
+  });
+  expect(h.git("worktree", "list", "--porcelain").replaceAll("\\", "/")).toContain(
+    claim.worktree.path.replaceAll("\\", "/"),
   );
 });

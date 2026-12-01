@@ -206,6 +206,7 @@ export const WorktreeStatusLeaseSchema = z.object({
 });
 export const WorktreeStatusEntrySchema = z.object({
   path: z.string(),
+  kind: z.enum(["epic", "task"]).optional(),
   branch: z.string().nullable(),
   head: z.string().nullable(),
   prunable: z.boolean(),

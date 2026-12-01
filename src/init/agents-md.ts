@@ -1,4 +1,4 @@
-import { CLI_FALLBACK_RULES, GENERAL_RULES, ORCHESTRATOR_RULES } from "@catenext/shared";
+import { type ProjectContext, renderCore, renderRepoContext } from "@catenext/shared";
 
 /**
  * Blok Catenext di AGENTS.md: aturan orchestrator untuk agen utama (dibaca Claude Code,
@@ -9,18 +9,18 @@ export const AGENTS_MD = "AGENTS.md";
 export const BLOCK_START = "<!-- catenext:start -->";
 export const BLOCK_END = "<!-- catenext:end -->";
 
-export function renderAgentsBlock(): string {
+export function renderAgentsBlock(
+  context?: ProjectContext,
+  stack?: readonly string[],
+  version?: string,
+): string {
   return [
     BLOCK_START,
+    ...(version ? [`<!-- catenext:version ${version} -->`] : []),
     "## Catenext: orchestrator & subagent",
     "",
-    "Single-source orchestrator rules. Use MCP `catenext` when available; otherwise the CLI commands below. Persona aliases/rules are editable (`persona set`); keep agent **file format** stable.",
-    "",
-    ...ORCHESTRATOR_RULES,
-    "",
-    ...CLI_FALLBACK_RULES,
-    "",
-    ...GENERAL_RULES,
+    renderCore(),
+    ...(context || stack !== undefined ? ["", renderRepoContext(context, stack)] : []),
     BLOCK_END,
   ].join("\n");
 }
@@ -28,12 +28,21 @@ export function renderAgentsBlock(): string {
 const BLOCK_RE = new RegExp(`${BLOCK_START}[\\s\\S]*?${BLOCK_END}`);
 
 /** Sisipkan atau perbarui blok; isi AGENTS.md lain tidak diubah. */
-export function upsertAgentsBlock(source: string | null): string {
-  const block = renderAgentsBlock();
+export function extractAgentsBlock(source: string): string | undefined {
+  return BLOCK_RE.exec(source)?.[0];
+}
+
+export function upsertAgentsBlock(
+  source: string | null,
+  context?: ProjectContext,
+  stack?: readonly string[],
+  version?: string,
+): string {
+  const block = renderAgentsBlock(context, stack, version);
   if (source === null || source.trim() === "") return `# AGENTS.md\n\n${block}\n`;
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const normalized = eol === "\n" ? block : block.replace(/\n/g, eol);
-  if (BLOCK_RE.test(source)) return source.replace(BLOCK_RE, normalized);
+  if (BLOCK_RE.test(source)) return source.replace(BLOCK_RE, () => normalized);
   const sep = source.endsWith(`${eol}${eol}`) ? "" : source.endsWith(eol) ? eol : `${eol}${eol}`;
   return `${source}${sep}${normalized}${eol}`;
 }

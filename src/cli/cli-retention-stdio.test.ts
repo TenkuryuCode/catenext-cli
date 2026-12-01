@@ -106,7 +106,10 @@ describe("CLI & MCP stdio — docs lifecycle, epic archive, and GC retention", (
         });
         const doneTaskId = doneTasks.created[0]?.task_id ?? "";
         await h.approveInProcess("approve_plan", doneTaskId);
-        const claimed = await h.mcp(client, "claim_task", { task_id: doneTaskId });
+        const claimed = await h.mcp(client, "claim_task", {
+          task_id: doneTaskId,
+          isolation: "task",
+        });
         await h.mcp(client, "complete_handoff", {
           task_id: doneTaskId,
           lease_id: claimed.lease_id,

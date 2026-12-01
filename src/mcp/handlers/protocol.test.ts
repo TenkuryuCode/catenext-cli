@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CatenextConfigSchema, MCP_CRUD_TOOLS, type McpToolName } from "@catenext/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { stateFilePath } from "../../core/config.js";
@@ -20,6 +21,21 @@ import {
 import type { McpTransport } from "../stdio.js";
 import { createMcpTestHarness, jsonOf, TASK, textOf } from "./test-helpers.js";
 
+/** Follow MCP `tools/list` cursors until absent so role catalogs are read in full. */
+async function listAllTools(client: {
+  listTools: (params?: { cursor?: string }) => Promise<{ tools: Tool[]; nextCursor?: string }>;
+}): Promise<{ tools: Tool[] }> {
+  const tools: Tool[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const res = await client.listTools(cursor ? { cursor } : undefined);
+    tools.push(...res.tools);
+    cursor = res.nextCursor;
+    if (!cursor) break;
+  }
+  return { tools };
+}
+
 const h = createMcpTestHarness();
 const setup = h.setup.bind(h);
 afterEach(() => h.teardown());
@@ -33,7 +49,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       return { ok: 1 };
     });
 
-    const { tools } = await client.listTools();
+    const { tools } = await listAllTools(client);
     const briefTool = tools.find((t) => t.name === "session_brief");
     expect(briefTool?.outputSchema).toEqual({ type: "object" });
 
@@ -209,7 +225,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     ];
     for (const profile of blockedProfiles) {
       const { client } = await setup(undefined, undefined, profile.role, profile.allowCrud);
-      const { tools } = await client.listTools();
+      const { tools } = await listAllTools(client);
       for (const name of MCP_CRUD_TOOLS) {
         expect(tools.some((tool) => tool.name === name)).toBe(false);
         await expect(
@@ -236,7 +252,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     }
 
     const defaultCrud = await setup(undefined, undefined, undefined, true);
-    expect((await defaultCrud.client.listTools()).tools.map(({ name }) => name)).toEqual(
+    expect((await listAllTools(defaultCrud.client)).tools.map(({ name }) => name)).toEqual(
       expect.arrayContaining([...MCP_CRUD_TOOLS]),
     );
     await h.close?.();
@@ -288,7 +304,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
         return JSON.parse(textOf(res)) as T;
       };
       try {
-        expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(
+        expect((await listAllTools(client)).tools.map(({ name }) => name)).toEqual(
           expect.arrayContaining([...MCP_CRUD_TOOLS]),
         );
 

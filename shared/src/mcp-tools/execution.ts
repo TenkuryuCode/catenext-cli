@@ -7,6 +7,7 @@ import {
   RepoNameSchema,
   RoleSchema,
 } from "../common.js";
+import { IsolationModeSchema } from "../config.js";
 import { HandoffSummarySchema } from "../handoff.js";
 import { CommitShaSchema } from "../review.js";
 import {
@@ -28,10 +29,79 @@ const BranchNameSchema = z
   .regex(/^[a-zA-Z0-9_./-]+$/)
   .refine((s) => s !== "HEAD" && !s.startsWith("-") && !s.includes(".."));
 
+// --- isolation per epic (adr-isolation-per-epic) ----------------------------
+
+/** Error codes added by isolation-per-epic claim/handoff/approve/cleanup flow. */
+export const ISOLATION_ERROR_CODES = [
+  "epic_busy",
+  "epic_worktree_limit",
+  "checkout_dirty",
+  "git_op_in_progress",
+  "setup_failed",
+  "integration_conflict",
+  "integration_moved",
+  "git_too_old",
+  "run_active",
+] as const;
+export const IsolationErrorCodeSchema = z.enum(ISOLATION_ERROR_CODES);
+export type IsolationErrorCode = z.infer<typeof IsolationErrorCodeSchema>;
+
+/** Minimum git version for `merge-tree --write-tree` (else `git_too_old`). */
+export const ISOLATION_MIN_GIT_VERSION = "2.38.0";
+
+export const WORKTREE_KINDS = ["epic", "task"] as const;
+export const WorktreeKindSchema = z.enum(WORKTREE_KINDS);
+export type WorktreeKind = z.infer<typeof WorktreeKindSchema>;
+
+/** Branch prefix for epic isolation (integration + task branches). */
+export const EPIC_BRANCH_PREFIX = "catenext/epic/";
+
+/** `catenext/epic/<epic>/integration`. */
+export function epicIntegrationBranch(epicId: string): string {
+  return `${EPIC_BRANCH_PREFIX}${epicId}/integration`;
+}
+
+/** `catenext/epic/<epic>/<task>` or `…/<task>-r<n>` for a revision of a DONE task. */
+export function epicTaskBranch(epicId: string, taskId: string, revision?: number): string {
+  const suffix = revision !== undefined && revision > 0 ? `-r${revision}` : "";
+  return `${EPIC_BRANCH_PREFIX}${epicId}/${taskId}${suffix}`;
+}
+
+const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** Result of dependency setup on claim (epic first claim / lockfile change). */
+export const WorktreeSetupResultSchema = z.object({
+  ran: z.boolean(),
+  /** Lockfile path relative to worktree root; null when none detected. */
+  lockfile: z.string().max(300).nullable(),
+  /** sha256 of lockfile contents; null when none detected. */
+  hash: Sha256HexSchema.nullable(),
+});
+export type WorktreeSetupResult = z.infer<typeof WorktreeSetupResultSchema>;
+
+/** Worktree fields stored in lease JSON (no DDL). Optional for back-compat with legacy leases. */
+export const LeaseWorktreeIsolationSchema = z.object({
+  kind: WorktreeKindSchema.optional(),
+  epic_id: IdSchema.optional(),
+  integration_branch: BranchNameSchema.optional(),
+});
+export type LeaseWorktreeIsolation = z.infer<typeof LeaseWorktreeIsolationSchema>;
+
+/** Managed worktree marker variant for epic worktrees. */
+export const EpicWorktreeMarkerSchema = z.object({
+  kind: z.literal("epic"),
+  epic_id: IdSchema,
+  integration_branch: BranchNameSchema,
+  base_branch: BranchNameSchema,
+  base_sha: CommitShaSchema,
+});
+export type EpicWorktreeMarker = z.infer<typeof EpicWorktreeMarkerSchema>;
+
 /** Maximum serialized UTF-8 JSON bytes for the optional claim context, including its marker. */
 export const CLAIM_CONTEXT_PACK_MAX_BYTES = 4096;
 
 export const ClaimContextPackSchema = z.object({
+  repo_slice: z.string().max(660).optional(),
   epic_summary: z.string().optional(),
   sync_board_excerpt: z.string().optional(),
   skills_hint: z.array(z.string()).optional(),
@@ -65,6 +135,11 @@ export const ClaimTaskInput = z.object({
    * Tanpa flag ini, `worktree` hanya mencatat checkout yang sudah ada.
    */
   create_worktree: z.boolean().optional(),
+  /**
+   * Override isolation mode (default: config `isolation.mode`, absent ⇒ `task`).
+   * `epic`: `worktree` optional; if given, branch must equal the derived epic task branch.
+   */
+  isolation: IsolationModeSchema.optional(),
   task_id: IdSchema,
   /** Alias persona yang sedang dipakai agen. Task milik persona lain ditolak. */
   agent_alias: AgentAliasSchema.optional(),
@@ -126,6 +201,11 @@ export const ClaimTaskOutput = z.object({
       base_branch: BranchNameSchema.optional(),
       session_id: IdSchema,
       created: z.boolean(),
+      /** `epic` = shared epic worktree; absent on legacy outputs (= task). */
+      kind: WorktreeKindSchema.optional(),
+      epic_id: IdSchema.optional(),
+      integration_branch: BranchNameSchema.optional(),
+      setup: WorktreeSetupResultSchema.optional(),
     })
     .optional(),
 });
@@ -257,5 +337,6 @@ export const ManageTaskOutput = z.object({
   revision_count: z.number().int().min(0),
   stale_task_ids: z.array(IdSchema),
   unlocked_task_ids: z.array(IdSchema).optional(),
+  cleanup_warning: z.string().optional(),
   released_lease: ReleasedLeaseSchema.optional(),
 });

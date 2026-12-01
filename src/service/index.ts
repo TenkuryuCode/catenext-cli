@@ -25,6 +25,7 @@ import {
 } from "../db/task-events.js";
 import { type EpicRun, epicRunAction, previewRun, readRun, saveRun } from "../epic-run/index.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
+import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { approvalSnapshot, type PendingApprovalCard } from "./brief.js";
 import { callServiceTool } from "./call-tool.js";
 import { claimWithWorktree } from "./claim-worktree.js";
@@ -250,10 +251,10 @@ export class LocalService {
     }
     const decision = input.decision;
     const existed = existsSync(this.stateFile);
-    const result = await this.store.transaction(
+    const { outcome, approval } = await this.store.transaction(
       freshConfig.project_id,
       freshConfig.repo_name,
-      (project, dirty, db) => {
+      async (project, dirty, db, afterSave) => {
         const wf = new LocalWorkflow(
           project,
           freshConfig,
@@ -265,7 +266,7 @@ export class LocalService {
           undefined,
           input.runtime ?? this.resolveRuntime(),
         );
-        const outcome = wf.applyElicitationDecision({
+        const outcome = await wf.applyElicitationDecision({
           taskId: input.taskId,
           action: input.action,
           ifSnapshot: input.ifSnapshot,
@@ -274,12 +275,17 @@ export class LocalService {
           runtime: input.runtime ?? this.resolveRuntime(),
         });
         const events = wf.drainEvents();
-        if (events.length > 0) insertTaskEvents(db, freshConfig.project_id, events);
-        return outcome;
+        if (events.length > 0)
+          afterSave((txDb) => insertTaskEvents(txDb, freshConfig.project_id, events));
+        const approval = wf.drainEpicApproval();
+        if (approval) afterSave(approval.apply);
+        return { outcome, approval };
       },
     );
     await ensurePrivateStateFile(existed, this.stateFile);
-    return result;
+    const message =
+      approval && (await cleanupAfterEpicApproval(this.repoRoot, freshConfig, approval));
+    return message ? { ...outcome, message } : outcome;
   }
 
   /** Local trusted-host boundary. Deliberately not registered as an MCP tool. */
@@ -453,8 +459,8 @@ export class LocalService {
         this.ctx,
         input,
         local?.beforeClaim,
-        (next, beforeClaim) =>
-          callServiceTool(this.ctx, "claim_task", next, beforeClaim ? { beforeClaim } : undefined),
+        (next, beforeClaim, epicClaim) =>
+          callServiceTool(this.ctx, "claim_task", next, { beforeClaim, epicClaim }),
       );
       return out as McpToolOutput<K>;
     }

@@ -1,4 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import { cleanGitEnv, customMergeDrivers, git, runGit, SAFE_GIT_ARGS } from "./git-parsers.js";
 import {
   parseGitDiffNameOnly,
   parseGitStatusPorcelain,
@@ -112,5 +119,75 @@ describe("parseMergeTreeConflicts", () => {
     ]);
     expect(parseMergeTreeConflicts(`${sha}\0`)).toEqual([]);
     expect(parseMergeTreeConflicts("")).toEqual([]);
+  });
+});
+
+describe("cleanGitEnv", () => {
+  it("drops GIT_* case-insensitively", () => {
+    process.env.git_dir_case_test = "x";
+    process.env.Git_Config_Case_Test = "x";
+    try {
+      const env = cleanGitEnv();
+      expect(Object.keys(env).some((key) => /^GIT_/i.test(key))).toBe(false);
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      delete process.env.git_dir_case_test;
+      delete process.env.Git_Config_Case_Test;
+    }
+  });
+});
+
+describe("service git hardening", () => {
+  it("disables fsmonitor on every service git call", () => {
+    expect(SAFE_GIT_ARGS).toEqual(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "shared git() and runGit never run a repo-configured fsmonitor hook",
+    async () => {
+      const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-fsmonitor-")));
+      try {
+        const repo = join(dir, "repo");
+        const ran = join(dir, "fsmonitor-ran");
+        const hook = join(dir, "hook.sh");
+        await writeFile(hook, `#!/bin/sh\ntouch ${JSON.stringify(ran)}\nexit 1\n`);
+        await chmod(hook, 0o755);
+        const raw = (...args: string[]) =>
+          execFileSync("git", args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        raw("init", "-q", "-b", "main", repo);
+        await writeFile(join(repo, "a.txt"), "a\n");
+        raw("-C", repo, "add", "a.txt");
+        raw("-C", repo, "config", "core.fsmonitor", hook);
+        // Control: plain Git runs the hook, so the fixture is effective.
+        raw("-C", repo, "status", "--porcelain");
+        expect(existsSync(ran)).toBe(true);
+        await rmTemp(ran);
+        await git(repo, "status", "--porcelain");
+        await runGit(repo, ["status", "--porcelain"]);
+        expect(existsSync(ran)).toBe(false);
+      } finally {
+        await rmTemp(dir);
+      }
+    },
+  );
+
+  it("lists custom merge drivers; exit 1 means none; other errors propagate", async () => {
+    const calls: string[][] = [];
+    const found = await customMergeDrivers(async (_cwd, args) => {
+      calls.push(args);
+      return "merge.evil.driver\0merge.x.driver\0";
+    }, "/repo");
+    expect(found).toEqual(["merge.evil.driver", "merge.x.driver"]);
+    expect(calls[0]).toContain("--get-regexp");
+    await expect(
+      customMergeDrivers(async () => {
+        throw Object.assign(new Error("none"), { code: 1 });
+      }, "/repo"),
+    ).resolves.toEqual([]);
+    await expect(
+      customMergeDrivers(async () => {
+        throw Object.assign(new Error("bad"), { code: 128 });
+      }, "/repo"),
+    ).rejects.toThrow("bad");
   });
 });

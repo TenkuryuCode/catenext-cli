@@ -15,8 +15,37 @@ const exec = promisify(execFile);
 
 export const line = (value: string) => value.replace(/\r?\n$/, "");
 
+/** Process env without any `GIT_*` key (case-insensitive: Windows env names are case-insensitive). */
 export function cleanGitEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+}
+
+/**
+ * Global options for every service-spawned Git: no optional locks and no fsmonitor hook
+ * (`core.fsmonitor` in repo config can name an arbitrary command).
+ */
+export const SAFE_GIT_ARGS = ["--no-optional-locks", "-c", "core.fsmonitor=false"] as const;
+
+/** `merge.<name>.driver` keys from effective Git config (includes followed). */
+export async function customMergeDrivers(
+  runner: (cwd: string, args: string[]) => Promise<string>,
+  cwd: string,
+): Promise<string[]> {
+  let raw: string;
+  try {
+    raw = await runner(cwd, [
+      "config",
+      "--null",
+      "--name-only",
+      "--get-regexp",
+      "^merge\\..+\\.driver$",
+    ]);
+  } catch (error) {
+    // Exit 1: no matching key. Anything else is unknown config state.
+    if ((error as { code?: unknown }).code === 1) return [];
+    throw error;
+  }
+  return raw.split("\0").filter(Boolean);
 }
 
 export async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -38,7 +67,7 @@ export async function gitAbortable(
   // Absolute path from PATH (never cwd/repo) and no shell: a planted git.exe/git.cmd cannot run.
   const result = await exec(
     requireBin("git", { cwd, env }),
-    ["--no-optional-locks", "-c", `core.hooksPath=${devNull}`, ...args],
+    [...SAFE_GIT_ARGS, "-c", `core.hooksPath=${devNull}`, ...args],
     {
       cwd,
       env,
@@ -54,7 +83,7 @@ export async function gitAbortable(
 export async function runGit(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   const env = cleanGitEnv();
-  const child = exec(requireBin("git", { cwd, env }), ["--no-optional-locks", ...args], {
+  const child = exec(requireBin("git", { cwd, env }), [...SAFE_GIT_ARGS, ...args], {
     cwd,
     env,
     shell: false,

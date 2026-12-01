@@ -1,3 +1,4 @@
+import { resolveIsolationMode } from "@catenext/shared";
 import type { Command } from "commander";
 import { requireRoot } from "../cli/handlers/planning-context.js";
 import { readConfig } from "../core/config.js";
@@ -15,7 +16,7 @@ import { friendly } from "./shared.js";
 function printWorktrees(entries: WorktreeEntry[], withReasons = false) {
   for (const entry of entries) {
     const flags = [
-      entry.merged && "merged",
+      entry.merged && entry.branch !== null && "merged",
       entry.current && "current",
       entry.managed && "managed",
       entry.locked && "locked",
@@ -24,7 +25,7 @@ function printWorktrees(entries: WorktreeEntry[], withReasons = false) {
       entry.eligible && "eligible",
     ].filter(Boolean);
     console.log(
-      `${entry.status}  ${JSON.stringify(entry.path)}  ${JSON.stringify(entry.branch)}${flags.length ? `  [${flags.join(", ")}]` : ""}`,
+      `${entry.status}  ${JSON.stringify(entry.path)}  ${entry.branch === null ? "(detached)" : JSON.stringify(entry.branch)}${flags.length ? `  [${flags.join(", ")}]` : ""}`,
     );
     if (withReasons && entry.reason) console.log(`    tidak dihapus: ${entry.reason}`);
   }
@@ -43,17 +44,19 @@ export function registerWorktreeCommands(program: Command) {
     .action((opts: { json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
-        const worktrees = await readWorktreeInventory({ root, config: await readConfig(root) });
+        const config = await readConfig(root);
+        const worktrees = await readWorktreeInventory({ root, config });
         if (opts.json) console.log(JSON.stringify({ worktrees }, null, 2));
         else {
+          console.log(`Isolasi claim (default proyek): ${resolveIsolationMode(config)}`);
           printWorktrees(worktrees);
           const prunable = await countPrunableWorktrees({
             root,
-            config: await readConfig(root),
+            config,
           }).catch(() => 0);
           if (prunable > 0)
             console.log(
-              `Petunjuk: ${prunable} worktree bersih dan merged dapat dibersihkan — jalankan \`catenext worktree prune --merged\`.`,
+              `Petunjuk: ${prunable} checkout kandidat pembersihan — pratinjau dengan \`catenext worktree prune --merged\`.`,
             );
         }
       }),
@@ -61,12 +64,12 @@ export function registerWorktreeCommands(program: Command) {
 
   worktree
     .command("status")
-    .description("Lihat status dirty dan potensi konflik file antar worktree Git (read-only)")
+    .description("Lihat jenis checkout, lease, status dirty, dan overlap file (read-only)")
     .option(
       "--planned",
       "Tambahkan overlap scope_files terencana (TODO/REVISION_REQUESTED/IN_PROGRESS)",
     )
-    .option("--json", "Keluaran JSON")
+    .option("--json", "Keluaran JSON; worktrees[].kind: epic atau task untuk checkout terkelola")
     .action((opts: { json?: boolean; planned?: boolean }) =>
       friendly(async () => {
         const cwd = process.cwd();
@@ -83,10 +86,17 @@ export function registerWorktreeCommands(program: Command) {
     .command("prune")
     .description("Pratinjau penghapusan worktree Catenext yang bersih dan tidak aktif")
     .option("--apply", "Hapus checkout yang memenuhi syarat; branch tidak dihapus")
-    .option("--merged", "Sertakan worktree bersih yang branch-nya sudah merge ke branch default")
+    .option(
+      "--merged",
+      "Mode task: sertakan checkout bersih yang branch-nya sudah merge ke branch default",
+    )
     .option(
       "--delete-branch",
-      "Setelah --apply, hapus branch worktree yang sudah merge ke branch default (hanya bila merged)",
+      "Bersama --apply: hapus branch task yang sudah merged; mode epic mempertahankan branch integrasi",
+    )
+    .addHelpText(
+      "after",
+      "\nMode epic: checkout idle detached; pembersihan butuh semua task DONE, handoff terintegrasi, dan checkout bersih tanpa lease. verify.integrate dijalankan bila dikonfigurasi. Hanya cleanup.after: integrate mengaktifkan pembersihan otomatis. --merged memeriksa branch default untuk mode task; mode epic memeriksa branch integrasi.",
     )
     .option("--json", "Keluaran JSON")
     .action((opts: { apply?: boolean; merged?: boolean; deleteBranch?: boolean; json?: boolean }) =>
