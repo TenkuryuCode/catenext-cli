@@ -18,7 +18,7 @@ export const HANDOFF_SHA = "a".repeat(40);
 export const HANDOFF = {
   files_modified: ["apps/api/src/app.ts"],
   key_decisions: ["Pakai Hono"],
-  verification_command: "pnpm test",
+  verification_command: "pnpm test: 4 passed, 0 failed",
   notes_for_next_agent: "Endpoint siap dipakai frontend.",
   git_branch: "feat/x",
   last_commit_hash: HANDOFF_SHA,

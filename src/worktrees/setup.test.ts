@@ -1,7 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { detectInstallArgv, runSetup, setupEnv } from "./setup.js";
+import { assertNoSymlinkedDependencyDirs, detectInstallArgv, runSetup, setupEnv } from "./setup.js";
 import { createWorktreeTestHarness, git } from "./test-helpers.js";
 
 const harness = createWorktreeTestHarness();
@@ -226,5 +226,37 @@ describe("runSetup", () => {
     expect(keys).not.toContain("CATENEXT_TEST_FAKE_API_KEY");
     expect(keys).not.toContain("ANTHROPIC_API_KEY_TEST_ONLY");
     expect(keys.some((k) => /^GIT_/i.test(k))).toBe(false);
+  });
+
+  it("rejects symlinked node_modules or vendor dirs even when install is skipped", async () => {
+    const { dir, root } = await harness.initGitRepo();
+    const external = join(dir, "shared-deps");
+    await mkdir(external);
+    await symlink(external, join(root, "node_modules"));
+    await expect(runSetup(root, { setup: { install: false } })).rejects.toMatchObject({
+      code: "setup_failed",
+      message: expect.stringMatching(/symlink.*Remove the symlink/i),
+      details: { path: "node_modules", kind: "symlink_dependency_dir" },
+    });
+
+    const { root: vendorRoot } = await harness.initGitRepo();
+    await symlink(external, join(vendorRoot, "vendor"));
+    await expect(assertNoSymlinkedDependencyDirs(vendorRoot)).rejects.toMatchObject({
+      code: "setup_failed",
+      message: expect.stringMatching(/vendor.*symlink.*rm vendor/i),
+    });
+
+    const { root: monoRoot } = await harness.initGitRepo();
+    await mkdir(join(monoRoot, "apps", "cli"), { recursive: true });
+    await symlink(external, join(monoRoot, "apps", "cli", "node_modules"));
+    await expect(assertNoSymlinkedDependencyDirs(monoRoot)).rejects.toMatchObject({
+      code: "setup_failed",
+      details: { path: "apps/cli/node_modules", kind: "symlink_dependency_dir" },
+    });
+
+    const { root: realRoot } = await harness.initGitRepo();
+    await mkdir(join(realRoot, "node_modules"));
+    await mkdir(join(realRoot, "vendor"));
+    await expect(assertNoSymlinkedDependencyDirs(realRoot)).resolves.toBeUndefined();
   });
 });

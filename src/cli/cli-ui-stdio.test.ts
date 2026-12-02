@@ -110,15 +110,27 @@ describe("CLI stdio — validation, dry-run, NO_COLOR, and JSON output", () => {
       const blocked = h.runCli(["sync", "--platform", "claude-code"]);
       expect(blocked.status).not.toBe(0);
       expect(blocked.stdout).toContain("pakai --yes");
+      // The warning comes first, before any plan line, not buried at the end.
+      expect(blocked.stderr.trimStart()).toMatch(/^! Tidak ada yang ditulis: \d+ file/m);
+      expect(blocked.stderr).toContain("--yes");
       expect(await readFile(orchPath, "utf8")).toBe(stale);
+
+      expect(h.runCli(["sync", "--help"]).stdout).toContain("exit code bernilai 1");
+
+      const dryRun = h.runCli(["sync", "--platform", "claude-code", "--dry-run"]);
+      expect(dryRun.status).toBe(0);
+      expect(dryRun.stderr).not.toContain("Tidak ada yang ditulis");
 
       const jsonBlocked = h.runCli(["sync", "--platform", "claude-code", "--json"]);
       expect(jsonBlocked.status).not.toBe(0);
+      expect(jsonBlocked.stderr).toContain("Tidak ada yang ditulis");
       const planned = JSON.parse(jsonBlocked.stdout) as {
         applied: boolean;
+        needs_yes?: boolean;
         files: Array<{ path: string; action: string }>;
       };
       expect(planned.applied).toBe(false);
+      expect(planned.needs_yes).toBe(true);
       expect(planned.files.map((f) => f.path.replace(/\\/g, "/"))).toContain(
         ".claude/agents/orchestrator.md",
       );
@@ -164,7 +176,7 @@ describe("CLI stdio — validation, dry-run, NO_COLOR, and JSON output", () => {
         env: noColorEnv,
       });
       expect(initNoColor.status).toBe(0);
-      expect(initNoColor.stdout).toContain("Next Steps");
+      expect(initNoColor.stdout).toContain("Langkah Berikut");
       expect(initNoColor.stdout).not.toContain(ansiPrefix);
       expect(initNoColor.stderr).not.toContain(ansiPrefix);
 

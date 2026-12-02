@@ -270,7 +270,7 @@ describe("LocalService code graph tools", () => {
       expect(prefixed.totals).toEqual({ files: 2, symbols: 2, edges: 1 });
       expect(prefixed.hubs.map((h) => h.path)).not.toContain("apps/api/src/billing/service.ts");
 
-      // Stale indexed file -> session_brief emits concise stale graph hint.
+      // Stale indexed file -> session_brief reindexes incrementally and reports it concisely.
       await writeFile(usersRepo, "export function fetchUser() { return 42; }\n");
       const shifted = new Date(Date.now() + 5_000);
       await utimes(usersRepo, shifted, shifted);
@@ -278,8 +278,9 @@ describe("LocalService code graph tools", () => {
       const freshness = vi.spyOn(graphIndex, "checkGraphFreshness");
       const staleBrief = await ctx.service.callTool("session_brief", {});
       expect(staleBrief.hints).toEqual([
-        expect.stringContaining("Code graph index is stale (modified_files)"),
+        expect.stringContaining("Code graph auto-reindexed (modified_files; micro 1 file(s))"),
       ]);
+      expect(freshness).toHaveBeenCalled();
       freshness.mockImplementation(() => {
         throw new Error("Graph unavailable");
       });

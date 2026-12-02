@@ -8,6 +8,7 @@ import {
   assertRootPathPolicy,
   manageRoots,
   nonLocalPathKind,
+  registerPolyrepoRoots,
 } from "./context.js";
 import type { WorkflowContext } from "./types.js";
 
@@ -261,5 +262,65 @@ describe("manageRoots add", () => {
     expect(dirty).toHaveBeenCalledOnce();
     expect(fsSpies.lstatSync).toHaveBeenCalled();
     expect(fsSpies.existsSync).toHaveBeenCalled();
+  });
+});
+
+describe("registerPolyrepoRoots", () => {
+  let tmp: string;
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), "catenext-polyrepo-"));
+  });
+
+  afterEach(async () => {
+    await rmTemp(tmp);
+  });
+
+  it("registers external target repos with ownerPersona and skips primary root", async () => {
+    const primary = join(tmp, "api");
+    const web = join(tmp, "web");
+    await mkdir(join(primary, ".git"), { recursive: true });
+    await mkdir(join(web, ".git"), { recursive: true });
+    const dirty = vi.fn();
+    const project = {
+      personas: [
+        { alias: "be", role: "backend", repos: [], rules: [] },
+        { alias: "fe", role: "frontend", repos: [], rules: [] },
+      ],
+      workspace_roots: [],
+      permissions: [],
+    } as unknown as WorkflowContext["project"];
+    const wf = { root: primary, project, caller: "human", dirty } as unknown as WorkflowContext;
+
+    const out = registerPolyrepoRoots(wf, [
+      { path: primary, ownerPersona: "be", label: "api" },
+      { path: web, ownerPersona: "fe", label: "web" },
+    ]);
+    expect(out.roots).toHaveLength(1);
+    expect(out.roots[0]).toMatchObject({ path: web, owner_persona: "fe", label: "web" });
+    expect(dirty).toHaveBeenCalledOnce();
+  });
+
+  it("rejects unknown ownerPersona atomically before registering any root", async () => {
+    const web = join(tmp, "web");
+    const ext = join(tmp, "ext");
+    await mkdir(join(web, ".git"), { recursive: true });
+    await mkdir(join(ext, ".git"), { recursive: true });
+    const dirty = vi.fn();
+    const project = {
+      personas: [{ alias: "fe", role: "frontend", repos: [], rules: [] }],
+      workspace_roots: [],
+      permissions: [],
+    } as unknown as WorkflowContext["project"];
+    const wf = { root: tmp, project, caller: "human", dirty } as unknown as WorkflowContext;
+
+    expect(() =>
+      registerPolyrepoRoots(wf, [
+        { path: web, ownerPersona: "fe", label: "web" },
+        { path: ext, ownerPersona: "ghost", label: "ext" },
+      ]),
+    ).toThrow(/Persona "ghost" tidak ditemukan/);
+    expect(project.workspace_roots).toEqual([]);
+    expect(dirty).not.toHaveBeenCalled();
   });
 });

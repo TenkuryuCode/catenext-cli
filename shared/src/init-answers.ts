@@ -7,7 +7,7 @@ import {
   SUPPORTED_PLATFORMS,
 } from "./common.js";
 
-export const INIT_ANSWERS_SCHEMA_VERSION = 1;
+export const INIT_ANSWERS_SCHEMA_VERSION = 2;
 export const INIT_ANSWERS_PATH = ".catenext/init-answers.yaml";
 export const PROJECT_CONTEXT_SECRET = "project_context_secret";
 
@@ -103,7 +103,7 @@ const commands = z.strictObject({
 });
 
 export const InitAnswersSchema = z.strictObject({
-  schema_version: z.literal(INIT_ANSWERS_SCHEMA_VERSION),
+  schema_version: z.union([z.literal(1), z.literal(INIT_ANSWERS_SCHEMA_VERSION)]),
   locale: InitLocaleSchema,
   work_style: WorkStyleSchema,
   platforms: z.lazy(() =>

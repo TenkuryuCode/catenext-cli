@@ -9,6 +9,7 @@ import {
   FindFilesInput,
   type FindFilesOutputType,
   type GraphDirection,
+  type GraphMissingTarget,
   GraphNeighborsInput,
   type GraphNeighborsOutput,
   MAX_CLAIM_SYMBOL_LOCATIONS,
@@ -254,6 +255,61 @@ function prioritizeSymbolLocations(rows: NeighborSymbolRow[]): ClaimGraphFile["s
   return locations.length > 0 ? locations : undefined;
 }
 
+const MAX_MISSING_SUGGESTIONS = 5;
+
+/**
+ * Explain why a requested path has no file node: graph nodes are files only, so a folder path
+ * (or a path that was never indexed) silently returned zero edges before.
+ */
+function describeMissingGraphTarget(
+  db: DatabaseSync,
+  projectId: string,
+  rawPath: string,
+): GraphMissingTarget {
+  const folder = toPosix(rawPath.trim())
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
+  if (folder) {
+    const children = db
+      .prepare(
+        `SELECT path FROM files
+         WHERE project_id = ? AND path LIKE ? ESCAPE '\\'
+         ORDER BY path
+         LIMIT ?`,
+      )
+      .all(projectId, `${escapeLike(folder)}/%`, MAX_MISSING_SUGGESTIONS) as Array<{
+      path: string;
+    }>;
+    if (children.length > 0) {
+      return {
+        path: rawPath,
+        reason: "directory",
+        message: `"${rawPath}" is a folder, not a file node; graph_neighbors expects file paths. Pass one of its files, or use graph_summary with prefix="${folder}" / find_files for the folder.`,
+        suggestions: children.map((row) => row.path),
+      };
+    }
+  }
+  const base = folder.split("/").pop() ?? "";
+  const similar = base
+    ? (db
+        .prepare(
+          `SELECT path FROM files
+           WHERE project_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')
+           ORDER BY path
+           LIMIT ?`,
+        )
+        .all(projectId, base, `%/${escapeLike(base)}`, MAX_MISSING_SUGGESTIONS) as Array<{
+        path: string;
+      }>)
+    : [];
+  return {
+    path: rawPath,
+    reason: "not_indexed",
+    message: `"${rawPath}" is not an indexed file node. Check the repo-relative path (find_files / symbol_search) or run \`catenext index\` if the file is new.`,
+    ...(similar.length > 0 ? { suggestions: similar.map((row) => row.path) } : {}),
+  };
+}
+
 export function queryGraphNeighbors(
   dbOrPath: DatabaseSync | string,
   projectId: string,
@@ -452,11 +508,17 @@ function queryGraphNeighborsInternal(
 
     const singlePath = parsed.path ?? (targetPaths.length === 1 ? targetPaths[0] : undefined);
     const omitFiles = !claimSlice && targetPaths.length === 1 && !parsed.include_symbols;
+    const missing = claimSlice
+      ? []
+      : targetPaths
+          .filter((targetPath) => !targetByPath.has(targetPath))
+          .map((targetPath) => describeMissingGraphTarget(db, projectId, targetPath));
 
     return {
       ...(singlePath !== undefined ? { path: singlePath } : {}),
       edges: aggregatedEdges,
       ...(omitFiles ? {} : { files }),
+      ...(missing.length > 0 ? { missing } : {}),
       ...(freshness?.stale
         ? { stale: true, ...(freshness.reason ? { stale_reason: freshness.reason } : {}) }
         : {}),

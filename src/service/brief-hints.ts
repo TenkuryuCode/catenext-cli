@@ -1,7 +1,15 @@
+import { existsSync } from "node:fs";
 import { BRIEF_LIMITS, briefText, resolveIsolationMode } from "@catenext/shared";
 import { generatorVersion } from "../agents/subagents.js";
 import { scrubText } from "../core/scrubber.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
+import {
+  isAutoReindexDisabled,
+  reindexStaleGraph,
+  type StaleGraphReindexOutcome,
+} from "../graph/auto-reindex.js";
+import type { GraphRootDirs } from "../graph/db-helpers.js";
+import type { GraphFreshnessResult } from "../graph/freshness.js";
 import { verifyRepoContext } from "../init/drift.js";
 import {
   epicAncestor,
@@ -69,6 +77,27 @@ async function expectedIntegrationSha(
     }
   }
   return undefined;
+}
+
+/**
+ * Incremental (per file hash) reindex of a stale graph so the brief refreshes symbols instead of
+ * only hinting. Skipped (null) when disabled, when another writer holds the state lock, or on any
+ * failure: the caller then falls back to the stale hint.
+ */
+export async function autoReindexStaleGraph(
+  ctx: Pick<ServiceContext, "config" | "store" | "stateFile">,
+  graphRoots: GraphRootDirs,
+  freshness: GraphFreshnessResult,
+): Promise<StaleGraphReindexOutcome | null> {
+  if (isAutoReindexDisabled()) return null;
+  try {
+    if (!ctx.stateFile || existsSync(`${ctx.stateFile}.lock`)) return null;
+    return await ctx.store.writeRaw((db) =>
+      reindexStaleGraph(db, ctx.config.project_id, graphRoots, freshness),
+    );
+  } catch {
+    return null; // Lock contention or index failure: keep the manual hint.
+  }
 }
 
 export async function sessionBriefHints(
@@ -196,11 +225,17 @@ export async function sessionBriefHints(
       return indexed ? checkGraphFreshness(db, projectId, snapshot.graphRoots) : undefined;
     });
     if (freshness?.stale) {
+      const refreshed = await autoReindexStaleGraph(ctx, snapshot.graphRoots, freshness);
       hints.push(
-        briefText(
-          `Code graph index is stale (${freshness.reason ?? "changed"}) — run \`catenext index\`.`,
-          160,
-        ),
+        refreshed
+          ? briefText(
+              `Code graph auto-reindexed (${refreshed.reason}; ${refreshed.mode}${refreshed.reindexed !== undefined ? ` ${refreshed.reindexed} file(s)` : ""}).`,
+              BRIEF_LIMITS.line,
+            )
+          : briefText(
+              `Code graph index is stale (${freshness.reason ?? "changed"}) — run \`catenext index\`.`,
+              160,
+            ),
       );
     }
   } catch {

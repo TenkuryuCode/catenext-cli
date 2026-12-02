@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { registerApprovalModeCommand } from "./commands/approval-mode.js";
 import { registerDetectCommand } from "./commands/detect.js";
 import { registerEpicCommands } from "./commands/epic.js";
+import { registerExplainCommand } from "./commands/explain.js";
 import { registerInitCommand } from "./commands/init.js";
 import { registerInspectCommands } from "./commands/inspect.js";
 import { registerOpsCommands } from "./commands/ops.js";
@@ -11,12 +12,15 @@ import { registerProjectCommands } from "./commands/project.js";
 import { registerPromptCommands } from "./commands/prompt.js";
 import { registerReviewCommands } from "./commands/review.js";
 import { registerSkillCommands } from "./commands/skill.js";
+import { registerStartCommand } from "./commands/start.js";
 import {
   registerHandoffCommands,
   registerNextClaimCommands,
   registerTaskCommands,
 } from "./commands/task.js";
+import { registerUiCommand } from "./commands/ui.js";
 import { registerUnlockCommand } from "./commands/unlock.js";
+import { registerValidateCommand } from "./commands/validate.js";
 import { registerWorktreeCommands } from "./commands/worktree.js";
 import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
 import { checkpointDatabaseFile } from "./db/open.js";
@@ -32,12 +36,14 @@ program
   .version(VERSION);
 
 registerInitCommand(program);
+registerStartCommand(program);
 registerDetectCommand(program);
 registerPromptCommands(program);
 registerEpicCommands(program);
 registerTaskCommands(program);
 registerPersonaCommands(program);
 registerInspectCommands(program);
+registerUiCommand(program);
 registerProjectCommands(program);
 registerNextClaimCommands(program);
 registerWorktreeCommands(program);
@@ -47,14 +53,18 @@ registerApprovalModeCommand(program);
 registerUnlockCommand(program);
 registerSkillCommands(program);
 registerOpsCommands(program, VERSION);
+registerValidateCommand(program);
+registerExplainCommand(program);
 
 const READ_ONLY_OR_DAEMON_TOP_COMMANDS = new Set([
   "detect",
   "doctor",
   "watch",
+  "ui",
   "mcp",
   "config",
   "verify",
+  "explain",
 ]);
 
 program.hook("postAction", async (_thisCommand, actionCommand) => {

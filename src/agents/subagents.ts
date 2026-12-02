@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PlatformId } from "@catenext/shared";
+import { assertFolderMapPersonas } from "../init/answers.js";
 import type { FileEdit } from "../init/maintenance.js";
 import { renderCodexOrchestratorToml, renderCodexSubagentToml } from "../platforms/codex.js";
 import { PLATFORM_ADAPTERS } from "../platforms/index.js";
@@ -295,14 +296,37 @@ async function planDir(
   return { edits, skipped };
 }
 
+/**
+ * Verify every `folder_map` owner is in `personas` and return the expected stub aliases.
+ * Throws ConfigError when `folder_map` references an unregistered persona.
+ */
+export function assertSubagentFolderMapConsistency(
+  personas: readonly PersonaItem[],
+  folderMap: ReadonlyArray<{ glob: string; persona: string }> | undefined,
+  source = "folder_map",
+): string[] {
+  if (folderMap?.length) {
+    assertFolderMapPersonas(folderMap, personas, source);
+  }
+  return personas.map((p) => p.alias);
+}
+
 /** Plan agent stubs for configured platforms that have a known agents directory. */
 export async function planSubagents(
   root: string,
   personas: PersonaItem[],
   platforms: readonly PlatformId[] = ["claude-code"],
   ctx: Partial<AgentRenderContext> = {},
-  opts: { force?: boolean; keepObsolete?: boolean; createOnly?: boolean } = {},
+  opts: {
+    force?: boolean;
+    keepObsolete?: boolean;
+    createOnly?: boolean;
+    validateFolderMap?: boolean;
+  } = {},
 ): Promise<{ edits: FileEdit[]; skipped: string[] }> {
+  if (opts.validateFolderMap) {
+    assertSubagentFolderMapConsistency(personas, ctx.projectContext?.folder_map);
+  }
   const fullCtx: AgentRenderContext = {
     stack: ctx.stack ?? [],
     personas,

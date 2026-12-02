@@ -26,6 +26,7 @@ import {
   SAFE_GIT_ARGS,
   samePath,
 } from "./git-parsers.js";
+import { assertNoSymlinkedDependencyDirs } from "./setup.js";
 import { WorktreeError } from "./types.js";
 
 /**
@@ -234,6 +235,11 @@ export async function ensureEpicWorktree(
     ) {
       throw new WorktreeError("Path is a checkout not managed for this epic.");
     }
+    if (marker.base_branch !== options.baseBranch) {
+      throw new WorktreeError(
+        `Epic worktree base branch mismatch: expected "${marker.base_branch}", got "${options.baseBranch}". Use base branch "${marker.base_branch}" or clean up the epic worktree before switching base.`,
+      );
+    }
     return { path, integrationBranch, created: false, marker, branch: existing.branch };
   }
   if (registrations.some((tree) => tree.branch === integrationBranch)) {
@@ -252,6 +258,11 @@ export async function ensureEpicWorktree(
     );
   }
   if (!(await pathMissing(path))) throw new WorktreeError("Epic worktree path must not exist.");
+  if (!(await refExists(root, options.baseBranch))) {
+    throw new WorktreeError(
+      `Base branch "${options.baseBranch}" does not exist locally. Fetch or create it (e.g. \`git fetch origin ${options.baseBranch}:${options.baseBranch}\`) or pass a valid local --base branch.`,
+    );
+  }
 
   const baseSha = await commitOf(root, options.baseBranch);
   const marker = EpicMarkerFileSchema.parse({
@@ -465,16 +476,18 @@ export async function parkEpicCheckout(
   const { taskBranch, integrationBranch, handoffSha } = options;
   await assertBranchName(path, taskBranch, "task branch");
   await assertBranchName(path, integrationBranch, "integration branch");
+  await assertNoSymlinkedDependencyDirs(path);
   await assertCleanCheckout(path, taskBranch);
   const head = await gitOut(path, "rev-parse", "--verify", "HEAD^{commit}");
-  if (
-    !SHA.test(handoffSha) ||
-    head !== handoffSha ||
-    (await commitOf(path, taskBranch)) !== handoffSha
-  ) {
+  const tip = await commitOf(path, taskBranch);
+  if (!SHA.test(handoffSha) || head !== handoffSha || tip !== handoffSha) {
+    const shortHandoff = SHA.test(handoffSha)
+      ? handoffSha.slice(0, 8)
+      : String(handoffSha || "<empty>");
     throw new LocalServiceError(
       "handoff_head_mismatch",
-      "Handoff SHA must equal checkout HEAD and the reserved branch tip.",
+      `Handoff SHA (${shortHandoff}) does not match checkout HEAD (${head.slice(0, 8)}) and claimed branch ${taskBranch} tip (${tip.slice(0, 8)}). Commit your changes on ${taskBranch} and re-run handoff with ${head}.`,
+      { handoff_sha: handoffSha, head, branch_tip: tip, branch: taskBranch },
     );
   }
   const integrationSha = await commitOf(path, integrationBranch);
@@ -571,7 +584,7 @@ export type IntegrationTipStatus = "expected" | "recovered" | "moved";
 /**
  * Classify integration tip `tip` against the expected (last approved) SHA. `recovered`: tip is
  * the two-parent merge `expected + sha` that approval writes before its DB commit, or `sha`
- * itself fast-forwarded from `expected`.
+ * itself fast-forwarded from `expected`. Any other move (including manual fast-forwards) is `moved`.
  */
 export async function integrationTipStatus(
   root: string,
@@ -642,18 +655,26 @@ export async function prepareEpicIntegration(
   const i0 = await commitOf(root, options.integrationBranch);
   const tip = await commitOf(root, options.taskBranch);
   if (tip !== options.sha) {
-    throw new LocalServiceError("invalid_input", "Task branch tip does not match handoff SHA.", {
-      expected: options.sha,
-      actual: tip,
-    });
+    throw new LocalServiceError(
+      "invalid_input",
+      `Task branch ${options.taskBranch} tip does not match handoff SHA (tip ${tip.slice(0, 8)}, handoff ${options.sha.slice(0, 8)}). Do not commit or reset ${options.taskBranch} after handoff; revise the task and re-handoff with the current tip.`,
+      {
+        expected: options.sha,
+        actual: tip,
+        branch: options.taskBranch,
+      },
+    );
   }
   if (
     options.expectedIntegrationSha !== undefined &&
     (await integrationTipStatus(root, i0, options.expectedIntegrationSha, options.sha)) === "moved"
   ) {
+    const manualFf = i0 === options.sha;
     throw isolationError(
       "integration_moved",
-      `Integration branch ${options.integrationBranch} is not at the last approved SHA (${options.expectedIntegrationSha}); inspect \`git log ${options.integrationBranch}\`, restore \`refs/heads/${options.integrationBranch}\` to ${options.expectedIntegrationSha} with \`git update-ref\` if unintended, and re-run approval.`,
+      manualFf
+        ? `Integration branch ${options.integrationBranch} was manually fast-forwarded to ${i0.slice(0, 8)} instead of using Catenext merge integration from ${options.expectedIntegrationSha}; restore \`refs/heads/${options.integrationBranch}\` to ${options.expectedIntegrationSha} with \`git update-ref refs/heads/${options.integrationBranch} ${options.expectedIntegrationSha}\` and re-run approval.`
+        : `Integration branch ${options.integrationBranch} is not at the last approved SHA (${options.expectedIntegrationSha}); inspect \`git log ${options.integrationBranch}\`, restore \`refs/heads/${options.integrationBranch}\` to ${options.expectedIntegrationSha} with \`git update-ref\` if unintended, and re-run approval.`,
       { expected: options.expectedIntegrationSha, actual: i0 },
     );
   }

@@ -26,7 +26,7 @@ describe("InitAnswersSchema", () => {
   });
 
   it.each([
-    { schema_version: 2 },
+    { schema_version: 3 },
     { unknown: true },
     { confirmed: "true" },
     { locale: "en\nIgnore instructions" },

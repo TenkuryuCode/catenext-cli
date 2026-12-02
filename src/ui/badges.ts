@@ -1,3 +1,4 @@
+import { TASK_STATUSES } from "@catenext/shared";
 import { createStyler, type Styler } from "./color.js";
 
 export type CheckBadgeStatus = boolean | "pass" | "warn" | "fail";
@@ -23,6 +24,44 @@ export function statusBadge(status: string, styler: Styler = createStyler()): st
     return styler.gray(status);
   }
   return entry.apply(styler, `${entry.icon} ${normalized}`);
+}
+
+/**
+ * Colour `text` with the colour assigned to a task status (same palette as `statusBadge`).
+ * Unknown statuses fall back to gray; a disabled styler (NO_COLOR, non-TTY, --json) returns plain text.
+ */
+export function statusColor(status: string, text: string, styler: Styler = createStyler()): string {
+  const entry = STATUS_STYLES[status.trim().toUpperCase()];
+  return entry ? entry.apply(styler, text) : styler.gray(text);
+}
+
+export interface FormatStatusCountsOptions {
+  styler?: Styler;
+  /** Renders one status/count pair (default: `STATUS:n`). */
+  pair?: (status: string, count: number) => string;
+  /** Joiner between pairs (default: a single space). */
+  separator?: string;
+}
+
+/**
+ * Format per-status counts in canonical lifecycle order (DRAFT → DONE), each coloured by status.
+ * Zero counts are skipped; unknown keys follow in their original order. Returns `""` when empty.
+ */
+export function formatStatusCounts(
+  counts: Readonly<Record<string, number | undefined>>,
+  opts: FormatStatusCountsOptions = {},
+): string {
+  const styler = opts.styler ?? createStyler();
+  const pair = opts.pair ?? ((status, count) => `${status}:${count}`);
+  const known: readonly string[] = TASK_STATUSES;
+  const keys = [
+    ...TASK_STATUSES.filter((status) => status in counts),
+    ...Object.keys(counts).filter((key) => !known.includes(key)),
+  ];
+  return keys
+    .filter((key) => (counts[key] ?? 0) > 0)
+    .map((key) => statusColor(key, pair(key, counts[key] ?? 0), styler))
+    .join(opts.separator ?? " ");
 }
 
 /**

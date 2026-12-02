@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { type PlatformId, PlatformIdSchema, SUPPORTED_PLATFORMS } from "@catenext/shared";
@@ -16,9 +17,18 @@ import { backupDatabase, restoreDatabase } from "../db/backup.js";
 import { formatDoctorReport, runDoctor } from "../doctor/index.js";
 import { extractAgentsBlock } from "../init/agents-md.js";
 import { readGeneratedVersion } from "../init/drift.js";
+import { BACKUP_ID_RE, BACKUPS_DIR, hasBackup } from "../init/file-backups.js";
 import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
+import {
+  formatSetupFileLine,
+  NON_TTY_APPLY_HELP,
+  nonTtyApplyWarning,
+  setupFileSummary,
+} from "../init/preview.js";
+import { restoreRepoBackup } from "../init/repo-files.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
+import { FIX_TIPS_HEADING_ID } from "../verify/format.js";
 import { formatChecks, verifySetup } from "../verify/index.js";
 import { decideApply } from "./apply-gate.js";
 import {
@@ -29,6 +39,9 @@ import {
   type PlatformOptions,
   parseIntRange,
 } from "./shared.js";
+
+const backupNotice = (id: string) =>
+  `Backup file lama: ${BACKUPS_DIR}/${id} (pulihkan: \`catenext restore ${id}\`).`;
 
 export const SYNC_RESTART_HINT =
   "mulai ulang sesi claude (klien MCP) agar MCP memakai args baru, lalu jalankan `catenext doctor`.";
@@ -61,6 +74,8 @@ export function registerOpsCommands(program: Command, version: string) {
     .option("--force", "Paksa perbarui entri MCP, CATENEXT.md, pointer platform, dan stub agen")
     .option("-y, --yes", "Terapkan tanpa konfirmasi (wajib tanpa terminal interaktif)")
     .option("--json", "Keluaran JSON (rencana dan hasil); tanpa teks lain")
+    .option("--verbose", "Tampilkan detail tiap kolisi nama skill (default: ringkasan satu baris)")
+    .addHelpText("after", NON_TTY_APPLY_HELP)
     .action(
       (
         opts: {
@@ -70,6 +85,7 @@ export function registerOpsCommands(program: Command, version: string) {
           yes?: boolean;
           json?: boolean;
           userSkills?: boolean;
+          verbose?: boolean;
         } & PlatformOptions,
       ) =>
         friendly(async () => {
@@ -87,8 +103,6 @@ export function registerOpsCommands(program: Command, version: string) {
             force: Boolean(opts.force),
             defaultCommand: defaultMcpCommand,
           });
-          for (const f of plan.findings) out(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
-
           const service = await cliService(root);
           const { personas } = await service.callTool("list_personas", {});
           const sub = await planSubagents(
@@ -109,14 +123,20 @@ export function registerOpsCommands(program: Command, version: string) {
           });
           const allEdits = [...plan.edits, ...sub.edits, ...pointers];
           const fixable = plan.findings.some((f) => f.level === "fixable");
+          // Non-TTY without --yes never writes: say so first (stderr keeps --json stdout pure).
+          const needsYes = !opts.dryRun && !opts.yes && allEdits.length > 0 && !process.stdin.isTTY;
+          if (needsYes) console.error(nonTtyApplyWarning(allEdits.length));
+          for (const f of plan.findings) out(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
 
           const skillCatalog = await discoverSkillCatalog(root, {
             platforms,
             includeUserGlobal: Boolean(opts.userSkills),
           });
-          for (const line of formatSkillCatalogSummary(skillCatalog)) out(line);
+          for (const line of formatSkillCatalogSummary(skillCatalog, {
+            verbose: Boolean(opts.verbose),
+          }))
+            out(line);
 
-          const { setupFileSummary } = await import("../init/preview.js");
           const files = setupFileSummary(allEdits);
           const promptBefore = allEdits.find((edit) => edit.path === "AGENTS.md")?.before;
           const promptBlock = promptBefore ? extractAgentsBlock(promptBefore) : undefined;
@@ -125,14 +145,11 @@ export function registerOpsCommands(program: Command, version: string) {
           );
           if (promptMigration)
             out(
-              "Generated AGENTS.md block will be updated. Text outside the managed block is kept.",
+              "Blok AGENTS.md yang dihasilkan akan diperbarui. Teks di luar blok terkelola dipertahankan.",
             );
-          for (const file of files)
-            out(
-              `${file.action} ${file.path} (${file.token_delta >= 0 ? "+" : ""}${file.token_delta} est. tokens)`,
-            );
+          for (const file of files) out(formatSetupFileLine(file));
           for (const path of sub.skipped)
-            out(`! ${path} already exists and is not Catenext-managed; skipped.`);
+            out(`! ${path} sudah ada dan bukan milik Catenext; dilewati.`);
           if (fixable && !opts.fix && !opts.force) {
             // Blocked MCP/settings changes are previewed too: what `--fix` would write.
             const fixPlan = await planSync({
@@ -178,6 +195,7 @@ export function registerOpsCommands(program: Command, version: string) {
             });
             if (decision !== "apply") {
               report.ok = false;
+              if (decision === "needs-yes") Object.assign(report, { needs_yes: true });
               process.exitCode = 1;
               out(
                 decision === "needs-yes"
@@ -190,16 +208,20 @@ export function registerOpsCommands(program: Command, version: string) {
           }
           // Whole plan or nothing: a single transaction covers every planned file.
           const { ensureDefaultSkills } = await import("../skills/seed-skills.js");
-          await applyFileEdits(root, allEdits);
+          const backup = await applyFileEdits(root, allEdits);
           await ensureDefaultSkills(root);
           report.applied = allEdits.length > 0;
           for (const l of summarize(allEdits)) out(l);
+          if (backup) {
+            Object.assign(report, { backup });
+            out(backupNotice(backup));
+          }
           if (allEdits.length === 0 && !fixable) out("✓ File lokal sudah selaras.");
           out(
-            `✓ ${personas.length} persona(s) + orchestrator stubs for: ${platforms.join(", ") || "none"}. New session → CATENEXT.md then AGENTS.md.`,
+            `✓ Stub ${personas.length} persona + orchestrator untuk: ${platforms.join(", ") || "(tidak ada)"}. Sesi baru → CATENEXT.md lalu AGENTS.md.`,
           );
           const checks = await verifySetup(root, await readConfig(root), opts.platform);
-          out(`\n${formatChecks(checks)}`);
+          out(`\n${formatChecks(checks, { heading: FIX_TIPS_HEADING_ID })}`);
           if (allEdits.length > 0) {
             report.next_steps.push(SYNC_RESTART_HINT);
             out(`\nLangkah berikut: ${SYNC_RESTART_HINT}`);
@@ -237,7 +259,8 @@ export function registerOpsCommands(program: Command, version: string) {
           process.exitCode = 1;
           return;
         }
-        await applyFileEdits(root, edits);
+        const backup = await applyFileEdits(root, edits);
+        if (backup) console.log(backupNotice(backup));
         console.log(
           "✓ Perubahan penghapusan diterapkan. Mulai ulang klien MCP untuk memuat konfigurasi baru.",
         );
@@ -248,8 +271,15 @@ export function registerOpsCommands(program: Command, version: string) {
     .command("doctor")
     .description("Diagnose local Catenext setup without changing project files")
     .option("--json", "Print a machine-readable report")
-    .option("--fix", "Tighten mode on the owned, regular SQLite state file")
-    .action(async (opts: { json?: boolean; fix?: boolean }) => {
+    .option(
+      "--fix",
+      "Tighten mode on the owned, regular SQLite state file and print copy-paste fix commands",
+    )
+    .option(
+      "--deep",
+      "Also ping third-party MCP servers in .mcp.json, check hooks and AGENTS.md references",
+    )
+    .action(async (opts: { json?: boolean; fix?: boolean; deep?: boolean }) => {
       const report = await runDoctor({ ...opts, version });
       console.log(opts.json ? JSON.stringify(report) : formatDoctorReport(report));
       if (!report.ok) process.exitCode = 1;
@@ -315,13 +345,33 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("restore")
-    .description("Validate and restore local Catenext SQLite state from a backup")
-    .argument("<file>", "Source backup SQLite file path")
+    .description(
+      `Restore project files from a sync/init backup id (${BACKUPS_DIR}/<id>), or local Catenext SQLite state from a backup file`,
+    )
+    .argument("<file>", "Backup id from sync/init output, or source backup SQLite file path")
     .option("--force", "Replace existing SQLite state after saving a timestamped safety copy")
     .option("--json", "Print machine-readable JSON output")
     .action((file: string, opts: { force?: boolean; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
+        // A backup id wins unless a file of that exact name exists (then it is a SQLite backup).
+        if (BACKUP_ID_RE.test(file) && ((await hasBackup(root, file)) || !existsSync(file))) {
+          const result = await restoreRepoBackup(root, file);
+          if (opts.json) {
+            console.log(JSON.stringify(result, null, 2));
+            return;
+          }
+          for (const path of result.restored) console.log(`~ dipulihkan ${path}`);
+          console.log(
+            `✓ Backup ${result.id}: ${result.restored.length} file dipulihkan, ${result.unchanged.length} sudah sama.`,
+          );
+          if (result.kept_created.length)
+            console.log(
+              `  File yang dibuat oleh perubahan itu tidak dihapus: ${result.kept_created.join(", ")}`,
+            );
+          if (result.backup) console.log(`  ${backupNotice(result.backup)}`);
+          return;
+        }
         const config = await readConfig(root);
         const result = await restoreDatabase({
           stateFile: stateFilePath(root, config),

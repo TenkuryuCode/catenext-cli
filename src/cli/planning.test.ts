@@ -4,13 +4,18 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CatenextConfigSchema, EPIC_TEMPLATES } from "@catenext/shared";
+import { DatabaseSync } from "node:sqlite";
+import { CatenextConfigSchema, EPIC_TEMPLATES, TASK_TEMPLATES } from "@catenext/shared";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { SUBAGENT_MARKER } from "../agents/subagents.js";
+import { registerEpicCommands } from "../commands/epic.js";
+import { registerTaskCommands } from "../commands/task.js";
+import { LocalStore } from "../db/store.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { boardShow } from "./handlers/planning-board.js";
+import { boardShow, emptyBoardSummary } from "./handlers/planning-board.js";
 import {
   draftCreatedMessage,
   PlanningInputError,
@@ -38,7 +43,13 @@ import {
   personaSet,
   regenPersonaSubagents,
 } from "./handlers/planning-persona.js";
-import { taskCancel, taskCreate, taskDeps, taskUpdate } from "./handlers/planning-task.js";
+import {
+  taskCancel,
+  taskCreate,
+  taskDeps,
+  taskTemplates,
+  taskUpdate,
+} from "./handlers/planning-task.js";
 
 let root: string;
 let service: LocalService;
@@ -136,6 +147,9 @@ describe("planning epic handlers", () => {
     epicTemplates(false);
     expect(logs.join("\n")).toContain("fitur-login");
     expect(logs.join("\n")).toContain("crud-api");
+    expect(logs.join("\n")).toContain("rbac-permission");
+    expect(logs.join("\n")).toContain("halaman-fitur");
+    expect(logs.join("\n")).toContain("migrasi-skema");
   });
 
   it("epicList handles empty and populated states in text and JSON", async () => {
@@ -206,6 +220,67 @@ describe("planning epic handlers", () => {
     await expect(epicUpdate(service, randomUUID(), {})).rejects.toThrow(
       /Berikan minimal --title atau --description/,
     );
+  });
+});
+
+describe("catenext epic delete", () => {
+  async function runDelete(epicId: string, ...flags: string[]) {
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    const program = new Command().exitOverride();
+    registerEpicCommands(program);
+    try {
+      await program.parseAsync(["epic", "delete", epicId, ...flags], { from: "user" });
+      return process.exitCode;
+    } finally {
+      cwd.mockRestore();
+      process.exitCode = previousExitCode;
+    }
+  }
+
+  it("deletes an empty epic by exact ID and returns JSON", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((message: string) => logs.push(message));
+    const { epic } = await service.callTool("create_epic", { title: "Empty epic" });
+    const { epic: other } = await service.callTool("create_epic", { title: "Empty epic" });
+
+    expect(await runDelete(epic.id, "--json")).toBeUndefined();
+    expect(parseLastLog(logs)).toEqual({ epic_id: epic.id, title: epic.title, deleted: true });
+    const { epics } = await service.callTool("list_epics", { include_archived: true });
+    expect(epics.map(({ id }) => id)).toEqual([other.id]);
+  });
+
+  it("refuses to delete an epic with a task or a run record", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { epic } = await service.callTool("create_epic", { title: "Epic with tasks" });
+    const { epic: completedRun } = await service.callTool("create_epic", {
+      title: "Epic with run",
+    });
+    const { created } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [{ ref: "draft", title: "Draft task", prompt_instruction: "Retain this task" }],
+    });
+    const db = new DatabaseSync(service.stateFile);
+    try {
+      db.prepare(
+        `INSERT INTO epic_runs (project_id, epic_id, repo, closed, state_json)
+         SELECT project_id, id, 'be', 1, '{}' FROM epics WHERE id = ?`,
+      ).run(completedRun.id);
+    } finally {
+      db.close();
+    }
+
+    expect(await runDelete(epic.id)).toBe(1);
+    expect(error).toHaveBeenLastCalledWith(expect.stringContaining("[epic_has_tasks]"));
+    expect(await runDelete(completedRun.id)).toBe(1);
+    expect(error).toHaveBeenLastCalledWith(expect.stringContaining("[epic_has_run]"));
+    expect(await runDelete(randomUUID())).toBe(1);
+    expect(error).toHaveBeenLastCalledWith(expect.stringContaining("[not_found]"));
+    const { epics } = await service.callTool("list_epics", {});
+    expect(new Set(epics.map(({ id }) => id))).toEqual(new Set([epic.id, completedRun.id]));
+    const { tasks } = await service.callTool("get_project_board", {});
+    expect(tasks.map(({ id }) => id)).toEqual(created.map(({ task_id }) => task_id));
   });
 });
 
@@ -425,20 +500,147 @@ describe("planning task handlers", () => {
     ).rejects.toThrow(/Jangan gabungkan --file dengan flag inline/);
 
     await expect(taskCreate(service, { epic: epicId, title: "Only title" })).rejects.toThrow(
-      /Wajib isi --file <path> atau mode inline/,
+      /Wajib isi --file <path>, --template <nama>, atau mode inline/,
     );
 
     await expect(taskCreate(service, { epic: epicId })).rejects.toThrow(
-      /Wajib isi --file <path> atau mode inline/,
+      /Wajib isi --file <path>, --template <nama>, atau mode inline/,
     );
 
     await expect(taskUpdate(service, taskId, {})).rejects.toThrow(
       /Berikan minimal satu field untuk diperbarui/,
     );
 
+    await expect(
+      taskCreate(service, { epic: epicId, file: "plan.json", template: "migration" }),
+    ).rejects.toThrow(/Jangan gabungkan --file dengan flag inline\/template/);
+
+    await expect(taskCreate(service, { epic: epicId, template: "tidak-ada" })).rejects.toThrow(
+      /Template task tidak ditemukan/,
+    );
+
     await expect(taskDeps(service, taskId, ["not-a-uuid"], {})).rejects.toThrowError(
       PlanningInputError,
     );
+  });
+
+  it("taskTemplates lists TASK_TEMPLATES in JSON and text", () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => logs.push(String(msg)));
+
+    taskTemplates(true);
+    const parsed = parseLastLog<{ templates: Array<{ id: string }> }>(logs);
+    expect(parsed.templates.map((t) => t.id)).toEqual(TASK_TEMPLATES.map((t) => t.id));
+
+    logs.length = 0;
+    taskTemplates(false);
+    const text = logs.join("\n");
+    expect(text).toContain("migration");
+    expect(text).toContain("crud-endpoint");
+    expect(text).toContain("permission");
+    expect(text).toContain("page-component");
+  });
+
+  it("taskCreate --template creates complete DRAFT with stack-specific scope_files, verify_command, and prompt_instruction", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => logs.push(String(msg)));
+
+    const goConfig = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: randomUUID(),
+      repo_name: "be",
+      stack: ["go"],
+      project_context: {
+        schema_version: 1,
+        work_style: "balanced",
+        platforms: ["claude-code"],
+        persona_seed: "matched",
+        stack: ["go"],
+        folder_map: [],
+        conventions: { commit: "conventional" },
+        commands: {
+          test_scoped: ["go", "test", "./internal/..."],
+        },
+        docs_index: [],
+        confirmed: true,
+        detected_at: "2026-12-01T00:00:00Z",
+        fingerprint: "a".repeat(64),
+      },
+    });
+    const goService = new LocalService(root, goConfig);
+    await goService.callTool("upsert_persona", { alias: "be", role: "backend", repos: ["be"] });
+    const { epic } = await goService.callTool("create_epic", { title: "Go API" });
+
+    await taskCreate(goService, {
+      epic: epic.id,
+      template: "crud-endpoint",
+      title: "CRUD endpoint invoices",
+      json: true,
+    });
+    const created = parseLastLog<{
+      created: Array<{ ref: string; task_id: string; status: string }>;
+    }>(logs);
+    expect(created.created[0]?.status).toBe("DRAFT");
+    expect(created.created[0]?.ref).toBe("crud-endpoint");
+
+    const detail = await new LocalStore(goService.stateFile).read(goConfig.project_id, (p) =>
+      p.tasks.find((t) => t.id === created.created[0]?.task_id),
+    );
+    expect(detail?.status).toBe("DRAFT");
+    expect(detail?.title).toBe("CRUD endpoint invoices");
+    expect(detail?.role).toBe("backend");
+    expect(detail?.scope_files).toEqual([
+      "internal/handler/",
+      "internal/service/",
+      "internal/repository/",
+    ]);
+    expect(detail?.verify_command).toBe("go test ./internal/...");
+    expect(detail?.instruction).toContain("handler");
+  });
+
+  it("catenext task create --template auto-detects stack when config.stack is empty", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => logs.push(String(msg)));
+
+    await writeFile(
+      join(root, "package.json"),
+      JSON.stringify({ name: "web", dependencies: { next: "15.0.0", react: "19.0.0" } }),
+    );
+    await writeFile(
+      join(root, ".catenext", "config.yaml"),
+      [
+        "schema_version: 1",
+        `project_id: ${service.getConfig().project_id}`,
+        "repo_name: be",
+        "stack: []",
+      ].join("\n"),
+    );
+
+    const { epic } = await service.callTool("create_epic", { title: "UI" });
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    const program = new Command().exitOverride();
+    registerTaskCommands(program);
+    try {
+      await program.parseAsync(
+        ["task", "create", "--epic", epic.id, "--template", "page-component", "--json"],
+        { from: "user" },
+      );
+    } finally {
+      cwd.mockRestore();
+    }
+
+    const created = parseLastLog<{
+      created: Array<{ ref: string; task_id: string; status: string }>;
+    }>(logs);
+    expect(created.created[0]?.status).toBe("DRAFT");
+    const detail = await new LocalStore(service.stateFile).read(
+      service.getConfig().project_id,
+      (p) => p.tasks.find((t) => t.id === created.created[0]?.task_id),
+    );
+    expect(detail?.role).toBe("ui");
+    expect(detail?.scope_files).toEqual(["app/", "src/components/", "src/lib/"]);
+    expect(detail?.verify_command).toBe("npm test");
+    expect(detail?.instruction).toContain("App Router");
   });
 });
 
@@ -583,7 +785,7 @@ describe("persona, board, doc, and search handlers", () => {
         files_modified: [],
         key_decisions: [],
         notes_for_next_agent: "Done",
-        verification_command: "true",
+        verification_command: "true: 1 passed, 0 failed",
         git_branch: "main",
         last_commit_hash: "0000000000000000000000000000000000000000",
       },
@@ -631,5 +833,54 @@ describe("persona, board, doc, and search handlers", () => {
     logs.length = 0;
     await epicArchiveDone(service, { keep: 0, dryRun: false, json: false });
     expect(logs.join("\n")).toContain("Diarsipkan 1 epic DONE");
+  });
+
+  it("boardShow keeps registered personas and repos visible on a board with 0 tasks", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => logs.push(String(msg)));
+
+    await boardShow(service, { json: false });
+    expect(logs.join("\n")).toContain("0 task · 0 persona · langkah berikut: tambahkan persona");
+
+    await personaSet(service, "be", "backend", ["Write tests"], false, ["api"]);
+    await personaSet(service, "dx", "dx", ["CLI UX"], false, []);
+    logs.length = 0;
+    await boardShow(service, { json: false });
+    let text = logs.join("\n");
+    expect(text).toContain("@be");
+    expect(text).toContain("(backend · api)");
+    expect(text).toContain("@dx");
+    expect(text).toContain("0 task · 2 persona · langkah berikut: buat epic");
+
+    const { epic } = await service.callTool("create_epic", { title: "EmptyEpic" });
+    logs.length = 0;
+    await boardShow(service, { json: true });
+    const json = JSON.parse(logs[0] ?? "{}");
+    expect(json.personas.map((p: { alias: string }) => p.alias)).toEqual(["be", "dx"]);
+    expect(json.repos).toEqual(expect.arrayContaining([{ repo: "api", personas: ["be"] }]));
+
+    logs.length = 0;
+    await boardShow(service, { json: false });
+    text = logs.join("\n");
+    expect(text).toContain("EmptyEpic");
+    expect(text).toContain("0 task · 2 persona · langkah berikut: ajukan task DRAFT");
+
+    await taskCreate(service, { epic: epic.id, title: "First", prompt: "Do it", persona: "be" });
+    logs.length = 0;
+    await boardShow(service, { json: false });
+    expect(logs.join("\n")).not.toContain("0 task ·");
+    logs.length = 0;
+    await boardShow(service, { json: true });
+    expect(JSON.parse(logs[0] ?? "{}").personas).toEqual([]);
+  });
+
+  it("emptyBoardSummary picks the next step from personas and epics", () => {
+    const persona = { alias: "be", role: "backend" as const, rules: [], repos: [] };
+    const epic = { id: randomUUID(), title: "E", counts: {} };
+    expect(emptyBoardSummary({ personas: [], epics: [] })).toMatch(/0 persona .*persona set/);
+    expect(emptyBoardSummary({ personas: [persona], epics: [] })).toMatch(
+      /1 persona .*epic create/,
+    );
+    expect(emptyBoardSummary({ personas: [persona], epics: [epic] })).toMatch(/task create --epic/);
   });
 });

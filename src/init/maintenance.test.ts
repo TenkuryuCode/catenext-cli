@@ -579,4 +579,29 @@ describe("verifySetup", () => {
     const stateCheckOk = passed.find((line) => line.label.includes(state));
     expect(stateCheckOk?.ok).toBe(true);
   });
+
+  it("upgrades schema_version 1 config.yaml on sync --fix and warns on dry-run", async () => {
+    const legacy = [
+      "schema_version: 1",
+      "project_id: 00000000-0000-4000-8000-000000000000",
+      "repo_name: demo",
+      "platforms: [claude-code]",
+      "",
+    ].join("\n");
+    await writeFile(join(root, CONFIG_PATH), legacy, "utf8");
+    const preview = await planSync({
+      root,
+      fix: false,
+      defaultCommand: () => ({ command: "catenext", args: ["mcp"] }),
+    });
+    expect(preview.findings.some((f) => f.message.includes("schema_version 1"))).toBe(true);
+
+    const applied = await planSync({
+      root,
+      fix: true,
+      defaultCommand: () => ({ command: "catenext", args: ["mcp"] }),
+    });
+    const cfgEdit = applied.edits.find((e) => e.path === CONFIG_PATH);
+    expect(cfgEdit?.after).toContain("schema_version: 2");
+  });
 });

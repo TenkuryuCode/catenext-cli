@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatStatusCounts, statusColor } from "./badges.js";
 import { getGlyphs, supportsUnicode } from "./color.js";
 import {
   checkBadge,
@@ -231,5 +232,51 @@ describe("glyph fallback", () => {
     });
     expect(/^[\x20-\x7e\n]+$/.test(banner)).toBe(true);
     expect(banner).toContain("catenext  v1.0.0");
+  });
+});
+
+describe("status colours", () => {
+  const colored = createStyler({ color: true, env: {} });
+  const plain = createStyler({ color: false });
+
+  it("statusColor uses a distinct colour per status and gray for unknown ones", () => {
+    const outputs = [
+      "DRAFT",
+      "TODO",
+      "IN_PROGRESS",
+      "NEEDS_REVIEW",
+      "REVISION_REQUESTED",
+      "BLOCKED",
+      "DONE",
+    ].map((status) => statusColor(status, "x", colored));
+    expect(new Set(outputs).size).toBe(outputs.length);
+    for (const out of outputs) expect(hasAnsi(out)).toBe(true);
+    expect(statusColor("todo", "x", colored)).toBe(statusColor("TODO", "x", colored));
+    expect(statusColor("WHATEVER", "x", colored)).toBe(colored.gray("x"));
+    expect(statusColor("DONE", "x", plain)).toBe("x");
+  });
+
+  it("formatStatusCounts orders by lifecycle, skips zeros, and keeps unknown keys last", () => {
+    const counts = { DONE: 2, EXTRA: 1, TODO: 1, DRAFT: 0, NEEDS_REVIEW: 3 };
+    expect(formatStatusCounts(counts, { styler: plain })).toBe(
+      "TODO:1 NEEDS_REVIEW:3 DONE:2 EXTRA:1",
+    );
+    expect(
+      formatStatusCounts(counts, {
+        styler: plain,
+        pair: (s, n) => `${n} ${s}`,
+        separator: ", ",
+      }),
+    ).toBe("1 TODO, 3 NEEDS_REVIEW, 2 DONE, 1 EXTRA");
+    expect(formatStatusCounts({}, { styler: plain })).toBe("");
+    const out = formatStatusCounts({ TODO: 1, DONE: 1 }, { styler: colored });
+    expect(hasAnsi(out)).toBe(true);
+    expect(stripAnsi(out)).toBe("TODO:1 DONE:1");
+  });
+
+  it("honours NO_COLOR even when colour is requested", () => {
+    const noColor = createStyler({ color: true, env: { NO_COLOR: "1" } });
+    expect(hasAnsi(formatStatusCounts({ TODO: 1 }, { styler: noColor }))).toBe(false);
+    expect(hasAnsi(statusColor("BLOCKED", "x", noColor))).toBe(false);
   });
 });

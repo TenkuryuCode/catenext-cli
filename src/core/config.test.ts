@@ -18,7 +18,7 @@ describe("parseConfig", () => {
   });
 
   it("menolak schema_version yang lebih baru dari CLI", () => {
-    expect(() => parseConfig(VALID.replace("schema_version: 1", "schema_version: 2"))).toThrow(
+    expect(() => parseConfig(VALID.replace("schema_version: 1", "schema_version: 3"))).toThrow(
       /Perbarui CLI/,
     );
   });

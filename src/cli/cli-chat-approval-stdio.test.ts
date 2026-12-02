@@ -148,7 +148,7 @@ async function seedDraftAndReviewTasks(): Promise<{ draftId: string; reviewId: s
     "--notes",
     "Implemented feature B",
     "--verify",
-    "pnpm test",
+    "pnpm test: 3 passed, 0 failed",
   ]);
 
   return { draftId: draftTask.task_id, reviewId: reviewTask.task_id };
@@ -426,7 +426,16 @@ it("reports cleanup verification failure as a warning on successful chat approva
   h.git("-C", claim.worktree.path, "commit", "--allow-empty", "-m", "Task changes");
   h.cliJson(
     "complete_handoff",
-    ["done", id, "--lease", claim.lease_id, "--notes", "Fixture handoff", "--verify", "pnpm test"],
+    [
+      "done",
+      id,
+      "--lease",
+      claim.lease_id,
+      "--notes",
+      "Fixture handoff",
+      "--verify",
+      "pnpm test: 3 passed, 0 failed",
+    ],
     claim.worktree.path,
   );
   await withElicitationMcp(

@@ -11,10 +11,12 @@ export {
 export {
   buildHandoff,
   type DoneOptions,
+  type ReviewTestScopedCliOptions,
   taskBlock,
   taskDone,
   taskManage,
   taskReview,
+  taskReviewTestScoped,
 } from "./fallback-done.js";
 export {
   type GitState,

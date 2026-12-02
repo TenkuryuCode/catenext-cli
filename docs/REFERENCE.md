@@ -128,7 +128,7 @@ After all epic work finishes, the orchestrator presents **`INTEGRATE READY`** so
 
 ## Terminal or agent-assisted setup
 
-Run `catenext init` from the project root in a terminal. Select chat language, work style, platforms, personas, repo facts, and isolation (for new projects). At the repo-facts step, type `use` to accept suggestions, `skip` to ignore detection, or enter a single-line JSON object to override specific fields. Commands use argv arrays rather than shell scripts. The wizard only records commands — it never executes builds, tests, or package installs.
+Run `catenext start` (runs `init`, `sync`, `index`, `doctor`, `verify` sequentially; `--dry-run` / `-y, --yes`) or `catenext init` from the project root in a terminal. Select chat language, work style, platforms, personas, repo facts, and isolation (for new projects). For greenfield projects, `init` / `interview_setup` also supports a requirements interview with YAML replay, stack suggestions with trade-offs (+ custom ADR persistence via `save_document`), explicit `polyrepo`/`monorepo` layout selection, stack- and layout-aware persona generation, cross-stack clean-code/security baselines (and `DRAFT` scaffold planning), plus web, browser extension, and APK presets. At the repo-facts step, type `use` to accept suggestions, `skip` to ignore detection, or enter a single-line JSON object to override specific fields. Commands use argv arrays rather than shell scripts. The wizard only records commands — it never executes builds, tests, or package installs.
 
 Before MCP is connected, print the CLI setup prompt with `catenext prompt bootstrap` and paste it into your agent (`--lang id` adds a chat-language hint; prompt text and persona stubs remain English). The prompt instructs the agent to run read-only `catenext detect --json` and ask permission before any install or file write:
 
@@ -195,13 +195,16 @@ For **polyrepo**, run `catenext init --platform <id> --repo <name>` in each repo
 ## Monitoring, diagnostics, benchmark, retention & backup
 
 ```bash
-# Read-only monitor without SQLite writer lock
+# Read-only monitor & local web dashboard (no approve action)
 catenext watch --once
 catenext watch --interval 2000 --epic <epic_id>
+catenext ui [--port 4310] [--host 127.0.0.1] [--interval 2000] [--epic <id>] [--open|--no-open]
 
-# Diagnostics & state file permission repairs
+# Diagnostics, guardrails & error/term explanations
 catenext doctor
+catenext doctor --deep                 # also ping third-party MCP servers, check hooks & AGENTS.md refs
 catenext doctor --fix
+catenext explain [topic] [-l|--list] [--json] [--pretty] [--no-color]
 
 # MCP latency & token-savings micro-benchmark (see docs/BENCHMARKS.md for v0.25.1 results)
 catenext benchmark [--iterations 3] [--root <path>] [--json] [--pretty] [--save [path]]
@@ -228,6 +231,8 @@ Catenext includes a polyglot code graph (JS/TS + monorepo workspaces & `tsconfig
 
 ```bash
 catenext index
+catenext index --install-hooks         # chain post-commit/post-checkout/post-merge auto-reindex hooks
+catenext index --uninstall-hooks
 catenext index --summary --depth 2 --max-hubs 12
 catenext index --impact src/auth/login.ts --depth 2 --limit 20
 catenext index --write-doc architecture
@@ -343,15 +348,17 @@ overrides:                # optional
 
 | CLI | MCP tool | Purpose |
 | --- | --- | --- |
+| `start` | - | One-command onboarding (`init`, `sync`, `index`, `doctor`, `verify`; `--dry-run`, `--yes`) |
 | `detect --json` / `prompt bootstrap [--lang <code>]` | - | Repo detection hints and setup bootstrap prompt without writes |
 | `init [--answers <file>] [--reconfigure <slice>]` / `sync` / `verify` / `remove` | - | Set up, sync, verify, and clean up MCP configs + stubs |
 | `context verify` | - | Validate `project_context` against the repository |
 | `config` | - | Validate `.catenext/config.yaml` |
-| `brief` | `session_brief` | Compact session brief & pending approval card (`--verbose`, `--pretty`) |
-| `board` | `get_project_board` | Active-first task board (`--all`, `--verbose`, `--pretty`) |
-| `watch` | - | Read-only board/lease/approval/event monitor |
+| `brief [--test-scoped [--no-setup]]` | `session_brief` | Compact session brief, pending approval card & optional `test_scoped` check (`--verbose`, `--pretty`) |
+| `board` | `get_project_board` | Active-first task board (`--status`, `--persona`, `--repo`, `--watch`, `--all`, `--verbose`, `--no-color`, `--pretty`) |
+| `watch` / `ui` | - | Read-only terminal monitor (`watch`) & local web dashboard (`ui`) |
+| `explain [topic]` | - | Explain CLI error codes and core Catenext terms (`-l/--list`, `--json`, `--pretty`) |
 | `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Pick up (auto-includes `context_pack`) & hand off tasks |
-| `task brief <id>` | - | Generate ready-to-paste delegation brief (goal, scope, graph, verify) |
+| `task templates` / `task create --template <name>` / `task brief <id>` | - | Stack-aware routine task templates & ready-to-paste delegation brief |
 | `worktree list\|status\|prune` | `worktree_status` | Worktree inventory, dirty/overlap status, and cleanup |
 | `template export\|import` | - | Cross-repo persona + skill bundles (secret-scrubbed) |
 | `block` / `release` / `unblock` | `report_blocker` / `release_task` | Mark blocked / release lease / reopen `BLOCKED` tasks |
@@ -361,14 +368,14 @@ overrides:                # optional
 | `persona list\|set\|matrix\|remove` | `list_personas` / `upsert_persona` / `remove_persona` | Manage personas, per-platform model matrix, & stubs |
 | `skill list\|create\|set\|remove\|load` | `load_skill` / `save_repo_skill` | Manage Markdown skills (+ `--user-skills` discovery) |
 | `doc list\|get\|save\|archive\|restore` | `get_document` / `save_document` / `archive_document` / `restore_document` | Manage versioned project documents |
-| `epic` / `epic run` / `epic summary\|archive\|restore` / `gc` / `task …` | `list_epics`, `create_epic`, `create_tasks`, `epic_run` (+ opt-in CRUD) | Epic planning, bounded runs, & two-tier retention |
-| `review list\|claim\|refresh\|submit` | `review_pull_request` | Local review queue; `--include-context` for compact review pack |
-| `doctor` | - | Read-only diagnostics (SQLite, MCP, Git) |
+| `epic` / `epic templates` / `epic run` / `epic summary\|archive\|restore` / `gc` / `task …` | `list_epics`, `create_epic`, `create_tasks`, `epic_run` (+ opt-in CRUD) | Epic planning (pre-flight checks, roadmap), bounded runs, & two-tier retention |
+| `review list\|claim\|refresh\|submit\|test-scoped` | `review_pull_request` | Local review queue (`--include-context`) & scoped test run at handoff SHA |
+| `doctor [--deep] [--fix]` | - | Read-only diagnostics (SQLite, MCP, Git, architecture/size/ownership guardrails) |
 | `benchmark` | - | MCP tool latency & token-savings micro-benchmark |
 | `backup` / `restore` | - | Consistent SQLite snapshots (`0600`) & safe restore |
 | `unlock` | - | Clear stale state lock (human terminal only) |
 | `mcp` | - | Stdio MCP server (`--role orchestrator\|worker\|reviewer`, `--allow-crud`) |
-| `index` / `graph search\|neighbors\|impact\|summary\|map\|files` / `search [--path <prefix>] [--compact]` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `symbol_references` / `code_map` / `find_files` / `search_context` | Polyglot code graph, symbol references, code maps, & FTS5 search |
+| `index [--install-hooks\|--uninstall-hooks]` / `graph search\|neighbors\|impact\|summary\|map\|files` / `search [--path <prefix>] [--compact]` | `graph_summary` / `graph_impact` / `graph_neighbors` / `symbol_search` / `symbol_references` / `code_map` / `find_files` / `search_context` | Polyglot code graph, hook auto-reindex, symbol references, code maps, & FTS5 search |
 | `log` / `permission …` / `root …` | `manage_roots` | Audit log, permissions, & external workspace roots |
 | - | `interview_setup` / `get_project_context` | Agent-driven setup interview & project context |
 

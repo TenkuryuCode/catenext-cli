@@ -1,7 +1,12 @@
 import { resolveIsolationMode } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../core/config.js";
-import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
+import {
+  applyLayoutToConfig,
+  ensureOptionalConfigComments,
+  renderNewConfig,
+  updateConfig,
+} from "./config-file.js";
 
 describe("config-file optional commented options", () => {
   it("includes all inactive optional settings as comments on fresh init and stays idempotent", () => {
@@ -41,6 +46,7 @@ describe("config-file optional commented options", () => {
       updateConfig(existing, { platforms: ["antigravity"] }),
     );
     const parsed = parseConfig(updated);
+    expect(parsed.schema_version).toBe(2);
     expect(parsed.layout).toBe("monorepo");
     expect(parsed.isolation).toBeUndefined();
     expect(resolveIsolationMode(parsed)).toBe("task");
@@ -49,5 +55,50 @@ describe("config-file optional commented options", () => {
     expect(updated).not.toContain("# embeddings:");
     expect(updated).toContain("# state_file:");
     expect(updated).toContain("# overrides:");
+  });
+
+  it("renders explicit layout and updates layout + folder_map via applyLayoutToConfig", () => {
+    const freshMono = renderNewConfig({
+      project_id: "00000000-0000-4000-8000-000000000000",
+      project_name: "demo",
+      repo_name: "demo",
+      layout: "monorepo",
+      stack: ["node", "typescript"],
+      platforms: ["cursor"],
+      project_context: {
+        schema_version: 1,
+        platforms: ["cursor"],
+        work_style: "balanced",
+        persona_seed: "matched",
+        stack: ["node", "typescript"],
+        commands: {},
+        folder_map: [],
+        conventions: { commit: "conventional" },
+        docs_index: [],
+        confirmed: true,
+        detected_at: "2026-12-01T00:00:00.000Z",
+        fingerprint: "a".repeat(64),
+      },
+    });
+    expect(freshMono).not.toContain("# layout: polyrepo");
+    expect(parseConfig(freshMono).layout).toBe("monorepo");
+
+    const withFolders = applyLayoutToConfig(freshMono, "monorepo", [
+      { glob: "apps/web/**", persona: "fe" },
+      { glob: "apps/api/**", persona: "be" },
+      { glob: "packages/shared/**", persona: "be" },
+    ]);
+    const parsedMono = parseConfig(withFolders);
+    expect(parsedMono.layout).toBe("monorepo");
+    expect(parsedMono.project_context?.folder_map).toEqual([
+      { glob: "apps/web/**", persona: "fe" },
+      { glob: "apps/api/**", persona: "be" },
+      { glob: "packages/shared/**", persona: "be" },
+    ]);
+
+    const switchedPoly = applyLayoutToConfig(withFolders, "polyrepo", []);
+    const parsedPoly = parseConfig(switchedPoly);
+    expect(parsedPoly.layout).toBe("polyrepo");
+    expect(parsedPoly.project_context?.folder_map).toEqual([]);
   });
 });

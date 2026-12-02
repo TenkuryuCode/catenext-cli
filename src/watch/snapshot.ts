@@ -58,15 +58,15 @@ export type WatchSnapshot = {
   events: WatchEventRow[];
 };
 
-function emptyCounts(): WatchStatusCounts {
+export function emptyCounts(): WatchStatusCounts {
   return Object.fromEntries(TASK_STATUSES.map((status) => [status, 0])) as WatchStatusCounts;
 }
 
-function bump(counts: WatchStatusCounts, status: TaskStatus): void {
+export function bump(counts: WatchStatusCounts, status: TaskStatus): void {
   counts[status] = (counts[status] ?? 0) + 1;
 }
 
-function activeLease(task: LocalTask, now: number): LocalTask["lease"] | undefined {
+export function activeLease(task: LocalTask, now: number): LocalTask["lease"] | undefined {
   if (!task.lease) return undefined;
   return Date.parse(task.lease.expiresAt) > now ? task.lease : undefined;
 }

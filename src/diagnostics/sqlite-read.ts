@@ -1,5 +1,7 @@
 import { constants, type Stats } from "node:fs";
-import { type FileHandle, lstat, open } from "node:fs/promises";
+import { type FileHandle, lstat, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMissingFile } from "../core/config.js";
 
@@ -129,9 +131,31 @@ export function withDeserializedSnapshot<T>(
   }
 }
 
+export async function withTempSnapshot<T>(
+  snapshot: Buffer,
+  fn: (db: DatabaseSync) => T,
+): Promise<T | null> {
+  const dir = await mkdtemp(join(tmpdir(), "catenext-sqlite-"));
+  try {
+    const file = join(dir, "snapshot.db");
+    await writeFile(file, snapshot, { mode: 0o600 });
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /**
- * Read from a journal-free SQLite file via in-memory deserialize.
- * Never opens the live SQLite path (avoids creating -shm during doctor/verify).
+ * Read from a journal-free SQLite file via in-memory deserialize (with a temp-file fallback on
+ * Node runtimes without `DatabaseSync.deserialize`). Never opens the live SQLite path (avoids
+ * creating -shm during doctor/verify).
  */
 export async function readSqliteSnapshot<T>(
   state: string,
@@ -145,7 +169,9 @@ export async function readSqliteSnapshot<T>(
       const read = await readJournalFreeSnapshot(state, handle);
       if (!read.ok) return null;
       const res = withDeserializedSnapshot(read.snapshot, fn);
-      return res.ok ? res.value : null;
+      if (res.ok) return res.value;
+      if (res.reason === "unsupported") return await withTempSnapshot(read.snapshot, fn);
+      return null;
     } finally {
       await handle.close();
     }

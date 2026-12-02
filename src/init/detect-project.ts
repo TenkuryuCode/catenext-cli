@@ -38,6 +38,7 @@ const MARKERS = {
     "gradlew",
   ],
   android: ["AndroidManifest.xml"],
+  dart: ["pubspec.yaml", "pubspec.lock"],
   dotnet: [],
 } as const;
 type Ecosystem = keyof typeof MARKERS;
@@ -55,6 +56,7 @@ export type PackageManager =
   | "bundler"
   | "maven"
   | "gradle"
+  | "flutter"
   | "dotnet";
 type Commands = InitAnswers["commands"];
 export interface ProjectDetection {
@@ -112,6 +114,9 @@ const FOLDER_ROLES: Readonly<Record<string, string>> = {
   frontend: "fe",
   ui: "fe",
   app: "fe",
+  extension: "fe",
+  apk: "fe",
+  mobile: "fe",
   api: "be",
   server: "be",
   backend: "be",
@@ -128,12 +133,12 @@ const FOLDER_ROLES: Readonly<Record<string, string>> = {
 };
 const lexical = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-function isInside(root: string, path: string): boolean {
+export function isInside(root: string, path: string): boolean {
   const rel = relative(root, path);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 }
 
-function safeHint(text: string): boolean {
+export function safeHint(text: string): boolean {
   return (
     ProjectContextTextSchema.safeParse(text).success &&
     scrubText(text) === text &&
@@ -141,7 +146,7 @@ function safeHint(text: string): boolean {
   );
 }
 
-function safePath(path: string): boolean {
+export function safePath(path: string): boolean {
   return (
     /^(?:[\w .-]+\/)*[\w .-]+$/.test(path) &&
     !path.includes("..") &&
@@ -282,6 +287,11 @@ const NODE_STACK = {
   "@nestjs/core": "nestjs",
   "drizzle-orm": "drizzle",
   prisma: "prisma",
+  wxt: "wxt",
+  plasmo: "plasmo",
+  "@crxjs/vite-plugin": "vite-crxjs",
+  expo: "expo",
+  "@capacitor/core": "capacitor",
 };
 const LOCKS = {
   "pnpm-lock.yaml": "pnpm",
@@ -507,6 +517,11 @@ function suggestedCommands(
     put("build", ["gradle", "build"]);
     put("test", ["gradle", "test"]);
   }
+  if (rootFiles.has("pubspec.yaml")) {
+    put("lint", ["flutter", "analyze"]);
+    put("test", ["flutter", "test"]);
+    put("build", ["flutter", "build", "apk", "--debug"]);
+  }
   if ([...rootFiles].some((path) => DOTNET_PROJECT.test(path))) {
     put("build", ["dotnet", "build"]);
     put("test", ["dotnet", "test"]);
@@ -616,6 +631,7 @@ export async function detectProject(directory: string): Promise<ProjectDetection
   if (allNames.has("pom.xml") || allNames.has("mvnw")) choices("jvm", "maven");
   if (MARKERS.jvm.some((name) => /gradle/.test(name) && allNames.has(name)))
     choices("jvm", "gradle");
+  if (ecosystems.includes("dart")) choices("dart", "flutter");
   if (ecosystems.includes("dotnet")) choices("dotnet", "dotnet");
 
   const ci: ProjectDetection["ci"] = [];

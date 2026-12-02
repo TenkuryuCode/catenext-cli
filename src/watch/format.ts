@@ -1,4 +1,5 @@
-import { briefText, TASK_STATUSES } from "@catenext/shared";
+import { briefText } from "@catenext/shared";
+import { formatStatusCounts } from "../ui/badges.js";
 import {
   createStyler,
   formatRelativeTime,
@@ -8,10 +9,12 @@ import {
 } from "../ui/index.js";
 import type { WatchSnapshot, WatchStatusCounts } from "./snapshot.js";
 
-function formatCounts(counts: WatchStatusCounts): string {
-  return TASK_STATUSES.filter((status) => (counts[status] ?? 0) > 0)
-    .map((status) => `${counts[status]} ${status}`)
-    .join(", ");
+function formatCounts(counts: WatchStatusCounts, styler: Styler): string {
+  return formatStatusCounts(counts, {
+    styler,
+    pair: (status, count) => `${count} ${status}`,
+    separator: ", ",
+  });
 }
 
 export function formatWatchSnapshot(
@@ -32,7 +35,7 @@ export function formatWatchSnapshot(
   } else {
     const epicRows = snapshot.epics.map((epic) => ({
       epic: `# ${briefText(epic.title, 60)}`,
-      counts: `{${formatCounts(epic.counts) || "empty"}}`,
+      counts: `{${formatCounts(epic.counts, styler) || "empty"}}`,
     }));
     lines.push(
       renderTable(
@@ -45,7 +48,7 @@ export function formatWatchSnapshot(
       ),
     );
   }
-  const totals = formatCounts(snapshot.status_totals);
+  const totals = formatCounts(snapshot.status_totals, styler);
   if (totals) lines.push(styler.dim(`  totals: ${totals}`));
 
   lines.push("");

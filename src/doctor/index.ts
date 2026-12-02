@@ -13,16 +13,22 @@ import { inspectLocalSkills, inspectOnboardingArtifacts } from "../verify/artifa
 import { formatNextFixTips } from "../verify/format.js";
 import {
   artifactFinding,
+  checkArchitectureBoundaries,
+  checkCodeSize,
+  checkFolderMapOwnership,
+  checkFolderMapPersonas,
   checkVersion,
   checkWorktrees,
   collectDoctorFixLines,
   loadDoctorProject,
   skillFinding,
 } from "./checks.js";
+import { checkDeep, type DeepProbe } from "./deep.js";
 import { type DoctorReport, type Finding, finding } from "./format.js";
 import { checkMcp } from "./mcp.js";
 import { checkSqlite } from "./sqlite.js";
 
+export { type DeepProbe, defaultDeepProbe } from "./deep.js";
 export {
   type DoctorReport,
   type Finding,
@@ -118,6 +124,9 @@ export async function checkWin32(
 export async function runDoctor(options: {
   cwd?: string;
   fix?: boolean;
+  /** Ping third-party MCP servers, check hooks and AGENTS.md references (bounded timeouts). */
+  deep?: boolean;
+  deepProbe?: DeepProbe;
   version: string;
   platform?: NodeJS.Platform;
   probe?: PlatformProbe;
@@ -165,13 +174,18 @@ export async function runDoctor(options: {
       aclProbe: options.aclProbe,
     })),
     await checkWorktrees(root),
+    await checkFolderMapPersonas(root, config),
+    await checkFolderMapOwnership(root, config),
+    await checkArchitectureBoundaries(root),
+    await checkCodeSize(root),
     ...(await checkMcp(root, platforms, options.platform)),
     ...(platforms.includes("claude-code") ? await doctorClaudeSettings(root) : []),
     await checkVersion(root, options.version),
     ...(await checkWin32(root, options.platform, options.probe)),
     ...skillLines.map(skillFinding),
     ...artifactLines.map(artifactFinding),
-  ];
+    ...(options.deep ? await checkDeep(root, options.deepProbe) : []),
+  ].map(({ fix, ...rest }) => (options.fix && fix ? { ...rest, fix } : rest));
   const nextFix = formatNextFixTips(
     collectDoctorFixLines([...skillLines, ...artifactLines], checks),
   );

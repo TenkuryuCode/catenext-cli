@@ -40,7 +40,7 @@ export async function epicList(
 export function epicTemplates(asJson: boolean) {
   if (asJson) return console.log(JSON.stringify({ templates: EPIC_TEMPLATES }, null, 2));
   for (const t of EPIC_TEMPLATES) {
-    console.log(`${t.id.padEnd(14)} ${t.name} — ${t.summary} (${t.tasks.length} task)`);
+    console.log(`${t.id.padEnd(16)} ${t.name} — ${t.summary} (${t.tasks.length} task)`);
   }
 }
 
@@ -125,6 +125,16 @@ export async function epicUpdate(
   const updated = await service.updateEpic(epicId, body);
   if (opts.json) return console.log(JSON.stringify({ epic: updated }, null, 2));
   console.log(`✓ Epic "${updated.title}" diperbarui: ${updated.id}`);
+}
+
+export async function epicDelete(
+  service: LocalService,
+  epicId: string,
+  opts: { json?: boolean } = {},
+) {
+  const result = await service.deleteEpic(epicId);
+  if (opts.json) return console.log(JSON.stringify(result, null, 2));
+  console.log(`✓ Epic "${result.title}" (${result.epic_id}) dihapus.`);
 }
 
 export async function epicSummary(

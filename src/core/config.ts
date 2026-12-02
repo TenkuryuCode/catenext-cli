@@ -38,7 +38,7 @@ export function parseConfig(source: string): CatenextConfig {
   }
 
   const compat = checkConfigCompatibility(result.data.schema_version);
-  if (!compat.ok) throw new ConfigError(compat.message);
+  if (!compat.ok && compat.reason === "too_new") throw new ConfigError(compat.message);
 
   return result.data;
 }

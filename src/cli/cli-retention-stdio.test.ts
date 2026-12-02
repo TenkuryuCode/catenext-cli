@@ -117,7 +117,7 @@ describe("CLI & MCP stdio — docs lifecycle, epic archive, and GC retention", (
             files_modified: ["src\\archived.ts".replace(/\\/g, "/")],
             key_decisions: ["STDIO-ARCHIVED-DECISION-42"],
             notes_for_next_agent: "Archived decision recorded",
-            verification_command: "npx vitest run",
+            verification_command: "npx vitest run: 3 passed, 0 failed",
             git_branch: "catenext/stdio-done",
             last_commit_hash: "1122334",
           },

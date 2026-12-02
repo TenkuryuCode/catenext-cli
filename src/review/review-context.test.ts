@@ -252,7 +252,7 @@ describe("review-context unit and integration tests", () => {
           "Keyed review_context_pack to task_id and head_sha.",
           "Enforced 4096-byte UTF-8 cap without raw source dumps.",
         ],
-        verification_command: "pnpm lint && pnpm typecheck && pnpm test",
+        verification_command: "pnpm lint && pnpm typecheck && pnpm test: 9 passed, 0 failed",
         notes_for_next_agent: "Ready for delegated reviewer check on feat/review-pack.",
         pull_request: {
           base_branch: "main",
@@ -311,7 +311,9 @@ describe("review-context unit and integration tests", () => {
     expect(pack.diff_meta.deletions).toBe(1);
     expect(pack.diff_meta.scope_drift?.drift_detected).toBe(false);
     expect(pack.handoff_decisions).toHaveLength(2);
-    expect(pack.verification_command).toBe("pnpm lint && pnpm typecheck && pnpm test");
+    expect(pack.verification_command).toBe(
+      "pnpm lint && pnpm typecheck && pnpm test: 9 passed, 0 failed",
+    );
     expect(pack.task_verify_command).toBe("pnpm test");
     expect(pack.epic_summary_excerpt).toContain("Compact Reviewer Delegation");
     expect(pack.sync_board_excerpt).toContain("4096 UTF-8 byte cap");

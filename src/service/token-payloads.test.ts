@@ -151,7 +151,7 @@ describe("token-optimized MCP & ctx.service payloads", () => {
     expect(review?.status).toBe("NEEDS_REVIEW");
     expect(review?.branch).toBe("feat/local");
     expect(review?.commit).toMatch(/^[a-f0-9]{7,64}$/);
-    expect(review?.verify_command).toBe("pnpm test");
+    expect(review?.verify_command).toBe("pnpm test: 5 passed, 0 failed");
     expect(review?.files_modified_count).toBe(3);
     expect(review?.notes_excerpt?.length).toBeLessThanOrEqual(80);
     expect(review?.notes_excerpt).not.toContain("ghp_");

@@ -3,7 +3,16 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderMasterPrompt } from "../agents/entry-pointers.js";
-import { BLOCK_START, removeAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
+import {
+  BLOCK_START,
+  LAYER_RULES_END,
+  LAYER_RULES_START,
+  removeAgentsBlock,
+  removeAgentsLayerRules,
+  upsertAgentsBlock,
+  upsertAgentsLayerRules,
+} from "./agents-md.js";
+import { resolveStackLayerSpec } from "./clean-code-baseline.js";
 
 const CLI_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -101,6 +110,22 @@ describe("blok AGENTS.md", () => {
   it("remove mengembalikan isi semula atau null bila hanya berisi blok", () => {
     expect(removeAgentsBlock(upsertAgentsBlock(null))).toBeNull();
     expect(removeAgentsBlock(upsertAgentsBlock("# Tim\n\nA\n"))).toBe("# Tim\n\nA\n");
+  });
+
+  it("menyisipkan dan menghapus aturan layer clean-code secara idempoten tanpa mengganggu blok utama", () => {
+    const specs = [
+      resolveStackLayerSpec({ target: "api", stack: "NestJS", optionId: "nestjs" }),
+      resolveStackLayerSpec({ target: "web", stack: "Vite + React", optionId: "vite-react" }),
+    ];
+    const base = upsertAgentsBlock(null);
+    const withLayers = upsertAgentsLayerRules(base, specs);
+    expect(withLayers).toContain(BLOCK_START);
+    expect(withLayers).toContain(LAYER_RULES_START);
+    expect(withLayers).toContain(LAYER_RULES_END);
+    expect(withLayers).toContain("Controller -> Service -> Repository -> Domain/DTO");
+    expect(upsertAgentsLayerRules(withLayers, specs)).toBe(withLayers);
+    expect(removeAgentsLayerRules(withLayers)).toBe(base);
+    expect(removeAgentsLayerRules(upsertAgentsLayerRules(null, specs))).toBeNull();
   });
 });
 

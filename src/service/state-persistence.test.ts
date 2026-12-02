@@ -561,7 +561,7 @@ describe("LocalService state persistence", () => {
       handoff_summary: handoff({
         files_modified: ["src/auth.ts"],
         key_decisions: ["Use JWT"],
-        verification_command: "pnpm test",
+        verification_command: "pnpm test: 5 passed, 0 failed",
         notes_for_next_agent: "Auth middleware ready.",
       }),
     });
@@ -586,7 +586,7 @@ describe("LocalService state persistence", () => {
     });
     expect(fullCtx.recent_handoffs?.[0]?.handoff_summary).toMatchObject({
       git_branch: "feat/local",
-      verification_command: "pnpm test",
+      verification_command: "pnpm test: 5 passed, 0 failed",
     });
 
     // Explicit compact: false returns full handoff_summary
@@ -600,7 +600,7 @@ describe("LocalService state persistence", () => {
     });
     expect(fullClaim.dependencies[0]?.handoff_summary).toMatchObject({
       git_branch: "feat/local",
-      verification_command: "pnpm test",
+      verification_command: "pnpm test: 5 passed, 0 failed",
     });
     expect(fullClaim.dependencies[0]?.compact_handoff).toBeUndefined();
   });

@@ -2,13 +2,18 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { planSubagents } from "../agents/subagents.js";
 import type { LocalProject } from "../core/state.js";
 import { DEFAULT_SKILLS, ensureDefaultSkills } from "../skills/seed-skills.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { buildRepoLayoutPlan } from "../workspace/layout.js";
 import {
   applyProjectSeed,
+  customPersonaAliases,
+  generateStackPersonas,
   personasForSeed,
   recommendPersonaAliases,
+  reconfigurePersonaAdditions,
   starterDocuments,
 } from "./seed.js";
 
@@ -66,6 +71,35 @@ describe("personasForSeed", () => {
       "reviewer",
       "scribe",
     ]);
+  });
+});
+
+describe("reconfigurePersonaAdditions", () => {
+  const custom = [{ alias: "backend-dev" }, { alias: "frontend-dev" }, { alias: "qa" }];
+
+  it("adds no catalog defaults to a project with custom personas", () => {
+    expect(reconfigurePersonaAdditions("matched", ["node", "typescript"], custom)).toEqual([]);
+    expect(reconfigurePersonaAdditions("minimal", [], custom)).toEqual([]);
+    expect(reconfigurePersonaAdditions("none", [], custom)).toEqual([]);
+  });
+
+  it("only fills missing catalog personas for a catalog-only project", () => {
+    const aliases = reconfigurePersonaAdditions("matched", ["go"], [{ alias: "be" }]).map(
+      (p) => p.alias,
+    );
+    expect(aliases).toEqual(["reviewer"]);
+  });
+
+  it("explicit all still merges missing catalog personas without duplicates", () => {
+    const aliases = reconfigurePersonaAdditions("all", [], [...custom, { alias: "be" }]).map(
+      (p) => p.alias,
+    );
+    expect(aliases).not.toContain("be");
+    expect(aliases).toContain("reviewer");
+  });
+
+  it("reports custom aliases", () => {
+    expect(customPersonaAliases([{ alias: "be" }, { alias: "qa" }])).toEqual(["qa"]);
   });
 });
 
@@ -160,5 +194,136 @@ describe("seed docs and skills describe the 1/2/3 approval flow only", () => {
     expect(skills).toContain("1) approve / 2) revise / 3) next");
     expect(skills).toContain("subagents never run approve");
     expect(skills).toContain("an auto-declined dialog is not a human decision");
+  });
+});
+
+describe("generateStackPersonas (stack & layout-aware with clean-code rules)", () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) {
+      await rmTemp(dir);
+    }
+  });
+
+  it("generates backend-dev, frontend-dev, and qa for web+api monorepo with zero unused defaults", () => {
+    const personas = generateStackPersonas({
+      targets: ["web", "api"],
+      stack: ["nextjs", "hono", "drizzle"],
+      layout: "monorepo",
+    });
+
+    expect(personas.map((p) => p.alias)).toEqual(["backend-dev", "frontend-dev", "qa"]);
+    const aliases = personas.map((p) => p.alias);
+    for (const unused of ["be", "fe", "tester", "android", "security", "reviewer", "scribe"]) {
+      expect(aliases).not.toContain(unused);
+    }
+
+    const be = personas.find((p) => p.alias === "backend-dev");
+    const fe = personas.find((p) => p.alias === "frontend-dev");
+    const qa = personas.find((p) => p.alias === "qa");
+    expect(be?.rules.join("\n")).toContain("packages/shared");
+    expect(be?.rules.join("\n")).toContain("hono, drizzle");
+    expect(fe?.rules.join("\n")).toContain("packages/shared");
+    expect(fe?.rules.join("\n")).toContain("nextjs");
+    expect(qa?.rules.join("\n")).toContain("deterministic");
+  });
+
+  it("generates only backend-dev + qa for API-only polyrepo", () => {
+    const personas = generateStackPersonas({
+      targets: ["api"],
+      stack: ["go", "postgres"],
+      layout: "polyrepo",
+    });
+    expect(personas.map((p) => p.alias)).toEqual(["backend-dev", "qa"]);
+    expect(personas[0]?.rules.join("\n")).toContain("OpenAPI/resource schemas");
+  });
+
+  it("generates only mobile-dev + qa for apk target and omits qa when includeQa is false", () => {
+    const mobile = generateStackPersonas({
+      targets: ["apk"],
+      stack: ["kotlin", "compose"],
+      layout: "polyrepo",
+    });
+    expect(mobile.map((p) => [p.alias, p.role])).toEqual([
+      ["mobile-dev", "android"],
+      ["qa", "qa"],
+    ]);
+
+    const withoutQa = generateStackPersonas({
+      targets: ["extension"],
+      stack: ["typescript", "vite", "wxt"],
+      layout: "monorepo",
+      includeQa: false,
+    });
+    expect(withoutQa.map((p) => p.alias)).toEqual(["frontend-dev"]);
+  });
+
+  it("aligns generated personas with buildRepoLayoutPlan folder_map and planSubagents stubs", async () => {
+    const personas = generateStackPersonas({
+      targets: ["web", "api", "apk"],
+      stack: ["react", "hono", "expo"],
+      layout: "monorepo",
+    });
+    const plan = buildRepoLayoutPlan({
+      layout: "monorepo",
+      targets: ["web", "api", "apk"],
+      knownPersonas: personas,
+    });
+    expect(plan.folder_map).toEqual([
+      { glob: "apps/web/**", persona: "frontend-dev" },
+      { glob: "apps/api/**", persona: "backend-dev" },
+      { glob: "apps/mobile/**", persona: "mobile-dev" },
+      { glob: "packages/shared/**", persona: "backend-dev" },
+    ]);
+
+    const root = await mkdtemp(join(tmpdir(), "catenext-stack-stubs-"));
+    dirs.push(root);
+    const sub = await planSubagents(
+      root,
+      personas.map((p) => ({ ...p, scope: "project" as const })),
+      ["claude-code"],
+      {
+        stack: ["react", "hono", "expo"],
+        layout: "monorepo",
+        projectContext: {
+          schema_version: 1,
+          work_style: "balanced",
+          platforms: ["claude-code"],
+          persona_seed: "matched",
+          confirmed: true,
+          stack: ["react", "hono", "expo"],
+          commands: {},
+          folder_map: plan.folder_map,
+          conventions: { commit: "conventional" },
+          docs_index: [],
+          detected_at: "2026-12-02T00:00:00.000Z",
+          fingerprint: "0".repeat(64),
+        },
+      },
+      { validateFolderMap: true },
+    );
+
+    const writtenPaths = sub.edits.filter((e) => e.after !== null).map((e) => e.path);
+    expect(writtenPaths.sort()).toEqual([
+      ".claude/agents/backend-dev.md",
+      ".claude/agents/frontend-dev.md",
+      ".claude/agents/mobile-dev.md",
+      ".claude/agents/orchestrator.md",
+      ".claude/agents/qa.md",
+    ]);
+  });
+
+  it("applyProjectSeed uses stack-aware personas when targets or layout are provided", () => {
+    const project = emptyProject();
+    applyProjectSeed(project, {
+      stack: ["nextjs", "hono"],
+      targets: ["web", "api"],
+      layout: "monorepo",
+    });
+    expect(project.personas.map((p) => p.alias)).toEqual(["backend-dev", "frontend-dev", "qa"]);
+    expect(project.documents.find((d) => d.slug === "blueprint")?.content).toContain(
+      "backend-dev, frontend-dev, qa",
+    );
   });
 });

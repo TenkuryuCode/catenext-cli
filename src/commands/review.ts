@@ -1,7 +1,12 @@
 import { type Command, Option } from "commander";
-import { taskReview } from "../cli/handlers/fallback-index.js";
+import {
+  type ReviewTestScopedCliOptions,
+  taskReview,
+  taskReviewTestScoped,
+} from "../cli/handlers/fallback-index.js";
 import { cliService } from "../cli/handlers/planning-context.js";
-import { approveWithHumanGate, friendly } from "./shared.js";
+import { TEST_SCOPED_DEFAULT_TIMEOUT_S } from "../review/test-scoped.js";
+import { approveWithHumanGate, friendly, parseIntRange } from "./shared.js";
 
 /** Register `review` subcommands. */
 export function registerReviewCommands(program: Command) {
@@ -145,5 +150,28 @@ export function registerReviewCommands(program: Command) {
             Boolean(opts.json),
           ),
         ),
+    );
+
+  review
+    .command("test-scoped")
+    .description(
+      "Orchestrator: jalankan test terarah di SHA handoff pada worktree bersih dan cetak kartu approval",
+    )
+    .argument("<task_id>")
+    .option("--sha <sha>", "Pastikan SHA handoff masih cocok")
+    .option("--base <branch>", "Base branch pembanding diff")
+    .option("--cmd <argv...>", "Timpa perintah test_scoped (argv)")
+    .option("--no-setup", "Lewati instalasi dependensi di worktree bersih")
+    .option(
+      "--timeout <detik>",
+      `Batas waktu eksekusi test dalam detik (default: ${TEST_SCOPED_DEFAULT_TIMEOUT_S})`,
+      parseIntRange("--timeout", 1, 3600),
+    )
+    .option("--keep", "Pertahankan worktree sementara untuk inspeksi")
+    .option("--json", "Keluaran JSON")
+    .action((taskId: string, opts: ReviewTestScopedCliOptions) =>
+      friendly(async () => {
+        await taskReviewTestScoped(await cliService(), taskId, opts);
+      }),
     );
 }

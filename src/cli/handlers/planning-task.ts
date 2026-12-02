@@ -5,8 +5,10 @@ import {
   CreateTasksInput,
   IdSchema,
   resolveIsolationMode,
+  resolveTaskTemplate,
   SetDependenciesInput,
   sliceForPersona,
+  TASK_TEMPLATES,
   UpdateTaskInput,
 } from "@catenext/shared";
 import { stateFilePath } from "../../core/config.js";
@@ -15,6 +17,7 @@ import { getGraphCounts, queryClaimGraphSlice } from "../../db/graph-index.js";
 import { type GraphRootDir, mapScopeFilesToTests } from "../../db/graph-summary.js";
 import { LocalStore } from "../../db/store.js";
 import { analyzeGraphImpact } from "../../graph/impact.js";
+import { detectStack } from "../../init/detect.js";
 import { resolveEpicSummaryText } from "../../retention/index.js";
 import {
   buildDocHints,
@@ -33,6 +36,7 @@ import {
 export interface TaskCreateOpts {
   epic: string;
   file?: string;
+  template?: string;
   title?: string;
   prompt?: string;
   ref?: string;
@@ -44,11 +48,28 @@ export interface TaskCreateOpts {
   json?: boolean;
 }
 
-/** File rencana boleh berupa array task, atau objek { tasks: [...] }, atau inline lewat flag CLI. */
+export function taskTemplates(asJson: boolean) {
+  const templates = TASK_TEMPLATES.map((t) => ({
+    id: t.id,
+    aliases: t.aliases ?? [],
+    name: t.name,
+    summary: t.summary,
+    default_title: t.default_title,
+    role: t.role,
+    stacks: Object.keys(t.profiles),
+  }));
+  if (asJson) return console.log(JSON.stringify({ templates }, null, 2));
+  for (const t of templates) {
+    console.log(`${t.id.padEnd(16)} ${t.name} — ${t.summary} [role: ${t.role}]`);
+  }
+}
+
+/** File rencana boleh berupa array task, atau objek { tasks: [...] }, atau inline / --template lewat flag CLI. */
 export async function taskCreate(service: LocalService, opts: TaskCreateOpts) {
   let tasks: unknown;
   if (opts.file !== undefined) {
     if (
+      opts.template !== undefined ||
       opts.title !== undefined ||
       opts.prompt !== undefined ||
       opts.ref !== undefined ||
@@ -59,15 +80,42 @@ export async function taskCreate(service: LocalService, opts: TaskCreateOpts) {
       opts.requiresApproval
     ) {
       throw new PlanningInputError(
-        "Jangan gabungkan --file dengan flag inline (--title, --prompt, --ref, --persona, --role, --repo, --depends-on, --requires-approval).",
+        "Jangan gabungkan --file dengan flag inline/template (--template, --title, --prompt, --ref, --persona, --role, --repo, --depends-on, --requires-approval).",
       );
     }
     const plan = await readJsonInput(opts.file);
     tasks = Array.isArray(plan) ? plan : (plan as { tasks?: unknown })?.tasks;
+  } else if (opts.template !== undefined) {
+    const config = service.getConfig();
+    const stack = config.stack.length > 0 ? config.stack : await detectStack(service.getRepoRoot());
+    const resolved = resolveTaskTemplate(opts.template, {
+      stack,
+      commands: config.project_context?.commands,
+      title: opts.title,
+    });
+    if (!resolved) {
+      throw new PlanningInputError(
+        `Template task tidak ditemukan: ${opts.template}. Jalankan \`catenext task templates\` untuk daftar template.`,
+      );
+    }
+    tasks = [
+      {
+        ref: opts.ref ?? resolved.ref,
+        title: resolved.title,
+        prompt_instruction: opts.prompt ?? resolved.prompt_instruction,
+        scope_files: resolved.scope_files,
+        verify_command: resolved.verify_command,
+        role: opts.role ?? resolved.role,
+        ...(opts.repo ? { target_repo: opts.repo } : {}),
+        ...(opts.persona ? { persona: opts.persona } : {}),
+        ...(opts.dependsOn?.length ? { depends_on: opts.dependsOn } : {}),
+        ...(opts.requiresApproval ? { requires_approval: true } : {}),
+      },
+    ];
   } else {
     if (!opts.title || !opts.prompt) {
       throw new PlanningInputError(
-        "Wajib isi --file <path> atau mode inline (--title dan --prompt).",
+        "Wajib isi --file <path>, --template <nama>, atau mode inline (--title dan --prompt).",
       );
     }
     tasks = [

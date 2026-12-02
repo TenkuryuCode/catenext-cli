@@ -3,6 +3,7 @@ import {
   CONFIG_SCHEMA_VERSION,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   type IsolationMode,
+  type ProjectLayout,
 } from "@catenext/shared";
 import { isMap, isNode, parseDocument } from "yaml";
 import { parseConfig } from "../core/config.js";
@@ -12,7 +13,8 @@ export const FRESH_INIT_ISOLATION_MODE = "epic" satisfies IsolationMode;
 type ConfigFields = Pick<
   CatenextConfig,
   "project_id" | "project_name" | "repo_name" | "stack" | "platforms" | "project_context" | "verify"
->;
+> &
+  Partial<Pick<CatenextConfig, "layout">>;
 
 const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   key: string;
@@ -121,8 +123,31 @@ export function updateConfig(
   for (const [key, value] of Object.entries(changes)) {
     if (value !== undefined) update([key], value);
   }
+  if (doc.get("schema_version") !== CONFIG_SCHEMA_VERSION) {
+    update(["schema_version"], CONFIG_SCHEMA_VERSION);
+  }
   if (!changed) return source;
   const out = doc.toString();
   parseConfig(out);
   return source.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out;
+}
+
+/**
+ * Terapkan pilihan layout (`monorepo` | `polyrepo`) dan `folder_map` (jika `project_context`
+ * sudah ada) ke isi `.catenext/config.yaml` sambil menjaga komentar dan opsi lain.
+ */
+export function applyLayoutToConfig(
+  source: string,
+  layout: ProjectLayout,
+  folderMap?: Array<{ glob: string; persona: string }>,
+): string {
+  const parsed = parseConfig(source);
+  const changes: Partial<ConfigFields & Pick<CatenextConfig, "isolation">> = { layout };
+  if (folderMap !== undefined && parsed.project_context) {
+    changes.project_context = {
+      ...parsed.project_context,
+      folder_map: folderMap,
+    };
+  }
+  return ensureOptionalConfigComments(updateConfig(source, changes));
 }

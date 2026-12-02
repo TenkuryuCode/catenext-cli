@@ -30,6 +30,10 @@ describe("CatenextConfigSchema", () => {
 
   it("cek kompatibilitas schema_version", () => {
     expect(checkConfigCompatibility(CONFIG_SCHEMA_VERSION)).toEqual({ ok: true });
+    expect(checkConfigCompatibility(1)).toMatchObject({
+      ok: false,
+      reason: "too_old",
+    });
     expect(checkConfigCompatibility(CONFIG_SCHEMA_VERSION + 1)).toMatchObject({
       ok: false,
       reason: "too_new",

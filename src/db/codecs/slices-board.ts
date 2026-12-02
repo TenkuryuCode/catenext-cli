@@ -311,7 +311,11 @@ export function loadBoardSlice(
     };
   });
 
-  if (compact) return { epics, tasks, repos: [], personas: [] };
+  // Compact skips persona/repo reads unless the board may render as empty state
+  // (no task/status filter and no active rows); buildBoardOutput makes the final call.
+  const maybeEmptyBoard =
+    !filters.taskId && !filters.status?.length && tasks.every((task) => task.status === "DONE");
+  if (compact && !maybeEmptyBoard) return { epics, tasks, repos: [], personas: [] };
 
   const personaSelect = personasSelectSql(db);
   const personaRows = db

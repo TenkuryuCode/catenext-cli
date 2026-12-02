@@ -68,6 +68,8 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
         first.lease_id,
         "--notes",
         "Fixture handoff",
+        "--verify",
+        "pnpm test: 3 passed, 0 failed",
       ]);
       const idle = h.cliJson("worktree_status", ["worktree", "status"]);
       expect(idle.worktrees).toContainEqual(
@@ -388,7 +390,7 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
           "--notes",
           "Updated src/a.ts",
           "--verify",
-          "pnpm test src/a.test.ts",
+          "pnpm test src/a.test.ts: 2 passed, 0 failed",
         ],
         undefined,
         { cwd: claimBe.worktree.worktree_path },
@@ -403,7 +405,7 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
           "--notes",
           "Updated src/b.ts",
           "--verify",
-          "pnpm test src/b.test.ts",
+          "pnpm test src/b.test.ts: 2 passed, 0 failed",
         ],
         undefined,
         { cwd: claimFe.worktree.worktree_path },

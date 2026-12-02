@@ -406,6 +406,39 @@ export function manageRoots(
   };
 }
 
+/**
+ * Daftarkan daftar repo polyrepo ke `workspace_roots` melalui `manageRoots`.
+ * Semua `ownerPersona` divalidasi lebih dulu terhadap persona nyata sebelum ada root yang ditambahkan.
+ */
+export function registerPolyrepoRoots(
+  wf: WorkflowContext,
+  roots: readonly { path: string; ownerPersona: string; label?: string }[],
+): McpToolOutput<"manage_roots"> {
+  if (wf.caller === "agent") {
+    const allowed = (wf.project.permissions ?? []).some(
+      (row) => row.action === "manage_roots" && row.principal === "orchestrator",
+    );
+    if (!allowed) fail("permission_denied", "manage_roots requires edit permission.");
+  }
+  for (const root of roots) {
+    findPersona(wf.project, root.ownerPersona);
+  }
+  wf.project.workspace_roots ??= [];
+  for (const root of roots) {
+    assertLocalRootPath(root.path);
+    const resolved = resolve(root.path);
+    if (samePath(resolved, wf.root)) continue;
+    if (wf.project.workspace_roots.some((existing) => samePath(existing.path, resolved))) continue;
+    manageRoots(wf, {
+      action: "add",
+      path: root.path,
+      persona: root.ownerPersona,
+      ...(root.label ? { label: root.label } : {}),
+    });
+  }
+  return manageRoots(wf, { action: "list" });
+}
+
 export async function getProjectContext(
   wf: WorkflowContext,
   input: Parsed<"get_project_context">,

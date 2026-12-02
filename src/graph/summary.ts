@@ -63,6 +63,36 @@ function renderMermaid(
   return lines.join("\n");
 }
 
+/**
+ * One definition of "indexed file": a row in the graph `files` table (what `catenext index`
+ * reports). graph_summary narrows that set (tests excluded by default, optional prefix), so the
+ * coverage block makes the gap explicit instead of leaving two unexplained numbers.
+ */
+function buildCoverage(
+  indexedFiles: number,
+  excludedTests: number,
+  excludedByPrefix: number,
+  prefix: string | undefined,
+): NonNullable<GraphSummaryOutputType["coverage"]> {
+  const reasons: string[] = [];
+  if (excludedTests > 0) {
+    reasons.push(`${excludedTests} test files (pass include_tests=true to count them)`);
+  }
+  if (excludedByPrefix > 0 && prefix) {
+    reasons.push(`${excludedByPrefix} files outside prefix "${prefix}"`);
+  }
+  return {
+    indexed_files: indexedFiles,
+    excluded_tests: excludedTests,
+    excluded_by_prefix: excludedByPrefix,
+    ...(reasons.length > 0
+      ? {
+          note: `totals.files excludes ${reasons.join(" and ")}; \`catenext index\` counts all ${indexedFiles} indexed files.`,
+        }
+      : {}),
+  };
+}
+
 export function summarizeProjectGraph(
   dbOrPath: DatabaseSync | string,
   projectId: string,
@@ -96,12 +126,19 @@ export function summarizeProjectGraph(
           (file) => file.path === prefix || file.path.startsWith(`${prefix}/`),
         )
       : testFilteredRows;
+    const coverage = buildCoverage(
+      fileRows.length,
+      fileRows.length - testFilteredRows.length,
+      testFilteredRows.length - activeFileRows.length,
+      prefix,
+    );
 
     if (activeFileRows.length === 0) {
       return {
         indexed: true,
         ...freshness,
         totals: { files: 0, symbols: 0, edges: 0 },
+        coverage,
         groups: [],
         group_edges: [],
         hubs: [],
@@ -235,6 +272,7 @@ export function summarizeProjectGraph(
         symbols: filteredSymbols,
         edges: filteredEdges,
       },
+      coverage,
       groups,
       group_edges,
       hubs,

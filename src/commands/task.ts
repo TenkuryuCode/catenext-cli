@@ -19,6 +19,7 @@ import {
   taskCancel,
   taskCreate,
   taskDeps,
+  taskTemplates,
   taskUpdate,
 } from "../cli/handlers/planning-task.js";
 import { readConfig } from "../core/config.js";
@@ -29,25 +30,39 @@ import { approveWithHumanGate, collect, confirm, friendly } from "./shared.js";
 export function registerTaskCommands(program: Command) {
   const task = program.command("task").description("Ajukan dan kelola rencana task (masuk DRAFT)");
   task
+    .command("templates")
+    .description("Daftar template task rutin bawaan")
+    .option("--json", "Keluaran JSON")
+    .action((opts: { json?: boolean }) => friendly(async () => taskTemplates(Boolean(opts.json))));
+
+  task
     .command("create")
     .description(
-      "Ajukan task berdependensi dari file JSON (--file / '-' stdin) atau inline (--title & --prompt)",
+      "Ajukan task berdependensi dari file JSON (--file / '-' stdin), --template <nama>, atau inline (--title & --prompt)",
     )
     .requiredOption("--epic <id>", "epic_id tujuan (lihat `catenext epic list`)")
     .option("-f, --file <path>", "File rencana JSON, atau '-' untuk stdin")
-    .option("--title <text>", "Judul task (mode inline)")
-    .option("--prompt <text>", "Instruksi task (mode inline)")
-    .option("--ref <ref>", "Referensi task lokal untuk mode inline (default: t1)")
-    .option("--persona <alias>", "Alias persona penanggung jawab (mode inline)")
-    .option("--role <role>", "Role task (mode inline)")
-    .option("--repo <name>", "Target repo (mode inline)")
-    .option("--depends-on <ids...>", "Daftar UUID dependensi (mode inline)")
-    .option("--requires-approval", "Wajibkan persetujuan (mode inline)")
+    .option(
+      "-t, --template <name>",
+      "Buat DRAFT task lengkap dari template rutin (migration, crud-endpoint, permission, page-component)",
+    )
+    .option("--title <text>", "Judul task (mode inline atau override template)")
+    .option("--prompt <text>", "Instruksi task (mode inline atau override template)")
+    .option(
+      "--ref <ref>",
+      "Referensi task lokal untuk mode inline/template (default: t1 / id template)",
+    )
+    .option("--persona <alias>", "Alias persona penanggung jawab (mode inline/template)")
+    .option("--role <role>", "Role task (mode inline/template)")
+    .option("--repo <name>", "Target repo (mode inline/template)")
+    .option("--depends-on <ids...>", "Daftar UUID dependensi (mode inline/template)")
+    .option("--requires-approval", "Wajibkan persetujuan (mode inline/template)")
     .option("--json", "Keluaran JSON")
     .action(
       (opts: {
         epic: string;
         file?: string;
+        template?: string;
         title?: string;
         prompt?: string;
         ref?: string;
@@ -234,7 +249,10 @@ export function registerHandoffCommands(program: Command) {
       collect,
       [] as string[],
     )
-    .option("--verify <cmd>", "Perintah verifikasi, mis. pnpm test")
+    .option(
+      "--verify <cmd>",
+      "Perintah verifikasi + ringkasan hasil test nyata, mis. 'pnpm test: 42 passed, 0 failed'",
+    )
     .option("--pr <url>", "URL pull/merge request (opsional, harus bersama --base)")
     .option("--base <branch>", "Branch tujuan PR (opsional, harus bersama --pr)")
     .option("--lease <id>", "Lease worktree dari claim")

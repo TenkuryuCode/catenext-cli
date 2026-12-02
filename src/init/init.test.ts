@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -6,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -531,7 +533,14 @@ async function ttyInit(cwd: string, answers: string[], beforeConsent: () => Prom
     ["--input-type=module", "-e", runner, "init", "--platform", "codex"],
     {
       cwd,
-      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--disable-warning=ExperimentalWarning"]
+          .filter(Boolean)
+          .join(" "),
+      },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -585,9 +594,9 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
   ];
   const declined = await ttyInit(root, [...responses, ""], assertUnchanged);
   expect(declined.status, declined.stderr).toBe(1);
-  expect(declined.stdout).toContain("Setup preview (nothing written)");
-  expect(declined.stdout).toMatch(/create \.cursor\/agents\/be\.md \(\+\d+ est\. tokens\)/);
-  expect(declined.stdout).toContain(`create ${INIT_ANSWERS_PATH}`);
+  expect(declined.stdout).toContain("Pratinjau setup (belum ada yang ditulis)");
+  expect(declined.stdout).toMatch(/dibuat \.cursor\/agents\/be\.md \(\+\d+ perkiraan token\)/);
+  expect(declined.stdout).toContain(`dibuat ${INIT_ANSWERS_PATH}`);
   expect(declined.stderr).toContain("[y/N]");
   await assertUnchanged();
 
@@ -596,7 +605,7 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
   const path = join(root, INIT_ANSWERS_PATH);
   const answers = await readInitAnswers(path);
   expect(answers).toMatchObject({
-    schema_version: 1,
+    schema_version: 2,
     locale: "pt-BR",
     work_style: "thorough",
     platforms: ["cursor"],
@@ -653,28 +662,56 @@ it("validates --answers/--reconfigure flags, preserves existing init-answers.yam
   ];
   await writeFile(answersPath, `${baseAnswers.join("\n")}\nconfirmed: false\n`);
   const unconfirmedApply = runCli(root, ["init", "--answers", answersPath, "--yes", "--json"], 1);
-  expect(unconfirmedApply.stderr).toContain("Applying init answers requires confirmed: true.");
+  expect(unconfirmedApply.stderr).toContain("Menerapkan jawaban init butuh confirmed: true.");
   expect(runCli(root, ["init", "--answers", answersPath, "--dry-run", "--json"]).stdout).toContain(
     '"dry_run": true',
   );
   expect(
     runCli(root, ["init", "--answers", answersPath, "--reconfigure", "commands", "--dry-run"], 1)
       .stderr,
-  ).toContain("Applying init answers requires confirmed: true.");
+  ).toContain("Menerapkan jawaban init butuh confirmed: true.");
 
   await writeFile(answersPath, `${baseAnswers.join("\n")}\nconfirmed: true\n`);
   expect(
     runCli(root, ["init", "--answers", answersPath, "--platform", "cursor", "--yes"], 1).stderr,
-  ).toContain("Choose platforms in the answers file, not both inputs.");
+  ).toContain("Pilih platform di file jawaban saja, jangan sekaligus lewat --platform.");
   expect(runCli(root, ["init", "--reconfigure", "commands"], 1).stderr).toContain(
-    "--reconfigure requires --answers <file>.",
+    "--reconfigure butuh --answers <file>. Contoh: catenext init --reconfigure commands --answers .catenext/init-answers.yaml",
   );
   expect(
     runCli(root, ["init", "--answers", answersPath, "--reconfigure", "commands", "--repo", "x"], 1)
       .stderr,
-  ).toContain("Do not combine --reconfigure with setup overrides.");
+  ).toContain(
+    "Jangan gabungkan --reconfigure dengan override setup (--project, --project-name, --repo, --platform, --mcp-command, --mcp-arg, --no-agents-md). Contoh: catenext init --reconfigure commands --answers .catenext/init-answers.yaml",
+  );
+
+  // Before setup exists, reconfigure names the full init command to run first.
+  expect(
+    runCli(root, ["init", "--answers", answersPath, "--reconfigure", "commands", "--dry-run"], 1)
+      .stderr,
+  ).toContain(
+    "Reconfigure butuh konteks repo yang sudah ada; jalankan dulu `catenext init --answers .catenext/init-answers.yaml --yes`. Contoh: catenext init --reconfigure commands --answers .catenext/init-answers.yaml",
+  );
 
   runCli(root, ["init", "--answers", answersPath, "--yes", "--json"]);
+
+  // planInit's translated isolation error still surfaces through the dry-run error filter.
+  const noIsolation = join(root, "no-isolation.yaml");
+  await writeFile(
+    noIsolation,
+    `${baseAnswers.filter((line) => !/^(?:isolation:| {2}mode:| {2}max_worktrees:)/.test(line)).join("\n")}\nconfirmed: true\n`,
+  );
+  const isolationDry = runCli(
+    root,
+    ["init", "--answers", noIsolation, "--reconfigure", "isolation", "--dry-run"],
+    1,
+  );
+  expect(isolationDry.stderr).toContain("Reconfigure isolation butuh blok isolation");
+  expect(isolationDry.stderr).toContain(
+    "Contoh: catenext init --reconfigure isolation --answers .catenext/init-answers.yaml",
+  );
+  expect(isolationDry.stderr).not.toContain("Setup tidak bisa direncanakan");
+
   await writeFile(
     answersPath,
     `${[
@@ -731,7 +768,165 @@ it("validates --answers/--reconfigure flags, preserves existing init-answers.yam
   );
   expect(reinit.status, reinit.stderr).toBe(0);
   expect(reinit.stdout).toContain(
-    `Keeping existing ${INIT_ANSWERS_PATH}; it will not be overwritten.`,
+    `${INIT_ANSWERS_PATH} yang ada dipertahankan; tidak akan ditimpa.`,
   );
   expect(await readFile(join(root, INIT_ANSWERS_PATH), "utf8")).toBe(curated);
+});
+
+it("init, reconfigure folder_map, doctor and sync reject folder_map owners that are not personas", async () => {
+  const answersPath = join(root, "answers.yaml");
+  const answers = (seed: string, owners: [string, string][]) =>
+    `${[
+      "schema_version: 1",
+      "locale: en",
+      "work_style: balanced",
+      "platforms: [cursor]",
+      `persona_seed: ${seed}`,
+      "stack: [node]",
+      "commands: {}",
+      owners.length ? "folder_map:" : "folder_map: []",
+      ...owners.flatMap(([glob, persona]) => [`  - glob: ${glob}`, `    persona: ${persona}`]),
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "confirmed: true",
+    ].join("\n")}\n`;
+  const fleetOwners: [string, string][] = [
+    ["api/**", "be"],
+    ["db/**", "db"],
+    ["docs/**", "scribe"],
+    ["e2e/**", "tester"],
+  ];
+
+  // Fresh init: the seed (`minimal` = be, fe, reviewer) is what will exist; `db` is not.
+  await writeFile(
+    answersPath,
+    answers("minimal", [
+      ["api/**", "be"],
+      ["db/**", "db"],
+    ]),
+  );
+  const fresh = runCli(root, ["init", "--answers", answersPath, "--yes"], 1);
+  expect(fresh.stderr).toContain("folder_map merujuk persona tak dikenal: db (db/**)");
+  expect(fresh.stderr).toContain("Persona terdaftar: be [backend], fe [frontend], reviewer");
+  expect(fresh.stderr).toContain("catenext persona set <alias> --role <role>");
+  expect(existsSync(join(root, CONFIG_PATH))).toBe(false);
+
+  // Fleet project: custom personas only (backend-dev, frontend-dev, qa).
+  await writeFile(answersPath, answers("minimal", [["api/**", "be"]]));
+  runCli(root, ["init", "--answers", answersPath, "--yes", "--json"]);
+  const fleet: [string, string][] = [
+    ["backend-dev", "backend"],
+    ["frontend-dev", "frontend"],
+    ["qa", "qa"],
+  ];
+  for (const [alias, role] of fleet)
+    runCli(root, ["persona", "set", alias, "--role", role, "--no-sync", "--json"]);
+  for (const alias of ["fe", "reviewer"])
+    runCli(root, ["persona", "remove", alias, "--no-sync", "--json"]);
+
+  await writeFile(answersPath, answers("matched", fleetOwners));
+  const configBefore = await readFile(join(root, CONFIG_PATH), "utf8");
+  const reconfigure = runCli(
+    root,
+    ["init", "--answers", answersPath, "--reconfigure", "folder_map", "--yes"],
+    1,
+  );
+  expect(reconfigure.stderr).toContain(
+    "folder_map merujuk persona tak dikenal: db (db/**); scribe (docs/**); tester (e2e/**).",
+  );
+  expect(reconfigure.stderr).toContain("tester -> qa");
+  expect(await readFile(join(root, CONFIG_PATH), "utf8")).toBe(configBefore);
+
+  // Stored folder_map still names `be`; once it is removed, doctor and sync fail clearly.
+  runCli(root, ["persona", "remove", "be", "--no-sync", "--json"]);
+  const doctor = JSON.parse(runCli(root, ["doctor", "--json"], 1).stdout);
+  expect(doctor.checks.find((c: { id: string }) => c.id === "config.folder_map")).toMatchObject({
+    status: "error",
+    message: expect.stringContaining("be (api/**)"),
+  });
+  const sync = runCli(root, ["sync", "--yes"], 1);
+  expect(sync.stderr).toContain(".catenext/config.yaml folder_map merujuk persona tak dikenal");
+  expect(sync.stderr).toContain("be -> backend-dev");
+  expect(sync.stderr).toContain("Persona terdaftar: backend-dev [backend], frontend-dev");
+});
+
+/** English function words that never belong in Indonesian init/sync prose. */
+const ENGLISH_WORDS =
+  /\b(?:the|to|and|is|are|not|with|for|your|will|this|of|already|nothing|written|skipped|restart|existing|run|must|should|when|then|into|from|only|requires|unable|invalid)\b/i;
+
+/** Drop tool/flag names, code spans and paths, then return lines that still read as English. */
+function englishLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/`[^`]*`/g, " ")
+        .replace(/"[^"]*"/g, " ")
+        .replace(/(?:^|\s)--?[a-z][\w-]*/gi, " ")
+        .replace(/\b[a-z]+(?:-[a-z]+)+\b/gi, " ")
+        .replace(/\S*[/\\.]\S*/g, " "),
+    )
+    .filter((line) => ENGLISH_WORDS.test(line));
+}
+
+it("init and sync human output for locale id contains no English sentences", async () => {
+  const answersPath = join(root, ".catenext", "init-answers.yaml");
+  await mkdir(join(root, ".catenext"), { recursive: true });
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: id",
+      "work_style: balanced",
+      "platforms: [claude-code, cursor]",
+      "persona_seed: matched",
+      "stack: [node]",
+      "commands:",
+      "  test: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  // Same skill name in repo and native sources: collision summary must be one Indonesian line.
+  for (const dir of [".claude/skills/dup-skill", ".agents/skills/dup-skill"]) {
+    await write(
+      `${dir}/SKILL.md`,
+      "---\ndescription: Duplicate skill for collisions\n---\nBody.\n",
+    );
+  }
+  const raw = (args: string[]) => {
+    const r = spawnSync(process.execPath, [getTestBundlePath(), ...args], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--disable-warning=ExperimentalWarning"]
+          .filter(Boolean)
+          .join(" "),
+      },
+    });
+    return { status: r.status, text: `${r.stdout}\n${r.stderr}` };
+  };
+  const dry = raw(["init", "--answers", answersPath, "--dry-run"]);
+  const applied = raw(["init", "--answers", answersPath, "--yes"]);
+  expect(applied.status, applied.text).toBe(0);
+  expect(applied.text).toContain("Langkah Berikut");
+  await rm(join(root, ".cursor/agents/be.md"));
+  const needsYes = raw(["sync"]);
+  expect(needsYes.status).toBe(1);
+  expect(needsYes.text).toContain("! Tidak ada yang ditulis: 1 file akan berubah");
+  const synced = raw(["sync", "--yes"]);
+  const verbose = raw(["sync", "--dry-run", "--verbose"]);
+  const all = [dry, applied, needsYes, synced, verbose].map((r) => r.text).join("\n");
+  expect(all).toContain("1 kolisi nama skill lintas sumber (dup-skill)");
+  expect(verbose.text).toContain('Kolisi nama skill "dup-skill" lintas sumber');
+  expect(englishLines(all)).toEqual([]);
 });

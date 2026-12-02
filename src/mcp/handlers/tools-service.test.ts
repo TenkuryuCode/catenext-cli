@@ -171,7 +171,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     const briefStale = await client.callTool({ name: "session_brief", arguments: {} });
     expect(briefStale.isError).toBeFalsy();
     expect(jsonOf<{ hints?: unknown }>(briefStale).hints).toEqual([
-      expect.stringContaining("Code graph index is stale (modified_files)"),
+      expect.stringContaining("Code graph auto-reindexed (modified_files"),
     ]);
   });
 

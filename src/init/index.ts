@@ -104,7 +104,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
   const previous = config ? configuredPlatforms(config) : [];
   const { answers, reconfigure } = opts;
   if (reconfigure && (!config?.project_context || !answers?.confirmed)) {
-    throw new ConfigError("Reconfigure requires existing repo context and confirmed init answers.");
+    throw new ConfigError(
+      `Reconfigure butuh konteks repo yang sudah ada dan jawaban init dengan confirmed: true. Contoh: catenext init --reconfigure ${reconfigure} --answers .catenext/init-answers.yaml`,
+    );
   }
   const selected =
     opts.platforms ?? answers?.platforms ?? (previous.length ? previous : DEFAULT_PLATFORMS);
@@ -156,7 +158,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     ...(verify ? { verify } : {}),
   };
   if (reconfigure === "isolation" && !answers?.isolation)
-    throw new ConfigError("Isolation answers are required for isolation reconfigure.");
+    throw new ConfigError(
+      "Reconfigure isolation butuh blok isolation (mis. isolation: { mode: epic }) di file jawaban. Contoh: catenext init --reconfigure isolation --answers .catenext/init-answers.yaml",
+    );
   const configAfter =
     configBefore !== null
       ? reconfigure

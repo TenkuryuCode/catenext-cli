@@ -52,3 +52,54 @@ describe("board handoff", () => {
     expect(listed.tasks[0]).not.toHaveProperty("handoff");
   });
 });
+
+describe("board empty state", () => {
+  const persona = { alias: "be", role: "backend", rules: ["r"], repos: ["api"] };
+  const directory = {
+    epics: [{ id: EPIC, title: "E", task_counts: {} }],
+    repos: ["api"],
+    personas: [persona],
+    tasks: [],
+  } as unknown as BoardSlice;
+
+  it("keeps registered repos and personas in compact mode when no task is visible", () => {
+    const out = formatBoardSlice(directory, { compact: true, limit: 50 } as never);
+    expect(out.tasks).toEqual([]);
+    expect(out.personas.map((p) => p.alias)).toEqual(["be"]);
+    expect(out.repos).toEqual([{ repo: "api", personas: ["be"] }]);
+  });
+
+  it("treats a board whose only tasks sit in hidden DONE epics as empty", () => {
+    const out = formatBoardSlice(
+      { ...slice, repos: ["api"], personas: [persona] } as never,
+      {
+        compact: true,
+        limit: 50,
+      } as never,
+    );
+    expect(out.tasks).toEqual([]);
+    expect(out.done_epic_count).toBe(1);
+    expect(out.personas).toHaveLength(1);
+  });
+
+  it("stays token-cheap in compact mode when tasks are visible or a filter is set", () => {
+    const withTasks = formatBoardSlice(
+      { ...slice, repos: ["api"], personas: [persona] } as never,
+      {
+        compact: true,
+        limit: 50,
+        include_done_epics: true,
+      } as never,
+    );
+    expect(withTasks.tasks).toHaveLength(1);
+    expect(withTasks.repos).toEqual([]);
+    expect(withTasks.personas).toEqual([]);
+    const filtered = formatBoardSlice(directory, {
+      compact: true,
+      limit: 50,
+      status: ["TODO"],
+    } as never);
+    expect(filtered.personas).toEqual([]);
+    expect(filtered.repos).toEqual([]);
+  });
+});

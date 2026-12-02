@@ -26,7 +26,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { applyRepoEdits, RollbackError } from "./repo-files.js";
+import { listBackups } from "./file-backups.js";
+import { applyRepoEdits, planRepoEdits, RollbackError } from "./repo-files.js";
 
 let root: string;
 const read = (path: string) => readFile(join(root, path), "utf8");
@@ -67,6 +68,8 @@ describe("applyRepoEdits is all-or-nothing", () => {
     expect(await read("gone.txt")).toBe("G0");
     await expect(read("new/c.txt")).rejects.toThrow();
     expect((await readdir(root)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    // Fully rolled back: the pre-write snapshot is discarded.
+    expect(await listBackups(root)).toEqual([]);
   });
 
   it("surfaces restore failures with the files that need manual attention", async () => {
@@ -78,6 +81,8 @@ describe("applyRepoEdits is all-or-nothing", () => {
     expect((error as RollbackError).message).toMatch(/simulated rename failure/);
     expect(await read("b.txt")).toBe("B0");
     expect(await read("gone.txt")).toBe("G0");
+    // Partial rollback: the snapshot is kept so the user can still recover.
+    expect(await listBackups(root)).toHaveLength(1);
   });
 
   it("writes nothing when the very first rename fails", async () => {
@@ -93,5 +98,19 @@ describe("applyRepoEdits is all-or-nothing", () => {
     await writeFile(join(root, "b.txt"), "CHANGED");
     await expect(applyRepoEdits(root, edits())).rejects.toThrow(/berubah/);
     expect(await read("a.txt")).toBe("A0");
+  });
+
+  it("planRepoEdits previews changed and new files without modifying disk", async () => {
+    const planned = await planRepoEdits(root, [
+      { path: "a.txt", content: "A0" },
+      { path: "b.txt", content: "B1" },
+      { path: ".env.example", content: "APP_ENV=development\n" },
+    ]);
+    expect(planned).toEqual([
+      { path: "b.txt", before: "B0", after: "B1" },
+      { path: ".env.example", before: null, after: "APP_ENV=development\n" },
+    ]);
+    expect(await read("b.txt")).toBe("B0");
+    await expect(read(".env.example")).rejects.toThrow();
   });
 });

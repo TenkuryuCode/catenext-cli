@@ -8,7 +8,7 @@ import {
   RoleSchema,
 } from "../common.js";
 import { IsolationModeSchema } from "../config.js";
-import { HandoffSummarySchema } from "../handoff.js";
+import { HandoffSummarySchema, handoffVerifyEvidenceIssue } from "../handoff.js";
 import { CommitShaSchema } from "../review.js";
 import {
   BlockerCategorySchema,
@@ -224,11 +224,23 @@ export const ClaimTaskOutputSchema = ClaimTaskOutput;
 
 // --- complete_handoff -------------------------------------------------------
 
-export const CompleteHandoffInput = z.object({
-  lease_id: IdSchema,
-  task_id: IdSchema,
-  handoff_summary: HandoffSummarySchema,
-});
+export const CompleteHandoffInput = z
+  .object({
+    lease_id: IdSchema,
+    task_id: IdSchema,
+    handoff_summary: HandoffSummarySchema,
+  })
+  .superRefine((input, ctx) => {
+    // Handoff wajib bukti verifikasi: ringkasan test nyata, bukan kosong atau nama perintah saja.
+    const issue = handoffVerifyEvidenceIssue(input.handoff_summary.verification_command);
+    if (issue) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["handoff_summary", "verification_command"],
+        message: issue,
+      });
+    }
+  });
 export const CompleteHandoffOutput = z.object({
   task_id: IdSchema,
   status: z.literal("NEEDS_REVIEW"),

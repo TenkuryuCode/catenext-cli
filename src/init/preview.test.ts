@@ -13,10 +13,16 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { CONFIG_PATH, readConfig, stateFilePath } from "../core/config.js";
 import { LocalService } from "../service/index.js";
+import { formatSkillCatalogSummary, type SkillCatalogResult } from "../skills/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
 import { planInit } from "./index.js";
-import { formatInitDryRunPreview, planInitDryRunPreview } from "./preview.js";
+import {
+  formatInitDryRunPreview,
+  NON_TTY_APPLY_HELP,
+  nonTtyApplyWarning,
+  planInitDryRunPreview,
+} from "./preview.js";
 
 const CMD = { command: "node", args: ["cli.js"] };
 let workspace: string;
@@ -90,7 +96,7 @@ it("discovers pre-existing native skills during init dry-run preview without mod
   expect(rendered).toContain("✓ personas: be");
   expect(rendered).toContain("✓ dokumen starter:");
   expect(rendered).toContain("(dry-run) Stub agen");
-  expect(rendered).toContain("(dry-run) Skills:");
+  expect(rendered).toContain("(dry-run) Skill:");
 });
 
 const answersFixture: InitAnswers = {
@@ -140,7 +146,7 @@ it("validates untrusted answers without echoing their contents or running comman
   expect(invalid.stderr).toContain("project_context_secret");
   expect(invalid.stdout + invalid.stderr).not.toContain("synthetic-fixture-credential");
   await writeFile(path, "template: &base [one]\nstack: *base\n");
-  expect(cli(["init", "--answers", path, "--dry-run"], 1).stderr).toContain("without aliases");
+  expect(cli(["init", "--answers", path, "--dry-run"], 1).stderr).toContain("tanpa alias");
   expect(await readdir(root)).toEqual(["package.json"]);
 });
 
@@ -324,4 +330,60 @@ it("adds platform integrations without removing deselected files, and only adds 
   expect(await readFile(join(root, ".mcp.json"), "utf8")).toBe(originalMcp);
   expect(await readFile(customStub, "utf8")).toBe(`${stub}\nUser addition\n`);
   expect(await readFile(join(root, ".cursor/mcp.json"), "utf8")).toContain("catenext");
+});
+
+it("reconfigure personas adds no catalog defaults to a project with custom personas", async () => {
+  // No personas yet, so no folder_map owners either (owners must be registered personas).
+  const path = await fixtureAnswers({ persona_seed: "none", folder_map: [] });
+  cli(["init", "--answers", path, "--yes", "--json"]);
+  const service = new LocalService(root, await readConfig(root));
+  for (const alias of ["backend-dev", "frontend-dev", "qa"]) {
+    await service.callTool("upsert_persona", { alias, role: alias });
+  }
+  await fixtureAnswers({ persona_seed: "matched" });
+  const args = ["init", "--answers", path, "--reconfigure", "personas"];
+  const dry = cli([...args, "--dry-run"]);
+  expect(dry.stdout).toContain("personas: (tidak ada persona baru)");
+  expect(dry.stdout).not.toMatch(/\.claude\/agents\/(be|reviewer)\.md/);
+  cli([...args, "--yes", "--json"]);
+  const { personas } = await service.callTool("list_personas", {});
+  expect(personas.map((p) => p.alias).sort()).toEqual(["backend-dev", "frontend-dev", "qa"]);
+});
+
+it("non-TTY apply warning names the change count, --yes and --dry-run; help documents exit code and JSON", () => {
+  const warning = nonTtyApplyWarning(3);
+  expect(warning).toMatch(/^! Tidak ada yang ditulis/);
+  expect(warning).toContain("3 file");
+  expect(warning).toContain("--yes");
+  expect(warning).toContain("--dry-run");
+  expect(NON_TTY_APPLY_HELP).toContain("exit code bernilai 1");
+  expect(NON_TTY_APPLY_HELP).toContain("needs_yes: true");
+  expect(NON_TTY_APPLY_HELP).toContain("--dry-run");
+});
+
+it("summarizes skill-name collisions in one line; --verbose lists each", () => {
+  const sources = [
+    "repo",
+    "claude-code:project:.claude/skills",
+  ] as SkillCatalogResult["collisions"][number]["sources"];
+  const catalog = {
+    entries: [],
+    sources: [],
+    skipped: [],
+    truncated: false,
+    collisions: ["alpha", "beta", "gamma", "delta", "epsilon"].map((name) => ({ name, sources })),
+  } as unknown as SkillCatalogResult;
+  const brief = formatSkillCatalogSummary(catalog).filter((line) => line.startsWith("!"));
+  expect(brief).toEqual([
+    "! 5 kolisi nama skill lintas sumber (alpha, beta, gamma +2 lainnya); identitas sumber tetap dipisah. Detail: --verbose.",
+  ]);
+  const verbose = formatSkillCatalogSummary(catalog, { verbose: true }).filter((line) =>
+    line.startsWith("!"),
+  );
+  expect(verbose).toHaveLength(5);
+  expect(verbose[0]).toBe(
+    '! Kolisi nama skill "alpha" lintas sumber (repo vs claude-code:project:.claude/skills); identitas sumber tetap dipisah.',
+  );
+  const none = formatSkillCatalogSummary({ ...catalog, collisions: [] });
+  expect(none.some((line) => line.includes("kolisi"))).toBe(false);
 });

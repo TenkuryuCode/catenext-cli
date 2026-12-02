@@ -24,7 +24,7 @@ import {
 import { ProjectContextSchema } from "./project-context.js";
 
 /** Versi skema .catenext/config.yaml yang dipahami versi paket ini. */
-export const CONFIG_SCHEMA_VERSION = 1;
+export const CONFIG_SCHEMA_VERSION = 2;
 
 export {
   CONFIG_ARGV_ITEM_MAX_CHARS,

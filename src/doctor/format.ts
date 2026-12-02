@@ -7,6 +7,8 @@ export type Finding = {
   status: Status;
   message: string;
   path?: string;
+  /** Copy-ready command to inspect or repair this finding (kept only with `doctor --fix`). */
+  fix?: string;
 };
 
 export type DoctorReport = { ok: boolean; checks: Finding[]; nextFix: string };
@@ -38,5 +40,12 @@ export function formatDoctorReport(report: DoctorReport, opts: { styler?: Styler
     rows,
     { styler, header: false },
   );
-  return report.nextFix ? `${body}\n\n${report.nextFix}` : body;
+  const fixes = report.checks.filter((check) => check.fix);
+  const fixBlock = fixes.length
+    ? [
+        "Copy-paste fixes (doctor changed no config; review before running):",
+        ...fixes.map(({ id, fix }) => `  ${fix}   # ${id}`),
+      ].join("\n")
+    : "";
+  return [body, fixBlock, report.nextFix].filter(Boolean).join("\n\n");
 }

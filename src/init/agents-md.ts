@@ -1,4 +1,10 @@
 import { type ProjectContext, renderCore, renderRepoContext } from "@catenext/shared";
+import {
+  removeMarkedSection,
+  renderLayerRulesMarkdown,
+  type StackLayerSpec,
+  upsertMarkedSection,
+} from "./clean-code-baseline.js";
 
 /**
  * Blok Catenext di AGENTS.md: aturan orchestrator untuk agen utama (dibaca Claude Code,
@@ -8,6 +14,8 @@ import { type ProjectContext, renderCore, renderRepoContext } from "@catenext/sh
 export const AGENTS_MD = "AGENTS.md";
 export const BLOCK_START = "<!-- catenext:start -->";
 export const BLOCK_END = "<!-- catenext:end -->";
+export const LAYER_RULES_START = "<!-- catenext:layer-rules:start -->";
+export const LAYER_RULES_END = "<!-- catenext:layer-rules:end -->";
 
 export function renderAgentsBlock(
   context?: ProjectContext,
@@ -54,4 +62,28 @@ export function removeAgentsBlock(source: string): string | null {
   const rest = out.trim();
   if (rest === "" || rest === "# AGENTS.md") return null;
   return `${out.replace(/\s+$/, "")}\n`;
+}
+
+/** Render stack-specific clean-code layering rules block for `AGENTS.md`. */
+export function renderAgentsLayerRulesBlock(specs: readonly StackLayerSpec[]): string {
+  return [LAYER_RULES_START, renderLayerRulesMarkdown(specs), LAYER_RULES_END].join("\n");
+}
+
+/** Upsert stack-specific clean-code layering rules into `AGENTS.md` idempotently. */
+export function upsertAgentsLayerRules(
+  source: string | null,
+  specs: readonly StackLayerSpec[],
+): string {
+  return upsertMarkedSection(
+    source,
+    LAYER_RULES_START,
+    LAYER_RULES_END,
+    renderAgentsLayerRulesBlock(specs),
+    "# AGENTS.md",
+  );
+}
+
+/** Remove the managed layering-rules block from `AGENTS.md`. */
+export function removeAgentsLayerRules(source: string): string | null {
+  return removeMarkedSection(source, LAYER_RULES_START, LAYER_RULES_END, "# AGENTS.md");
 }

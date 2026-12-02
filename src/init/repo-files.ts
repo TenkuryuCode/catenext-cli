@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { ConfigError, isMissingFile } from "../core/config.js";
 import { renameWithRetry, unlinkWithRetry } from "../core/fs-retry.js";
+import { discardBackup, loadBackup, snapshotFiles } from "./file-backups.js";
 
 export interface FileEdit {
   path: string;
@@ -10,7 +11,7 @@ export interface FileEdit {
   after: string | null;
 }
 
-async function repoTarget(root: string, path: string) {
+export async function repoTarget(root: string, path: string) {
   const target = resolve(root, path);
   const rel = relative(root, target);
   if (isAbsolute(path) || !rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
@@ -55,21 +56,67 @@ export async function readRepoFile(root: string, path: string): Promise<string |
 }
 
 /**
+ * Preview file edits against current on-disk repo state without writing anything.
+ * Useful for generating diff previews on `DRAFT` scaffold tasks before human approval.
+ */
+export async function planRepoEdits(
+  root: string,
+  files: ReadonlyArray<{ path: string; content: string | null }>,
+): Promise<FileEdit[]> {
+  const resolvedRoot = resolve(root);
+  const edits: FileEdit[] = [];
+  for (const file of files) {
+    const before = await readRepoFile(resolvedRoot, file.path);
+    if (!sameIgnoringEol(before, file.content)) {
+      edits.push({ path: file.path, before, after: file.content });
+    }
+  }
+  return edits;
+}
+
+/**
  * Apply the whole plan or nothing. Every changed file is first staged to a temp file (so a
  * failure there touches no target), then renamed into place; if a later rename or delete
  * fails, already-applied files are restored to their `before` content. Refuses stale plans
  * and paths that escape the project.
  */
-export async function applyRepoEdits(root: string, edits: readonly FileEdit[]): Promise<void> {
+export interface ApplyRepoEditsOptions {
+  /** Snapshot files about to be overwritten/deleted to `.catenext/backups/<id>/` (default true). */
+  backup?: boolean;
+  /** Compare contents byte-for-byte instead of ignoring EOL differences (used by restore). */
+  exact?: boolean;
+}
+
+export interface ApplyRepoEditsResult {
+  /** Backup id for `catenext restore <id>`, or null when nothing existing was touched. */
+  backup: string | null;
+}
+
+export async function applyRepoEdits(
+  root: string,
+  edits: readonly FileEdit[],
+  options: ApplyRepoEditsOptions = {},
+): Promise<ApplyRepoEditsResult> {
   root = resolve(root);
-  const pending = edits.filter((edit) => !sameIgnoringEol(edit.before, edit.after));
+  const same = options.exact ? (a: string | null, b: string | null) => a === b : sameIgnoringEol;
+  const pending = edits.filter((edit) => !same(edit.before, edit.after));
   for (const edit of pending) {
     const onDisk = await readRepoFile(root, edit.path);
-    if (!sameIgnoringEol(onDisk, edit.before)) {
+    if (!same(onDisk, edit.before)) {
       throw new ConfigError(
         `${edit.path} berubah setelah rencana dibuat. Jalankan perintah ulang.`,
       );
     }
+  }
+  let backup: string | null = null;
+  if (options.backup !== false && pending.length > 0) {
+    const overwrite: { path: string; target: string }[] = [];
+    const created: string[] = [];
+    for (const edit of pending) {
+      if (edit.before === null) created.push(edit.path);
+      else overwrite.push({ path: edit.path, target: (await repoTarget(root, edit.path)).target });
+    }
+    backup = await snapshotFiles(root, overwrite, created);
   }
   const staged: { edit: FileEdit; target: string; mode?: number; temp?: string }[] = [];
   const cleanup = () =>
@@ -114,9 +161,49 @@ export async function applyRepoEdits(root: string, edits: readonly FileEdit[]): 
     }
     await cleanup().catch(() => undefined);
     if (failed.length > 0) throw new RollbackError(error, failed);
+    // Fully rolled back: the files are as they were, so the snapshot is redundant.
+    if (backup) await discardBackup(root, backup).catch(() => undefined);
     throw error;
   }
   await cleanup();
+  return { backup };
+}
+
+export interface RestoreBackupResult {
+  id: string;
+  /** Files written back to their backed-up content. */
+  restored: string[];
+  /** Files that already matched the backup byte-for-byte. */
+  unchanged: string[];
+  /** Files the backed-up write created; left in place. */
+  kept_created: string[];
+  /** Snapshot of the pre-restore state (undo a restore with `catenext restore <id>`). */
+  backup: string | null;
+}
+
+/** Put every file recorded in backup `id` back to its exact backed-up content. */
+export async function restoreRepoBackup(root: string, id: string): Promise<RestoreBackupResult> {
+  root = resolve(root);
+  const { manifest, contents } = await loadBackup(root, id);
+  const edits: FileEdit[] = [];
+  const unchanged: string[] = [];
+  for (const [path, data] of contents) {
+    const after = data.toString("utf8");
+    if (!Buffer.from(after, "utf8").equals(data)) {
+      throw new ConfigError(`Salinan ${path} di backup ${id} bukan teks UTF-8; pulihkan manual.`);
+    }
+    const before = await readRepoFile(root, path);
+    if (before === after) unchanged.push(path);
+    else edits.push({ path, before, after });
+  }
+  const { backup } = await applyRepoEdits(root, edits, { exact: true });
+  return {
+    id,
+    restored: edits.map((e) => e.path),
+    unchanged,
+    kept_created: manifest.created ?? [],
+    backup,
+  };
 }
 
 async function restore(entry: { edit: FileEdit; target: string; mode?: number }) {

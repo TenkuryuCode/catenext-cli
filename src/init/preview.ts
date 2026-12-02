@@ -10,11 +10,13 @@ import { checkBadge, createStyler, type Styler } from "../ui/index.js";
 import type { DriftKind, SetupDriftPlan } from "./drift.js";
 import { type FileChange, renderDiff } from "./index.js";
 import { type FileEdit, summarize } from "./maintenance.js";
-import { type PersonaSeedMode, personasForSeed } from "./seed.js";
+import { type PersonaSeedMode, personasForSeed, reconfigurePersonaAdditions } from "./seed.js";
 
 export type InitDryRunPreview = {
   personaSeed: PersonaSeedMode;
   personaAliases: string[];
+  /** Set when planned against existing personas (reconfigure): only additions are listed. */
+  mergedWithExisting?: boolean;
   stubEdits: FileEdit[];
   skipped: string[];
   skillCatalog: SkillCatalogResult;
@@ -31,6 +33,8 @@ export async function planInitDryRunPreview(opts: {
   homeDir?: string;
   useExistingConfig?: boolean;
   createOnly?: boolean;
+  /** Existing project personas; when set, plan only the merge additions. */
+  existingPersonas?: readonly { alias: string }[];
 }): Promise<InitDryRunPreview> {
   const configChange = opts.changes.find((c) => c.path === CONFIG_PATH);
   const config = configChange
@@ -39,7 +43,10 @@ export async function planInitDryRunPreview(opts: {
       ? await readConfig(opts.root).catch(() => null)
       : null;
   const stack = config?.stack ?? opts.stack;
-  const personas = personasForSeed(opts.personaSeed, stack).map((p) => ({
+  const seeded = opts.existingPersonas
+    ? reconfigurePersonaAdditions(opts.personaSeed, stack, opts.existingPersonas)
+    : personasForSeed(opts.personaSeed, stack);
+  const personas = seeded.map((p) => ({
     ...p,
     scope: "project" as const,
   }));
@@ -65,6 +72,7 @@ export async function planInitDryRunPreview(opts: {
   return {
     personaSeed: opts.personaSeed,
     personaAliases: personas.map((p) => p.alias),
+    ...(opts.existingPersonas ? { mergedWithExisting: true } : {}),
     stubEdits: sub.edits,
     skipped: sub.skipped,
     skillCatalog,
@@ -108,6 +116,38 @@ export function renderSetupDriftPlan(
   return lines;
 }
 
+/** Help text for setup commands that refuse to write without a TTY or `--yes`. */
+export const NON_TTY_APPLY_HELP = `
+Tanpa terminal interaktif (CI, pipe, agen) dan tanpa --yes, tidak ada file yang ditulis:
+peringatan dicetak di awal keluaran (stderr) dan exit code bernilai 1.
+--json tetap menulis JSON valid ke stdout (applied: false, needs_yes: true).
+--dry-run hanya menampilkan rencana dan keluar 0 bila tidak ada temuan yang perlu --fix.`;
+
+/**
+ * Warning printed before any plan output when a non-TTY run would change files
+ * but `--yes` is missing, so it is never buried below the plan.
+ */
+export function nonTtyApplyWarning(changeCount: number): string {
+  return `! Tidak ada yang ditulis: ${changeCount} file akan berubah, tetapi tanpa terminal interaktif perlu --yes untuk menerapkan (atau --dry-run untuk pratinjau).`;
+}
+
+/** Full example command shown by reconfigure errors (`<slice>` when unknown). */
+export const RECONFIGURE_EXAMPLE = (slice = "<slice>"): string =>
+  `catenext init --reconfigure ${slice} --answers .catenext/init-answers.yaml`;
+
+const SETUP_ACTION_LABEL = { create: "dibuat", update: "diubah", delete: "dihapus" } as const;
+
+/** Human line for one planned setup file; JSON keeps the English `action` value. */
+export function formatSetupFileLine(file: {
+  readonly path: string;
+  readonly action: string;
+  readonly token_delta: number;
+}): string {
+  const label = SETUP_ACTION_LABEL[file.action as keyof typeof SETUP_ACTION_LABEL] ?? file.action;
+  const delta = `${file.token_delta >= 0 ? "+" : ""}${file.token_delta}`;
+  return `${label} ${file.path} (${delta} perkiraan token)`;
+}
+
 /** Setup preview never emits raw existing or generated file content. */
 export function setupFileSummary(edits: readonly FileEdit[]) {
   return edits.map(({ path, before, after }) => ({
@@ -120,12 +160,19 @@ export function setupFileSummary(edits: readonly FileEdit[]) {
 export function formatInitDryRunPreview(
   preview: InitDryRunPreview,
   styler: Styler = createStyler(),
+  options: { readonly verbose?: boolean } = {},
 ): string[] {
   const lines: string[] = [];
   lines.push("");
   lines.push(styler.bold("(dry-run) SQLite seed (tidak ditulis):"));
   if (preview.personaSeed === "none") {
     lines.push(`  ${checkBadge("warn", styler)} personas: (lewati)`);
+  } else if (preview.mergedWithExisting) {
+    lines.push(
+      preview.personaAliases.length > 0
+        ? `  ${checkBadge(true, styler)} persona baru: ${preview.personaAliases.join(", ")}`
+        : `  ${checkBadge(true, styler)} personas: (tidak ada persona baru)`,
+    );
   } else {
     lines.push(
       preview.personaAliases.length > 0
@@ -152,10 +199,10 @@ export function formatInitDryRunPreview(
     );
   }
 
-  const skillLines = formatSkillCatalogSummary(preview.skillCatalog);
+  const skillLines = formatSkillCatalogSummary(preview.skillCatalog, options);
   if (skillLines.length > 0) {
     lines.push("");
-    lines.push(styler.bold("(dry-run) Skills:"));
+    lines.push(styler.bold("(dry-run) Skill:"));
     for (const line of skillLines) {
       lines.push(`  ${line}`);
     }

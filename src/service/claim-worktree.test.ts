@@ -394,7 +394,7 @@ it("reuses the unmerged revision's reserved branch, but starts a DONE revision f
         files_modified: ["task.txt"],
         key_decisions: [],
         notes_for_next_agent: "Fixture notes",
-        verification_command: "echo verify",
+        verification_command: "echo verify: 1 passed, 0 failed",
         git_branch: branch,
         last_commit_hash: head,
       },
@@ -496,7 +496,7 @@ async function epicHandoffFixture() {
     files_modified: ["task.txt"],
     key_decisions: [],
     notes_for_next_agent: "Fixture handoff",
-    verification_command: "echo verify",
+    verification_command: "echo verify: 1 passed, 0 failed",
     git_branch: branch,
     last_commit_hash: sha,
   };

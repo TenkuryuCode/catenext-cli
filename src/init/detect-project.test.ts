@@ -390,5 +390,40 @@ describe("detectProject", () => {
       JSON.stringify({ devDependencies: { vitest: "*" }, scripts: { test: "vitest run" } }),
     );
     expect((await inspectContextInputs(jestDir)).fingerprint).not.toBe(before.fingerprint);
+
+    // Detects web (vitest + playwright), extension (wxt), and apk (flutter) projects
+    const extDir = join(scratch, "ext-wxt");
+    await mkdir(extDir);
+    await writeFile(join(extDir, "pnpm-lock.yaml"), "");
+    await writeFile(
+      join(extDir, "package.json"),
+      JSON.stringify({
+        devDependencies: { wxt: "*", vitest: "*", "@playwright/test": "*" },
+        scripts: { lint: "eslint .", test: "vitest run", build: "wxt build" },
+      }),
+    );
+    expect(await detectProject(extDir)).toMatchObject({
+      ecosystems: ["node"],
+      package_manager: "pnpm",
+      stack: expect.arrayContaining(["wxt"]),
+      commands: {
+        lint: ["pnpm", "run", "lint"],
+        test: ["pnpm", "run", "test"],
+        build: ["pnpm", "run", "build"],
+      },
+    });
+
+    const flutterDir = join(scratch, "apk-flutter");
+    await mkdir(flutterDir);
+    await writeFile(join(flutterDir, "pubspec.yaml"), "name: app\n");
+    expect(await detectProject(flutterDir)).toMatchObject({
+      ecosystems: ["dart"],
+      package_manager: "flutter",
+      commands: {
+        lint: ["flutter", "analyze"],
+        test: ["flutter", "test"],
+        build: ["flutter", "build", "apk", "--debug"],
+      },
+    });
   });
 });

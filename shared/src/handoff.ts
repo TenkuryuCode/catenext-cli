@@ -76,3 +76,25 @@ export function estimateHandoffTokens(h: {
 }): number {
   return estimateTokens(JSON.stringify(h));
 }
+
+/**
+ * Bukti verifikasi handoff: `verification_command` wajib memuat ringkasan hasil test nyata
+ * (angka lulus/gagal), bukan sekadar nama perintah. Contoh valid:
+ * "pnpm --filter catenext test: 42 passed, 0 failed" atau "Tests 12 passed (12)".
+ */
+const COUNT_THEN_WORD =
+  /(?:^|[^\p{L}\p{N}])\d+\s*(?:tests?\s+|tes\s+)?(?:passed|passing|pass|ok|lulus|failed|failing|fail|gagal|skipped|errors?)(?![\p{L}\p{N}])/iu;
+const WORD_THEN_COUNT =
+  /(?:^|[^\p{L}\p{N}])(?:passed|passing|pass|lulus|failed|failing|fail|gagal|tests?|tes)\s*[:=]\s*\d+/iu;
+
+/** `null` bila `verification_command` memuat ringkasan test nyata; selain itu pesan alasan. */
+export function handoffVerifyEvidenceIssue(value: string | null | undefined): string | null {
+  const text = value?.trim() ?? "";
+  if (!text) {
+    return "--verify / verification_command wajib: sertakan perintah dan ringkasan hasil test nyata, mis. 'pnpm test: 42 passed, 0 failed'.";
+  }
+  if (!COUNT_THEN_WORD.test(text) && !WORD_THEN_COUNT.test(text)) {
+    return "verification_command harus memuat ringkasan hasil test nyata dengan jumlah lulus/gagal, mis. 'pnpm test: 42 passed, 0 failed'; nama perintah saja tidak cukup.";
+  }
+  return null;
+}

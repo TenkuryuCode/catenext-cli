@@ -3,6 +3,7 @@ import {
   estimateHandoffTokens,
   HANDOFF_LIMITS,
   HandoffSummarySchema,
+  handoffVerifyEvidenceIssue,
   PullRequestRefSchema,
   PullRequestUrlSchema,
 } from "../index.js";
@@ -133,5 +134,24 @@ describe("PullRequestUrlSchema & PullRequestRefSchema", () => {
       base_branch: "main",
       head_sha,
     });
+  });
+});
+
+describe("handoffVerifyEvidenceIssue", () => {
+  it.each([null, undefined, "", "   ", "pnpm test", "npx vitest run", "lulus", "ok"])(
+    "menolak bukti verifikasi kosong atau tanpa angka hasil test: %j",
+    (value) => {
+      expect(handoffVerifyEvidenceIssue(value)).toEqual(expect.any(String));
+    },
+  );
+
+  it.each([
+    "pnpm test: 42 passed, 0 failed",
+    "vitest run: Tests 12 passed (12)",
+    "pytest -q: 5 passed, 1 skipped",
+    "go test ./...: lulus=8 gagal=0",
+    "pnpm test: 10 tes lulus",
+  ])("menerima ringkasan hasil test nyata: %s", (value) => {
+    expect(handoffVerifyEvidenceIssue(value)).toBeNull();
   });
 });

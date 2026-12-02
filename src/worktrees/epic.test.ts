@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { epicIntegrationBranch, epicTaskBranch } from "@catenext/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -121,6 +121,25 @@ describe("ensureEpicWorktree", () => {
       ensureEpicWorktree(root, { config, epicId: other, baseBranch: "main", path }),
     ).rejects.toThrow(/not managed/);
   });
+
+  it("refuses missing local base branch or base branch mismatch on reuse with fix suggestion", async () => {
+    const { dir, root } = await harness.initGitRepo();
+    await expect(
+      ensureEpicWorktree(root, {
+        config,
+        epicId: EPIC,
+        baseBranch: "missing-base",
+        path: join(dir, "missing"),
+      }),
+    ).rejects.toThrow(/does not exist locally.*git fetch origin missing-base:missing-base/i);
+
+    const path = join(dir, "epic");
+    await ensureEpicWorktree(root, { config, epicId: EPIC, baseBranch: "main", path });
+    git(root, "branch", "develop");
+    await expect(
+      ensureEpicWorktree(root, { config, epicId: EPIC, baseBranch: "develop", path }),
+    ).rejects.toThrow(/base branch mismatch.*expected "main".*got "develop"/i);
+  });
 });
 
 describe("assertCleanCheckout", () => {
@@ -224,6 +243,40 @@ describe("parkEpicCheckout", () => {
     ).rejects.toMatchObject({ code: "integration_moved" });
     expect(git(path, "branch", "--show-current")).toBe(taskBranch);
     expect(git(path, "rev-parse", "HEAD")).toBe(sha);
+  });
+
+  it("refuses handoff SHA mismatch and symlinked dependency dirs with fix suggestions", async () => {
+    const { dir, path } = await setup();
+    const taskBranch = epicTaskBranch(EPIC, TASK_A);
+    const start = await switchToNewTaskBranch(path, { taskBranch, integrationBranch: INTEG });
+    const sha = await commitFile(path, "task.txt", "work\n");
+
+    const mismatch = await errorOf(
+      parkEpicCheckout(path, {
+        taskBranch,
+        integrationBranch: INTEG,
+        handoffSha: start,
+        beforeSwitch: async () => {},
+      }),
+    );
+    expect(mismatch.code).toBe("handoff_head_mismatch");
+    expect(mismatch.message).toContain(start.slice(0, 8));
+    expect(mismatch.message).toContain(sha.slice(0, 8));
+    expect(mismatch.message).toContain(`re-run handoff with ${sha}`);
+
+    const external = join(dir, "ext-deps");
+    await mkdir(external);
+    await symlink(external, join(path, "node_modules"));
+    const symErr = await errorOf(
+      parkEpicCheckout(path, {
+        taskBranch,
+        integrationBranch: INTEG,
+        handoffSha: sha,
+        beforeSwitch: async () => {},
+      }),
+    );
+    expect(symErr.code).toBe("setup_failed");
+    expect(symErr.message).toMatch(/node_modules.*symlink.*rm node_modules/i);
   });
 });
 
@@ -404,6 +457,26 @@ describe("integrateTaskSha", () => {
     expect(await integrationTipStatus(root, merged.integration_sha, i0, ha)).toBe("recovered");
     expect(await integrationTipStatus(root, i0, i0, undefined)).toBe("expected");
     expect(await integrationTipStatus(root, foreign, i0, ha)).toBe("moved");
+  });
+
+  it("rejects manual fast-forward on integration branch with recovery guidance", async () => {
+    const { root, a, ha, hb } = await twoTasks();
+    const i0 = git(root, "rev-parse", INTEG);
+    git(root, "update-ref", `refs/heads/${INTEG}`, hb, i0);
+    expect(await integrationTipStatus(root, hb, i0, ha)).toBe("moved");
+    const err = await errorOf(
+      integrateTaskSha(root, {
+        integrationBranch: INTEG,
+        taskBranch: a,
+        sha: ha,
+        message: "a",
+        expectedIntegrationSha: i0,
+      }),
+    );
+    expect(err.code).toBe("integration_moved");
+    expect(err.message).toContain(INTEG);
+    expect(err.message).toContain(i0);
+    expect(err.message).toMatch(/restore.*git update-ref/i);
   });
 
   it("rejects tip mismatch", async () => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderOrchestratorStub, renderSubagent } from "../../agents/subagents.js";
+import { generateStackPersonas } from "../../init/seed.js";
 import { adel } from "../test-helpers.js";
 import { inspectClaudeStubDrift, stubDriftIssues } from "./verify.js";
 
@@ -75,5 +76,31 @@ describe("claude-code stub drift", () => {
     expect(orch).toContain("code_map");
     expect(orch).toContain("scope_files");
     expect(orch).toContain("GRAPH_HINTS");
+  });
+
+  it("stack-generated personas render drift-free Claude Code stubs with clean-code rules", async () => {
+    const stackPersonas = generateStackPersonas({
+      targets: ["web", "api", "apk"],
+      stack: ["nextjs", "hono", "expo"],
+      layout: "monorepo",
+    }).map((p) => ({ ...p, scope: "project" as const }));
+    const stackCtx = { stack: ["nextjs", "hono", "expo"], personas: stackPersonas };
+    const files: Record<string, string> = {
+      "orchestrator.md": renderOrchestratorStub(stackCtx, "claude-code"),
+    };
+    let cliVersion: string | undefined;
+    for (const p of stackPersonas) {
+      const md = renderSubagent(p, stackCtx, "claude-code");
+      expect(md).toMatch(/^<!-- catenext:version \S+ body:[0-9a-f]{12} -->$/m);
+      cliVersion ??= md.match(/catenext:version (\S+)/)?.[1];
+      files[`${p.alias}.md`] = md;
+    }
+    const dir = await fixture(files);
+    const line = await inspectClaudeStubDrift(
+      dir,
+      stackPersonas.map((p) => ({ alias: p.alias, role: p.role })),
+      cliVersion,
+    );
+    expect(line?.ok).toBe(true);
   });
 });

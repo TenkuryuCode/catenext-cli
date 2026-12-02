@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { type PlatformId, SUPPORTED_PLATFORMS } from "@catenext/shared";
+import { checkConfigCompatibility, type PlatformId, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import {
   ENTRY_MARKER,
   MASTER_MARKER,
@@ -12,6 +12,7 @@ import { catenextSubagentFiles, generatorVersion, SUBAGENT_DIRS } from "../agent
 import { CONFIG_PATH, configuredPlatforms, parseConfig, stateFilePath } from "../core/config.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
 import { AGENTS_MD, BLOCK_START, removeAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
+import { assertFolderMapPersonas, readProjectPersonas } from "./answers.js";
 import {
   claudeTrustReminder,
   planClaudeSettings,
@@ -70,6 +71,12 @@ export async function planSync(opts: {
   const root = resolve(opts.root);
   const configBefore = await readRepoFile(root, CONFIG_PATH);
   const config = parseConfig(configBefore ?? "");
+  // folder_map owners must be registered personas; refuse before planning any write.
+  const folderMap = config.project_context?.folder_map ?? [];
+  if (folderMap.length) {
+    const known = await readProjectPersonas(root, config);
+    if (known?.length) assertFolderMapPersonas(folderMap, known, `${CONFIG_PATH} folder_map`);
+  }
   const previous = configuredPlatforms(config);
   const platforms = opts.platforms ?? previous;
   const configured = new Set(previous);
@@ -83,6 +90,14 @@ export async function planSync(opts: {
   };
   if (platforms.includes("windsurf"))
     findings.push({ level: "warn", message: WINDSURF_UNSUPPORTED });
+  const compat = checkConfigCompatibility(config.schema_version);
+  if (!compat.ok && compat.reason === "too_old") {
+    if (opts.fix) {
+      add(CONFIG_PATH, configBefore, updateConfig(configBefore ?? "", {}));
+    } else {
+      findings.push({ level: "warn", message: compat.message });
+    }
+  }
   const failed = new Set<PlatformId>();
   for (const adapter of await selectedAdapters(root, platforms)) {
     try {
@@ -328,8 +343,9 @@ export async function planRemove(opts: {
   return edits;
 }
 
-export async function applyFileEdits(root: string, edits: FileEdit[]): Promise<void> {
-  await applyRepoEdits(root, edits);
+/** Apply edits atomically; returns the backup id of overwritten/deleted files (or null). */
+export async function applyFileEdits(root: string, edits: FileEdit[]): Promise<string | null> {
+  return (await applyRepoEdits(root, edits)).backup;
 }
 
 export function summarize(edits: FileEdit[]): string[] {

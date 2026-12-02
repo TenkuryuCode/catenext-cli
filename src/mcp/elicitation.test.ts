@@ -122,7 +122,7 @@ async function setupProject(mode: "terminal" | "chat" = "chat") {
       git_branch: "feat/demo",
       last_commit_hash: "1234567",
       key_decisions: ["Done"],
-      verification_command: "pnpm test",
+      verification_command: "pnpm test: 10 passed, 0 failed",
       notes_for_next_agent: "Done",
       files_modified: ["src/a.ts"],
     },

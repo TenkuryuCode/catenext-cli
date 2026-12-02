@@ -143,7 +143,7 @@ describe("LocalService bounded epic runs", () => {
       handoff_summary: {
         files_modified: [file],
         key_decisions: ["Scoped"],
-        verification_command: "pnpm test",
+        verification_command: "pnpm test: 4 passed, 0 failed",
         notes_for_next_agent: "Done",
         git_branch: runBranch(epic, task),
         last_commit_hash: head,
@@ -551,5 +551,46 @@ describe("LocalService bounded epic runs", () => {
     expect(viewOut).toContain("IN_PROGRESS");
     expect(viewOut).toContain("1234567");
     expect(viewOut).not.toContain("\u001b[");
+  });
+
+  it("rejects missing base branch and stale tasks with clear fix suggestions", async () => {
+    const { epic, id } = await planEpic([
+      {
+        ref: "a",
+        title: "A",
+        prompt_instruction: "A",
+        persona: "be",
+        scope_files: ["src/a.ts"],
+        verify_command: "pnpm test",
+      },
+      {
+        ref: "b",
+        title: "B",
+        prompt_instruction: "B",
+        persona: "fe",
+        scope_files: ["src/b.ts"],
+        verify_command: "pnpm test",
+      },
+    ]);
+    await expect(
+      service.epicRun(epic, { action: "preview", base: "no-such-branch", check: "pnpm test" }),
+    ).rejects.toMatchObject({
+      code: "run_plan",
+      message: expect.stringMatching(/no-such-branch.*does not exist locally.*git fetch origin/i),
+    });
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(service.stateFile);
+    try {
+      db.prepare("UPDATE tasks SET stale = 1 WHERE id = ?").run(id("a"));
+    } finally {
+      db.close();
+    }
+    await expect(
+      service.epicRun(epic, { action: "preview", base: "main", check: "pnpm test" }),
+    ).rejects.toMatchObject({
+      code: "run_plan",
+      message: expect.stringMatching(/stale flag.*--clear-stale/i),
+    });
   });
 });

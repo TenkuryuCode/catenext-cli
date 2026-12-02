@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatenextConfigSchema, ClaimTaskOutput } from "@catenext/shared";
 import { afterEach, expect, it } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { checkClaimBase } from "./claim-base-check.js";
+import { checkClaimBase, checkEpicPreflight } from "./claim-base-check.js";
 import { LocalService } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -193,4 +193,78 @@ it("B5: secret-looking branch name is redacted in message and default_branch", a
   expect(warning?.default_branch).not.toContain(token);
   expect(warning?.message).toContain("[REDACTED");
   expect(warning?.message.length).toBeLessThanOrEqual(240);
+});
+
+it("B7: checkEpicPreflight passes on clean epic state and catches all 5 traps with fixes", async () => {
+  const { dir, root } = await fixture();
+  const baseSha = git(root, "rev-parse", "main").trim();
+  const integBranch = "catenext/epic-1/integration";
+  const taskBranch = "catenext/epic-1/task-1";
+  git(root, "branch", integBranch, baseSha);
+  const wt = join(dir, "epic-wt");
+  git(root, "worktree", "add", "-b", taskBranch, wt, integBranch);
+  git(wt, "commit", "--allow-empty", "-m", "task commit");
+  const headSha = git(wt, "rev-parse", "HEAD").trim();
+
+  // Passing case: no issues.
+  await expect(
+    checkEpicPreflight({
+      root,
+      worktreePath: wt,
+      baseBranch: "main",
+      expectedBaseBranch: "main",
+      taskBranch,
+      handoffSha: headSha,
+      integrationBranch: integBranch,
+      expectedIntegrationSha: baseSha,
+      taskStale: false,
+    }),
+  ).resolves.toEqual([]);
+
+  // All 5 traps triggered:
+  // 1) base_branch mismatch
+  // 2) dependency_symlink (vendor symlink)
+  // 3) handoff_head_mismatch (stale handoff SHA)
+  // 4) manual_fast_forward (integration fast-forwarded to a foreign commit)
+  // 5) stale_flag (taskStale + staleCliFlags)
+  const extDeps = join(dir, "ext-vendor");
+  await mkdir(extDeps);
+  await symlink(extDeps, join(wt, "vendor"));
+  const foreignFf = git(
+    root,
+    "commit-tree",
+    "-p",
+    baseSha,
+    "-m",
+    "manual-ff",
+    `${baseSha}^{tree}`,
+  ).trim();
+  git(root, "update-ref", `refs/heads/${integBranch}`, foreignFf, baseSha);
+
+  const issues = await checkEpicPreflight({
+    root,
+    worktreePath: wt,
+    baseBranch: "develop",
+    expectedBaseBranch: "main",
+    taskBranch,
+    handoffSha: baseSha,
+    integrationBranch: integBranch,
+    expectedIntegrationSha: baseSha,
+    taskStale: true,
+    taskId: "task-1",
+    staleCliFlags: ["--create-worktree"],
+  });
+
+  expect(issues.map((i) => i.trap)).toEqual([
+    "base_branch",
+    "dependency_symlink",
+    "handoff_head_mismatch",
+    "manual_fast_forward",
+    "stale_flag",
+    "stale_flag",
+  ]);
+  for (const issue of issues) {
+    expect(issue.message.length).toBeGreaterThan(10);
+    expect(issue.fix.length).toBeGreaterThan(10);
+  }
 });

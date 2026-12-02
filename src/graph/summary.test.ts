@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CatenextConfigSchema, GraphSummaryOutput } from "@catenext/shared";
+import { CatenextConfigSchema, GraphNeighborsOutput, GraphSummaryOutput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { indexProjectGraph } from "../db/graph-index.js";
+import { indexProjectGraph, queryGraphNeighbors } from "../db/graph-index.js";
 import {
   groupForPath,
   renderArchitectureMarkdown,
@@ -335,5 +335,86 @@ describe("renderArchitectureMarkdown", () => {
     expect(md).toContain(
       "> Warning: local code graph index is stale (modified_files). Run `catenext index` to refresh.",
     );
+  });
+});
+
+describe("indexed file count consistency", () => {
+  async function seed() {
+    await mkdir(join(ctx.root, "src/lib"), { recursive: true });
+    await mkdir(join(ctx.root, "tools"), { recursive: true });
+    await writeFile(
+      join(ctx.root, "src/lib/a.ts"),
+      'import { b } from "./b.js";\nexport const a = b;\n',
+    );
+    await writeFile(join(ctx.root, "src/lib/b.ts"), "export const b = 1;\n");
+    await writeFile(
+      join(ctx.root, "src/lib/a.test.ts"),
+      'import { a } from "./a.js";\nexport const t = a;\n',
+    );
+    await writeFile(join(ctx.root, "tools/run.ts"), "export const run = 1;\n");
+    return indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+  }
+
+  it("explains the gap between `catenext index` files and graph_summary totals", async () => {
+    const indexed = await seed();
+    expect(indexed.files).toBe(4);
+
+    const summary = summarizeProjectGraph(ctx.dbPath, ctx.projectId);
+    expect(GraphSummaryOutput.parse(summary)).toEqual(summary);
+    expect(summary.totals.files).toBe(3);
+    expect(summary.coverage).toMatchObject({
+      indexed_files: indexed.files,
+      excluded_tests: 1,
+      excluded_by_prefix: 0,
+    });
+    expect(summary.coverage?.note).toContain("1 test files");
+
+    const withTests = summarizeProjectGraph(ctx.dbPath, ctx.projectId, { include_tests: true });
+    expect(withTests.totals.files).toBe(indexed.files);
+    expect(withTests.coverage).toEqual({
+      indexed_files: 4,
+      excluded_tests: 0,
+      excluded_by_prefix: 0,
+    });
+
+    const scoped = summarizeProjectGraph(ctx.dbPath, ctx.projectId, { prefix: "src" });
+    const c = scoped.coverage;
+    expect(c).toMatchObject({ excluded_tests: 1, excluded_by_prefix: 1 });
+    expect(scoped.totals.files + (c?.excluded_tests ?? 0) + (c?.excluded_by_prefix ?? 0)).toBe(
+      c?.indexed_files,
+    );
+    expect(c?.note).toContain('outside prefix "src"');
+  });
+
+  it("graph_neighbors flags folder paths as non-file nodes with suggestions", async () => {
+    await seed();
+    for (const folder of ["src/lib", "src/lib/", "./src/lib"]) {
+      const out = queryGraphNeighbors(ctx.dbPath, ctx.projectId, { path: folder });
+      expect(GraphNeighborsOutput.parse(out)).toEqual(out);
+      expect(out.edges).toEqual([]);
+      expect(out.missing).toHaveLength(1);
+      expect(out.missing?.[0]).toMatchObject({ path: folder, reason: "directory" });
+      expect(out.missing?.[0]?.message).toContain("not a file node");
+      expect(out.missing?.[0]?.suggestions).toEqual([
+        "src/lib/a.test.ts",
+        "src/lib/a.ts",
+        "src/lib/b.ts",
+      ]);
+    }
+
+    const typo = queryGraphNeighbors(ctx.dbPath, ctx.projectId, { path: "lib/b.ts" });
+    expect(typo.missing?.[0]).toMatchObject({
+      reason: "not_indexed",
+      suggestions: ["src/lib/b.ts"],
+    });
+
+    const mixed = queryGraphNeighbors(ctx.dbPath, ctx.projectId, {
+      paths: ["src/lib/a.ts", "tools"],
+    });
+    expect(mixed.edges.length).toBeGreaterThan(0);
+    expect(mixed.missing?.map((m) => [m.path, m.reason])).toEqual([["tools", "directory"]]);
+
+    const ok = queryGraphNeighbors(ctx.dbPath, ctx.projectId, { path: "src/lib/a.ts" });
+    expect(ok.missing).toBeUndefined();
   });
 });

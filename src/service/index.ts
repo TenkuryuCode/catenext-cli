@@ -25,6 +25,15 @@ import {
 } from "../db/task-events.js";
 import { type EpicRun, epicRunAction, previewRun, readRun, saveRun } from "../epic-run/index.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
+import {
+  type ApprovalCardHeader,
+  formatTestScopedCard,
+  resolveTestScopedArgv,
+  runTestScoped,
+  type TestScopedResult,
+  type TestScopedRunner,
+} from "../review/test-scoped.js";
+import { resolveRepoDefaultBranch } from "../review/workflow.js";
 import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { approvalSnapshot, type PendingApprovalCard } from "./brief.js";
 import { callServiceTool } from "./call-tool.js";
@@ -33,11 +42,18 @@ import { ensureSeed } from "./context.js";
 import {
   archiveDoneEpics,
   archiveEpic,
+  createRoadmapFromIdea,
+  deleteEpic,
+  type FeatureRoadmapInput,
+  type FeatureRoadmapResult,
   gcProjectService,
   getEpicSummary,
+  type RoadmapScopeChangeInput,
+  type RoadmapScopeChangeResult,
   restoreEpic,
   saveEpicSummary,
   updateEpic,
+  updateRoadmapOnScopeChange,
 } from "./epic.js";
 import {
   grantPermission,
@@ -54,8 +70,30 @@ import {
 } from "./types.js";
 import { LocalWorkflow } from "./workflow.js";
 
+export type {
+  FeatureRoadmapInput,
+  FeatureRoadmapResult,
+  RoadmapScopeChangeInput,
+  RoadmapScopeChangeResult,
+} from "./epic.js";
 export type { ReadTaskEventsOptions, TaskEventRecord };
 export { LocalServiceError };
+
+export interface ReviewTestScopedOptions {
+  sha?: string;
+  base?: string;
+  cmd?: readonly string[];
+  setup?: boolean;
+  timeoutS?: number;
+  keep?: boolean;
+  runner?: TestScopedRunner;
+}
+
+export interface ReviewTestScopedReport {
+  card: ApprovalCardHeader;
+  result: TestScopedResult;
+  approval_card: string[];
+}
 
 /** Shared local orchestration boundary for standalone CLI and MCP processes. */
 export class LocalService {
@@ -91,6 +129,14 @@ export class LocalService {
     return typeof rt === "function" ? rt() : rt;
   }
 
+  getConfig(): CatenextConfig {
+    return this.config;
+  }
+
+  getRepoRoot(): string {
+    return this.repoRoot;
+  }
+
   /** Read-only pre-check for `catenext task|review approve`; never registered as an MCP tool. */
   async approvalPreview(taskId: string, action: ApprovalAction) {
     if (this.caller !== "human")
@@ -110,6 +156,85 @@ export class LocalService {
         this.resolveRuntime(),
       ).approvalPreview(taskId, action),
     );
+  }
+
+  /**
+   * Orchestrator / human host: run `test_scoped` on the task's handoff SHA in a clean detached
+   * worktree (outside SQLite locks) and format the `APPROVAL NEEDED` card with SHA, diff, and
+   * test summary. Never approves or mutates task state.
+   */
+  async reviewTestScoped(
+    taskId: string,
+    opts: ReviewTestScopedOptions = {},
+  ): Promise<ReviewTestScopedReport> {
+    if (this.caller !== "human")
+      fail("human_approval_required", "test_scoped preview requires a trusted local host.");
+    if (!IdSchema.safeParse(taskId).success)
+      fail("invalid_input", "task_id harus UUID task yang valid.");
+    const loaded = await this.store.read(this.config.project_id, (project, db) => {
+      const task =
+        project.tasks.find((t) => t.id === taskId) ??
+        fail("not_found", "Task tidak ditemukan di proyek ini.");
+      if (task.archived_at) fail("already_archived", "Restore epic before reviewing task.");
+      if (!task.handoff) {
+        fail("invalid_transition", "Task belum memiliki handoff untuk menjalankan test_scoped.");
+      }
+      const sha = task.review?.ref.head_sha ?? task.handoff.last_commit_hash;
+      if (opts.sha !== undefined && opts.sha !== sha) {
+        fail("stale_commit", "SHA handoff sudah berubah; muat ulang kartu review terbaru.");
+      }
+      const baseBranch =
+        opts.base ??
+        task.review?.ref.base_branch ??
+        task.handoff.pull_request?.base_branch ??
+        task.branch?.base_branch ??
+        resolveRepoDefaultBranch(this.repoRoot);
+      const snapshot =
+        task.status === "NEEDS_REVIEW"
+          ? approvalSnapshot(db, this.config.project_id, task, "approve")
+          : undefined;
+      const card: ApprovalCardHeader = {
+        task_id: task.id,
+        title: task.title,
+        status: task.status,
+        ...(snapshot ? { snapshot } : {}),
+        branch: task.handoff.git_branch,
+        verification_command: task.handoff.verification_command,
+      };
+      return {
+        card,
+        sha,
+        baseBranch,
+        handoffFiles: [...task.handoff.files_modified],
+        ...(task.scope_files ? { scopeFiles: [...task.scope_files] } : {}),
+      };
+    });
+    const argv = resolveTestScopedArgv(this.config, opts.cmd);
+    if (!argv?.length) {
+      fail(
+        "invalid_input",
+        "Perintah test_scoped tidak ditemukan: isi project_context.commands.test_scoped atau pakai --cmd.",
+      );
+    }
+    const result = await runTestScoped({
+      repoRoot: this.repoRoot,
+      sha: loaded.sha,
+      baseBranch: loaded.baseBranch,
+      argv,
+      handoffFiles: loaded.handoffFiles,
+      ...(loaded.scopeFiles ? { scopeFiles: loaded.scopeFiles } : {}),
+      taskId,
+      config: this.config,
+      ...(opts.setup !== undefined ? { setup: opts.setup } : {}),
+      ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
+      ...(opts.keep !== undefined ? { keep: opts.keep } : {}),
+      ...(opts.runner ? { runner: opts.runner } : {}),
+    });
+    return {
+      card: loaded.card,
+      result,
+      approval_card: formatTestScopedCard(loaded.card, result),
+    };
   }
 
   /**
@@ -244,12 +369,43 @@ export class LocalService {
       };
     }
     const freshConfig = await this.assertChatApprovalEnabled();
+    return await this.runDecisionTransaction(freshConfig, { ...input, decision: input.decision });
+  }
+
+  /**
+   * Local human-host decision (used by `catenext ui` on loopback with CSRF & snapshot checks).
+   * Never callable from `agent` MCP context.
+   */
+  async applyHumanDecision(input: {
+    taskId: string;
+    action: ApprovalAction;
+    ifSnapshot: string;
+    decision: "approve" | "revise";
+    feedback?: string;
+    runtime?: RuntimeContext;
+  }): Promise<ApprovalCardOutcome> {
+    if (this.caller !== "human")
+      fail("human_approval_required", "Approval requires a trusted local human host.");
+    const freshConfig = await readConfig(this.repoRoot);
+    return await this.runDecisionTransaction(freshConfig, input);
+  }
+
+  private async runDecisionTransaction(
+    freshConfig: CatenextConfig,
+    input: {
+      taskId: string;
+      action: ApprovalAction;
+      ifSnapshot: string;
+      decision: "approve" | "revise";
+      feedback?: string;
+      runtime?: RuntimeContext;
+    },
+  ): Promise<ApprovalCardOutcome> {
     const feedback =
       input.decision === "revise" ? scrubText(input.feedback?.trim() ?? "") : undefined;
     if (input.decision === "revise" && (!feedback || feedback.length < 5)) {
       fail("invalid_input", "Feedback revisi minimal 5 karakter.");
     }
-    const decision = input.decision;
     const existed = existsSync(this.stateFile);
     const { outcome, approval } = await this.store.transaction(
       freshConfig.project_id,
@@ -270,7 +426,7 @@ export class LocalService {
           taskId: input.taskId,
           action: input.action,
           ifSnapshot: input.ifSnapshot,
-          decision,
+          decision: input.decision,
           feedback,
           runtime: input.runtime ?? this.resolveRuntime(),
         });
@@ -407,6 +563,10 @@ export class LocalService {
     return updateEpic(this.ctx, epicId, input);
   }
 
+  async deleteEpic(epicId: string) {
+    return deleteEpic(this.ctx, epicId);
+  }
+
   async getEpicSummary(epicId: string) {
     return getEpicSummary(this.ctx, epicId);
   }
@@ -444,6 +604,16 @@ export class LocalService {
 
   async setTaskDependencies(taskId: string, input: z.input<typeof SetDependenciesInput>) {
     return setTaskDependencies(this.ctx, taskId, input);
+  }
+
+  async createRoadmapFromIdea(input: FeatureRoadmapInput): Promise<FeatureRoadmapResult> {
+    return createRoadmapFromIdea(this.ctx, input);
+  }
+
+  async updateRoadmapOnScopeChange(
+    input: RoadmapScopeChangeInput,
+  ): Promise<RoadmapScopeChangeResult> {
+    return updateRoadmapOnScopeChange(this.ctx, input);
   }
 
   async callTool<K extends McpToolName>(

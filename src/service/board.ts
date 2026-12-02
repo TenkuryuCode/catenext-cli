@@ -12,6 +12,14 @@ function isDoneEpicCounts(counts: Record<string, number>): boolean {
   return total > 0 && (counts.DONE ?? 0) === total;
 }
 
+/**
+ * Empty state: tanpa filter task/status dan tanpa baris task terlihat. Pada mode compact,
+ * repo & persona terdaftar tetap dikirim agar board kosong tidak tampak seperti data hilang.
+ */
+export function isEmptyBoardQuery(input: Parsed<"get_project_board">, visibleTaskCount: number) {
+  return visibleTaskCount === 0 && !input.task_id && !input.status?.length;
+}
+
 /** Handoff penuh hanya untuk query `task_id`; teks tetap melewati scrubber. */
 function handoffField(task: BoardTaskInput, input: Parsed<"get_project_board">) {
   return input.task_id && task.handoff ? { handoff: scrubDeep(task.handoff).value } : {};
@@ -45,6 +53,8 @@ export function buildBoardOutput({
   const scopeByTasks = Boolean(input.task_id) || Boolean(input.status?.length);
   const matchedEpicIds = scopeByTasks ? new Set(visibleRows.map((task) => task.epicId)) : null;
 
+  const showDirectory = !compact || isEmptyBoardQuery(input, visibleRows.length);
+
   const visibleEpics = epics.filter(
     (epic) => !hiddenDoneEpicIds.has(epic.id) && (!matchedEpicIds || matchedEpicIds.has(epic.id)),
   );
@@ -57,8 +67,8 @@ export function buildBoardOutput({
       ...(archived_at ? { archived_at } : {}),
     })),
     ...(hiddenDoneEpicIds.size > 0 ? { done_epic_count: hiddenDoneEpicIds.size } : {}),
-    repos,
-    personas,
+    repos: showDirectory ? repos : [],
+    personas: showDirectory ? personas : [],
     tasks: visibleRows.slice(0, input.limit).map((task) => {
       const title = briefText(task.title, compact ? 60 : 120);
       const blockerReason = task.blockerReason
@@ -109,16 +119,13 @@ export function formatBoardSlice(
   slice: BoardSlice,
   input: Parsed<"get_project_board">,
 ): McpToolOutput<"get_project_board"> {
-  const compact = input.compact ?? true;
   return buildBoardOutput({
     epics: slice.epics,
-    repos: compact
-      ? []
-      : slice.repos.map((repo) => ({
-          repo,
-          personas: slice.personas.filter((p) => p.repos.includes(repo)).map((p) => p.alias),
-        })),
-    personas: compact ? [] : slice.personas,
+    repos: slice.repos.map((repo) => ({
+      repo,
+      personas: slice.personas.filter((p) => p.repos.includes(repo)).map((p) => p.alias),
+    })),
+    personas: slice.personas,
     tasks: slice.tasks.map((task) => ({
       id: task.id,
       title: task.title,
@@ -153,7 +160,6 @@ export function getProjectBoard(
   readyByDepsOf: (task: LocalTask) => boolean,
   activeLeaseOf: (task: LocalTask) => LocalTask["lease"] | undefined,
 ): McpToolOutput<"get_project_board"> {
-  const compact = input.compact ?? true;
   const personas = sortedPersonas(wf.project);
   const includeArchived = Boolean(input.include_archived);
   const epics = epicSummaries(wf.project, includeArchived).filter(
@@ -168,13 +174,11 @@ export function getProjectBoard(
   );
   return buildBoardOutput({
     epics,
-    repos: compact
-      ? []
-      : projectRepos(wf.project, wf.tasks).map((repo) => ({
-          repo,
-          personas: personas.filter((p) => p.repos.includes(repo)).map((p) => p.alias),
-        })),
-    personas: compact ? [] : personas,
+    repos: projectRepos(wf.project, wf.tasks).map((repo) => ({
+      repo,
+      personas: personas.filter((p) => p.repos.includes(repo)).map((p) => p.alias),
+    })),
+    personas,
     tasks: rows.map((task) => ({
       id: task.id,
       title: task.title,

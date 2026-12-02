@@ -1,4 +1,10 @@
+import type { CatenextConfig } from "@catenext/shared";
 import { CONFIG_PATH, findProjectRoot, parseConfig } from "../core/config.js";
+import {
+  findUnknownFolderOwners,
+  formatUnknownFolderOwners,
+  readProjectPersonas,
+} from "../init/answers.js";
 import { readRepoFile } from "../init/repo-files.js";
 import type { CheckLine } from "../verify/format.js";
 import { readGitWorktreeRegistrations } from "../worktrees/git-parsers.js";
@@ -170,6 +176,36 @@ export async function checkVersion(root: string, version: string): Promise<Findi
     "Project does not pin a Catenext version. Compare catenext --version with the version required by your team.",
   );
 }
+
+/** folder_map owners must be registered personas (snapshot read; never opens live SQLite). */
+export async function checkFolderMapPersonas(
+  root: string,
+  config: CatenextConfig,
+): Promise<Finding> {
+  const id = "config.folder_map";
+  const folderMap = config.project_context?.folder_map ?? [];
+  if (!folderMap.length) return finding(id, "ok", "No folder_map owners to validate.", CONFIG_PATH);
+  const known = await readProjectPersonas(root, config, { snapshotOnly: true });
+  if (!known?.length)
+    return finding(
+      id,
+      "skipped",
+      "Cannot read registered personas (state busy or not seeded). Run `catenext validate`.",
+      CONFIG_PATH,
+    );
+  const unknown = findUnknownFolderOwners(folderMap, known);
+  return unknown.length
+    ? finding(id, "error", formatUnknownFolderOwners(unknown, known), CONFIG_PATH)
+    : finding(id, "ok", "folder_map owners are registered personas.", CONFIG_PATH);
+}
+
+export {
+  checkArchitectureBoundaries,
+  checkCodeSize,
+  checkFolderMapOwnership,
+  DEFAULT_MAX_CLASS_LINES,
+  DEFAULT_MAX_FILE_LINES,
+} from "./guardrails.js";
 
 export async function loadDoctorProject(cwd: string | undefined) {
   const root = await findProjectRoot(cwd);

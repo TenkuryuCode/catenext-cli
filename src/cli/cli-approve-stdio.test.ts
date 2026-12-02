@@ -124,6 +124,21 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       expect((await approved("task", snapshot(brief()))).status).toBe("TODO");
       const submit = (taskId: string) => {
         const { lease_id } = h.cliJson("claim_task", ["claim", taskId, "--isolation", "task"]);
+        const noVerify = h.runCli(["done", taskId, "--lease", lease_id, "--notes", "No verify"]);
+        expect(noVerify.status).toBe(1);
+        expect(noVerify.stderr).toContain("--verify");
+        const cmdOnlyVerify = h.runCli([
+          "done",
+          taskId,
+          "--lease",
+          lease_id,
+          "--notes",
+          "Cmd only",
+          "--verify",
+          "pnpm test",
+        ]);
+        expect(cmdOnlyVerify.status).toBe(1);
+        expect(cmdOnlyVerify.stderr).toContain("ringkasan hasil test nyata");
         expect(
           h.cliJson("complete_handoff", [
             "done",
@@ -133,7 +148,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
             "--notes",
             "Fixture handoff",
             "--verify",
-            "pnpm test",
+            "pnpm test: 3 passed, 0 failed",
           ]).status,
         ).toBe("NEEDS_REVIEW");
       };
@@ -142,7 +157,7 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       expect(reviewCard).toMatchObject({
         branch: "main",
         commit: expect.any(String),
-        verify_command: "pnpm test",
+        verify_command: "pnpm test: 3 passed, 0 failed",
       });
       const review = snapshot(brief());
       await h.withMcp(["--role", "worker", "--allow-crud"], async (client) => {
@@ -169,6 +184,19 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
       expect(audit(id).filter(({ event }) => event === "approve")).toEqual([]);
       expect(status()).toEqual([{ id, status: "NEEDS_REVIEW" }]);
       const fresh = snapshot(brief());
+      const scopedCard = h.cli([
+        "review",
+        "test-scoped",
+        id,
+        "--no-setup",
+        "--cmd",
+        `${JSON.stringify(process.execPath)} -e "console.log('Tests  2 passed (2)')"`,
+      ]);
+      expect(scopedCard).toContain("APPROVAL NEEDED");
+      expect(scopedCard).toContain(`SHA:        ${reviewCard?.commit ?? ""}`);
+      expect(scopedCard).toContain("Diff:");
+      expect(scopedCard).toContain("test_scoped: OK · lulus: 2 passed, 0 failed, 0 skipped");
+      expect(scopedCard).toContain(`approval_snapshot: ${fresh}`);
       expect(
         h
           .cliJson("session_brief", ["brief", "--verbose"])
@@ -341,6 +369,8 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
             secondClaim.lease_id,
             "--notes",
             `STRIPE_SECRET=${secret}`,
+            "--verify",
+            "pnpm test: 3 passed, 0 failed",
           ]).status,
         ).toBe("NEEDS_REVIEW");
         expect((await h.mcp(workerClient, "get_ready_tasks")).tasks).toEqual([]);
@@ -429,7 +459,16 @@ it("keeps committed CLI approval successful when epic cleanup verification fails
   h.git("-C", claim.worktree.path, "commit", "--allow-empty", "-m", "Task changes");
   h.cliJson(
     "complete_handoff",
-    ["done", id, "--lease", claim.lease_id, "--notes", "Fixture handoff", "--verify", "pnpm test"],
+    [
+      "done",
+      id,
+      "--lease",
+      claim.lease_id,
+      "--notes",
+      "Fixture handoff",
+      "--verify",
+      "pnpm test: 3 passed, 0 failed",
+    ],
     claim.worktree.path,
   );
   const snap = h

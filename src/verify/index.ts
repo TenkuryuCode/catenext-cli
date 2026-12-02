@@ -9,6 +9,11 @@ import {
   type StatePermissionOptions,
   win32AclRemediation,
 } from "../db/open.js";
+import {
+  findUnknownFolderOwners,
+  formatUnknownFolderOwners,
+  readProjectPersonas,
+} from "../init/answers.js";
 import { entryIsStale } from "../init/maintenance.js";
 import {
   adapterServerKeys,
@@ -69,6 +74,7 @@ export async function verifySetup(
   const state = stateFilePath(root, config);
   // Persona stub inventory must run before any live SQLite open (approval checks create -wal/-shm).
   const artifactLines = await inspectOnboardingArtifacts(root, config, platforms);
+  const folderMapLine = await folderMapPersonaLine(root, config);
   try {
     const stat = await lstat(state);
     const regular = stat.isFile() && stat.nlink === 1;
@@ -187,6 +193,30 @@ export async function verifySetup(
   }
 
   lines.push(...artifactLines);
+  if (folderMapLine) lines.push(folderMapLine);
 
   return lines;
+}
+
+/** Fail verify when `project_context.folder_map` names a persona that is not registered. */
+export async function folderMapPersonaLine(
+  root: string,
+  config: CatenextConfig,
+): Promise<CheckLine | undefined> {
+  const folderMap = config.project_context?.folder_map ?? [];
+  if (!folderMap.length) return undefined;
+  const label = "Owner folder_map: persona terdaftar";
+  const known = await readProjectPersonas(root, config);
+  if (!known?.length)
+    return {
+      id: "config.folder_map",
+      ok: true,
+      warn: true,
+      label,
+      hint: "Persona belum terbaca (state belum dibuat/sibuk). Jalankan `catenext validate`.",
+    };
+  const unknown = findUnknownFolderOwners(folderMap, known);
+  return unknown.length
+    ? { id: "config.folder_map", ok: false, label, hint: formatUnknownFolderOwners(unknown, known) }
+    : { id: "config.folder_map", ok: true, label };
 }

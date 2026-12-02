@@ -22,14 +22,22 @@ import {
   MASTER_PROMPT_FILE,
   renderMasterPrompt,
 } from "../agents/entry-pointers.js";
-import { renderOrchestratorStub } from "../agents/subagents.js";
+import { generatorVersion, planSubagents, renderOrchestratorStub } from "../agents/subagents.js";
 import { PROCESS_TABLE_UNREADABLE } from "../commands/approval-host.js";
+import { parseConfig } from "../core/config.js";
 import { openDatabaseAt, type WinAclProbe } from "../db/open.js";
+import { LocalStore } from "../db/store.js";
 import { BLOCK_START } from "../init/agents-md.js";
+import { planSync } from "../init/maintenance.js";
 import { CURSOR_WORKSPACE_FOLDER } from "../init/mcp-config.js";
+import { applyRepoEdits } from "../init/repo-files.js";
+import { generateStackPersonas } from "../init/seed.js";
+import { seedStackPersonas } from "../service/personas.js";
+import { ensureDefaultSkills } from "../skills/seed-skills.js";
 import { testAcl } from "../test-helpers/acl-probe.js";
 import { doctorProbes } from "../test-helpers/doctor-probe.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { buildRepoLayoutPlan } from "../workspace/layout.js";
 import { checkWin32, formatDoctorReport, runDoctor } from "./index.js";
 import { checkMcp } from "./mcp.js";
 import { checkSqlite } from "./sqlite.js";
@@ -731,6 +739,143 @@ describe("approval.chat_mode doctor warning", () => {
         status: "warning",
         message: expect.stringContaining("catenext approval mode terminal"),
       });
+    } finally {
+      await rmTemp(dir);
+    }
+  });
+});
+
+describe("stack-aware personas, stubs, and folder_map consistency", () => {
+  it("passes doctor green after seedStackPersonas replaces unused defaults and syncs stubs", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-doctor-stack-")));
+    try {
+      await mkdir(join(dir, ".catenext"), { recursive: true });
+      const projectId = randomUUID();
+      const stack = ["nextjs", "hono", "drizzle"];
+      const initialPersonas = generateStackPersonas({
+        targets: ["web", "api"],
+        stack,
+        layout: "monorepo",
+      });
+      const layoutPlan = buildRepoLayoutPlan({
+        layout: "monorepo",
+        targets: ["web", "api"],
+        knownPersonas: initialPersonas,
+      });
+
+      const cfgObj = {
+        project_id: projectId,
+        repo_name: "fixture",
+        schema_version: 1,
+        layout: "monorepo",
+        stack,
+        platforms: ["claude-code"],
+        project_context: {
+          schema_version: 1,
+          work_style: "balanced",
+          platforms: ["claude-code"],
+          persona_seed: "matched",
+          stack,
+          commands: {},
+          folder_map: layoutPlan.folder_map,
+          conventions: { commit: "conventional" },
+          docs_index: [],
+          confirmed: true,
+          detected_at: "2026-12-02T00:00:00.000Z",
+          fingerprint: "0".repeat(64),
+        },
+      };
+      await writeFile(join(dir, ".catenext/config.yaml"), JSON.stringify(cfgObj));
+      await writeFile(join(dir, MASTER_PROMPT_FILE), `${MASTER_MARKER}\nfixture master\n`);
+      await writeFile(join(dir, "CLAUDE.md"), `${ENTRY_MARKER}\nRead CATENEXT.md\n`);
+      await writeFile(
+        join(dir, "AGENTS.md"),
+        `# Fixture\n\n${BLOCK_START}\nfixture\n<!-- catenext:end -->\n`,
+      );
+
+      const store = new LocalStore(join(dir, ".catenext/catenext.sqlite"));
+      const parsedConfig = parseConfig(JSON.stringify(cfgObj));
+      let seededAliases: string[] = [];
+      await store.transaction(projectId, "fixture", (project, dirty) => {
+        // Seed unused defaults first to verify seedStackPersonas cleans them up.
+        project.personas = [
+          { alias: "be", role: "backend", repos: [], rules: ["old"] },
+          { alias: "fe", role: "frontend", repos: [], rules: ["old"] },
+          { alias: "scribe", role: "docs", repos: [], rules: ["old"] },
+        ];
+        const res = seedStackPersonas(
+          {
+            project,
+            config: parsedConfig,
+            tasks: new Map(),
+            epics: new Map(),
+            caller: "cli",
+            root: dir,
+            dirty,
+          } as unknown as Parameters<typeof seedStackPersonas>[0],
+          { targets: ["web", "api"], stack, layout: "monorepo" },
+        );
+        expect(res.removed).toEqual(["be", "fe", "scribe"]);
+        expect(res.added).toEqual(["backend-dev", "frontend-dev", "qa"]);
+        seededAliases = res.personas.map((p) => p.alias);
+      });
+      await chmod(join(dir, ".catenext/catenext.sqlite"), 0o600);
+
+      expect(seededAliases).toEqual(["backend-dev", "frontend-dev", "qa"]);
+
+      await Promise.all(
+        ["apps/web", "apps/api", "packages/shared"].map((rel) =>
+          mkdir(join(dir, rel), { recursive: true }),
+        ),
+      );
+      await ensureDefaultSkills(dir);
+      const syncPlan = await planSync({
+        root: dir,
+        platforms: ["claude-code"],
+        fix: true,
+        defaultCommand: () => ({ command: process.execPath, args: ["catenext-mcp.js"] }),
+      });
+      await applyRepoEdits(dir, syncPlan.edits);
+
+      const sub = await planSubagents(
+        dir,
+        initialPersonas.map((p) => ({ ...p, scope: "project" as const })),
+        ["claude-code"],
+        { stack, layout: "monorepo", projectContext: parsedConfig.project_context },
+        { validateFolderMap: true },
+      );
+      await applyRepoEdits(dir, sub.edits);
+
+      const report = await runDoctor({
+        cwd: dir,
+        version: generatorVersion(),
+        ...testAcl,
+        ...doctorProbes,
+      });
+      const folderMapCheck = report.checks.find((c) => c.id === "config.folder_map");
+      expect(folderMapCheck).toMatchObject({ status: "ok" });
+      expect(
+        report.checks.find((c) => c.id === "artifacts.stub.persona.backend-dev.claude-code"),
+      ).toMatchObject({
+        status: "ok",
+      });
+      expect(
+        report.checks.find((c) => c.id === "artifacts.stub.persona.frontend-dev.claude-code"),
+      ).toMatchObject({
+        status: "ok",
+      });
+      expect(
+        report.checks.find((c) => c.id === "artifacts.stub.persona.qa.claude-code"),
+      ).toMatchObject({
+        status: "ok",
+      });
+      expect(
+        report.checks.find((c) => c.id === "artifacts.stub.persona.be.claude-code"),
+      ).toBeUndefined();
+      expect(report.checks.filter((c) => c.status === "error" || c.status === "warning")).toEqual(
+        [],
+      );
+      expect(report.ok).toBe(true);
     } finally {
       await rmTemp(dir);
     }

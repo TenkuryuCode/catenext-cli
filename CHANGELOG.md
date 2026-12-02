@@ -9,7 +9,27 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
-## [Belum dirilis]
+## [0.26.0] - 2026-12-02
+
+### Ditambahkan
+- **Alur developer harian (`start`, `ui`, `explain`, `board`, `test_scoped`, `auto-reindex`, template & pre-flight):**
+  - `catenext start`: satu perintah aman untuk pemula menjalankan `init`, `sync`, `index`, `doctor`, dan `verify` secara berurutan (`--platform`, `--dry-run`, `-y/--yes`; otomatis dry-run di luar terminal interaktif).
+  - `catenext ui`: dashboard web lokal dengan navigasi menu terpisah (**Rangkuman**, **Board Kanban**, **Persetujuan**, **Dokumen** + pembaca isi Markdown, **Arsip** epic & dokumen, **Tim & Persona**, dan **Log Aktivitas** live SSE) pada alamat loopback (default `http://127.0.0.1:4173`) dengan dukungan **Approve & Revise** terverifikasi `approval_snapshot` dan token CSRF per-sesi (persetujuan lewat chat `1/2/3` & CLI tetap tersedia). Jalankan dengan `catenext ui` atau `catenext ui --open` untuk langsung membuka browser (`--port`, `--host`, `--interval`, `--epic`, `--open`/`--no-open`).
+  - `catenext explain [topic]`: menjelaskan kode error CLI (mis. `snapshot_changed`, `git_missing`, `stale_commit`) dan istilah inti Catenext beserta langkah perbaikan (`-l/--list`, `--json`, `--pretty`, `--no-color`).
+  - **Template `task` & `epic`:** `catenext task templates` dan `catenext task create --template <name>` (`migration`, `crud-endpoint`, `permission`, `page-component`) yang sadar-stack, serta perluasan `catenext epic templates` / `epic create --template <id>` (mis. `fitur-login`, `crud-api`).
+  - **Verifikasi `test_scoped` & bukti handoff:** `catenext review test-scoped <task_id>` (`--sha`, `--base`, `--cmd <argv...>`, `--no-setup`, `--timeout`, `--keep`, `--json`) dan `catenext brief --test-scoped [--no-setup]` menjalankan test terarah di SHA handoff pada worktree bersih sebelum kartu approval dicetak.
+  - **Auto-reindex via git hook & `session_brief`:** `catenext index --install-hooks` / `--uninstall-hooks` memasang hook `post-commit`, `post-checkout`, dan `post-merge` (merantai hook lama tanpa menimpa) serta pemicu micro-reindex inkremental pada `session_brief`.
+  - **UX `board` & pre-flight epic:** `catenext board` menambah warna status (`--no-color`), filter `--status`, `--persona`, `--repo`, `--epic`, `--task`, mode `--watch [--interval <ms>]`, dan baris saran *Langkah berikut*; serta pemeriksaan *pre-flight* pada alur `epic run` dan klaim worktree dengan saran perbaikan.
+  - **Diagnostik `doctor --deep`:** mem-ping server MCP pihak ketiga di `.mcp.json`, memeriksa git hook, dan memverifikasi referensi `AGENTS.md`.
+- **Setup proyek dari nol (`init`, baseline clean code, poly/monorepo, guardrails, roadmap, preset):**
+  - **Interview proyek baru & ADR:** interview kebutuhan proyek baru pada `catenext init` / `interview_setup` dengan persistensi `.catenext/init-answers.yaml` dan replay (`--answers`, `--reconfigure`), rekomendasi stack beserta *trade-off*, resolusi pilihan kustom, dan penulisan ADR lewat `save_document`.
+  - **Pilihan eksplisit `polyrepo` vs `monorepo`:** pemilihan dan validasi `layout` pada `init`, `config`, dan `context verify`.
+  - **Baseline *clean code*, keamanan & persona sadar-stack:** generator scaffold lintas-stack (`biome.json`, `tsconfig.json` strict, `phpstan.neon`, `analysis_options.yaml`, `.gitleaks.toml`, `.env.example`, `commitlint.config.js`, hook `pre-commit`/`commit-msg`, template `CHANGELOG.md`, `.gitignore` keamanan, aturan layer, dan perencana task `DRAFT`), serta pembuatan persona dan aturan yang menyesuaikan stack & layout.
+  - **Preset scaffold Web, Extension & APK:** preset konfigurasi untuk web (Vitest, Playwright smoke), browser extension (lint manifest, unit test, Playwright E2E), dan APK/mobile (EAS, Capacitor, Gradle/Flutter dengan CI workflow dan contoh keystore berbasis secret).
+  - **Guardrail `doctor` & perencana roadmap:** `catenext doctor` memeriksa batas layer arsitektur, ukuran file/kelas (`400`/`200` baris default), dan *drift* kepemilikan `folder_map` terhadap persona; serta perencana roadmap fitur multi-epic yang tersimpan ke `sync-board`.
+
+### Diubah
+- **Upgrade `schema_version: 2` (`config.yaml` & `init-answers.yaml`):** menaikkan `CONFIG_SCHEMA_VERSION` dan `INIT_ANSWERS_SCHEMA_VERSION` ke `2`. Pengguna yang memperbarui atau menjalankan `catenext sync --fix` / `catenext init` / `catenext start` otomatis ditingkatkan ke `schema_version: 2`, sementara file v1 tetap terbaca dengan aman.
 
 ## [0.25.1] - 2026-12-01
 

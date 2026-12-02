@@ -381,7 +381,7 @@ it(
         handoff_summary: {
           files_modified: [`${item.id}.txt`],
           key_decisions: ["x"],
-          verification_command: "true",
+          verification_command: "true: 1 passed, 0 failed",
           notes_for_next_agent: "done",
           git_branch: item.flags.branch,
           last_commit_hash: head,

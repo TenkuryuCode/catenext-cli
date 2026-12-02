@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readFile, rename, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { lstat, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
   type CacheConfig,
@@ -226,6 +226,53 @@ function resolveProgram(root: string, program: string, env: NodeJS.ProcessEnv): 
   }
 }
 
+const DEPENDENCY_DIRS = ["node_modules", "vendor"] as const;
+const WORKSPACE_PARENTS = ["apps", "packages"] as const;
+
+async function checkDependencyDirNotSymlink(root: string, candidate: string): Promise<void> {
+  try {
+    const stat = await lstat(candidate);
+    if (stat.isSymbolicLink()) {
+      const rel = relative(root, candidate).replace(/\\/g, "/");
+      throw new LocalServiceError(
+        "setup_failed",
+        `Dependency directory "${rel}" in worktree is a symlink, which breaks tests and module resolution. Remove the symlink (\`rm ${rel}\`) and re-run setup so dependencies are installed directly inside the worktree.`,
+        { path: rel, kind: "symlink_dependency_dir" },
+      );
+    }
+  } catch (error) {
+    if (isMissingFile(error)) return;
+    throw error;
+  }
+}
+
+/**
+ * Reject symlinked dependency directories (`node_modules`, `vendor`) at the worktree root or
+ * first-level workspace packages so tests never resolve modules across worktree boundaries.
+ */
+export async function assertNoSymlinkedDependencyDirs(root: string): Promise<void> {
+  for (const dir of DEPENDENCY_DIRS) {
+    await checkDependencyDirNotSymlink(root, join(root, dir));
+  }
+  for (const parent of WORKSPACE_PARENTS) {
+    const parentPath = join(root, parent);
+    try {
+      const parentStat = await lstat(parentPath);
+      if (!parentStat.isDirectory()) continue;
+      const entries = await readdir(parentPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        for (const dir of DEPENDENCY_DIRS) {
+          await checkDependencyDirNotSymlink(root, join(parentPath, entry.name, dir));
+        }
+      }
+    } catch (error) {
+      if (isMissingFile(error)) continue;
+      throw error;
+    }
+  }
+}
+
 /**
  * Run dependency install in `root` when the lockfile hash (or argv) changed since the last
  * successful run. Failure ⇒ `setup_failed`; state is written only after success.
@@ -234,6 +281,7 @@ export async function runSetup(
   root: string,
   options: RunSetupOptions = {},
 ): Promise<WorktreeSetupResult> {
+  await assertNoSymlinkedDependencyDirs(root);
   const detected = await detectInstallArgv(root, options.setup?.install ?? "auto");
   if (!detected) {
     const lock = await detectLockfile(root);

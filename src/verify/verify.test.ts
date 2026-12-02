@@ -2,18 +2,28 @@ import { randomUUID } from "node:crypto";
 import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CatenextConfigSchema, type PlatformId } from "@catenext/shared";
+import { type CatenextConfig, CatenextConfigSchema, type PlatformId } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { ENTRY_MARKER, MASTER_MARKER, MASTER_PROMPT_FILE } from "../agents/entry-pointers.js";
 import {
   ORCHESTRATOR_MARKER,
   renderOrchestratorStub,
   renderSubagent,
 } from "../agents/subagents.js";
+import { runValidate } from "../commands/validate.js";
 import { stateFilePath } from "../core/config.js";
 import { openDatabaseAt, type WinAclProbe } from "../db/open.js";
 import { insertTaskEvents } from "../db/task-events.js";
+import { checkFolderMapPersonas } from "../doctor/checks.js";
 import { BLOCK_START } from "../init/agents-md.js";
+import {
+  assertFolderMapPersonas,
+  expectedPersonas,
+  findUnknownFolderOwners,
+  suggestPersona,
+  validateAnswersPersonas,
+} from "../init/answers.js";
 import { applyInit, planInit } from "../init/index.js";
 import { entryMatchesRoot, selectedAdapters, WINDSURF_UNSUPPORTED } from "../init/mcp-config.js";
 import { renderSkill } from "../skills/index.js";
@@ -474,7 +484,7 @@ describe("onboarding artifacts in verify", () => {
     expect(lines.some((l) => l.id === "artifacts.entry.cursor" && !l.ok)).toBe(true);
     const output = formatChecks(lines);
     expect(output).toContain("Next steps:");
-    expect(output).toMatch(/1\. Run `catenext/);
+    expect(output).toMatch(/1\. Jalankan `catenext/);
     expect(output).toContain("catenext sync --force");
     expect(output).toContain("catenext verify");
   });
@@ -680,5 +690,160 @@ describe("formatChecks", () => {
     });
     expect(colored).toContain("\u001b[");
     expect(colored).toContain("Config valid");
+  });
+});
+
+describe("folder_map owner validation", () => {
+  const FLEET = [
+    { alias: "backend-dev", role: "backend" },
+    { alias: "frontend-dev", role: "frontend" },
+    { alias: "qa", role: "qa" },
+  ];
+  const FOLDER_MAP = [
+    { glob: "api/**", persona: "be" },
+    { glob: "db/**", persona: "db" },
+    { glob: "docs/**", persona: "scribe" },
+    { glob: "e2e/**", persona: "tester" },
+    { glob: "web/**", persona: "frontend-dev" },
+  ];
+
+  function configWith(folderMap: { glob: string; persona: string }[]) {
+    return CatenextConfigSchema.parse({
+      ...makeConfig(["cursor"]),
+      project_context: {
+        schema_version: 1,
+        work_style: "balanced",
+        platforms: ["cursor"],
+        persona_seed: "matched",
+        stack: ["node"],
+        commands: {},
+        folder_map: folderMap,
+        conventions: { commit: "conventional" },
+        docs_index: [],
+        confirmed: true,
+        detected_at: "2026-12-02T00:00:00.000Z",
+        fingerprint: "0".repeat(64),
+      },
+    });
+  }
+
+  async function seedPersonas(
+    config: ReturnType<typeof makeConfig>,
+    personas: { alias: string; role: string }[],
+  ) {
+    const state = stateFilePath(root, config);
+    await mkdir(join(state, ".."), { recursive: true });
+    const db = openDatabaseAt(state, testAcl);
+    try {
+      db.prepare("INSERT INTO projects (id, created_at) VALUES (?, ?)").run(
+        config.project_id,
+        "2026-01-02T00:00:00.000Z",
+      );
+      for (const { alias, role } of personas)
+        db.prepare(
+          "INSERT INTO personas (project_id, alias, role, rules_json) VALUES (?, ?, ?, ?)",
+        ).run(config.project_id, alias, role, "[]");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      db.close();
+    }
+    await chmod(state, 0o600);
+    for (const suffix of ["-wal", "-shm", "-journal"]) await rm(state + suffix, { force: true });
+  }
+
+  it("groups unknown owners and suggests registered personas by role or spelling", () => {
+    const unknown = findUnknownFolderOwners(
+      [...FOLDER_MAP, { glob: "srv/**", persona: "be" }],
+      FLEET,
+    );
+    expect(unknown.map((u) => [u.persona, u.globs, u.suggestion])).toEqual([
+      ["be", ["api/**", "srv/**"], "backend-dev"],
+      ["db", ["db/**"], undefined],
+      ["scribe", ["docs/**"], undefined],
+      ["tester", ["e2e/**"], "qa"],
+    ]);
+    expect(suggestPersona("backnd-dev", FLEET)).toBe("backend-dev");
+    expect(suggestPersona("be", [])).toBeUndefined();
+  });
+
+  it("rejects answers naming unknown personas with the valid list and a fix", () => {
+    expect(() => assertFolderMapPersonas(FOLDER_MAP, FLEET)).toThrow(
+      /folder_map merujuk persona tak dikenal: be \(api\/\*\*\); db .*\nPersona terdaftar: backend-dev \[backend\], frontend-dev \[frontend\], qa \[qa\]\.\nPerbaiki: ganti owner \(be -> backend-dev, tester -> qa\).*catenext persona set/,
+    );
+    expect(() => assertFolderMapPersonas([{ glob: "api/**", persona: "qa" }], FLEET)).not.toThrow();
+  });
+
+  it("expects the catalog seed only when the project has no personas yet", () => {
+    const seed = { persona_seed: "minimal" as const, stack: [] };
+    expect(expectedPersonas([], seed).map((p) => p.alias)).toEqual(["be", "fe", "reviewer"]);
+    expect(expectedPersonas(FLEET, seed).map((p) => p.alias)).toEqual(FLEET.map((p) => p.alias));
+  });
+
+  it("validates init answers against registered personas (fresh and folder_map reconfigure)", async () => {
+    const config = makeConfig(["cursor"]);
+    const answers = {
+      ...(configWith(FOLDER_MAP).project_context as NonNullable<CatenextConfig["project_context"]>),
+      locale: "en",
+    };
+    // Fresh project: seed personas count, so `be` passes but `db` does not.
+    await expect(
+      validateAnswersPersonas(root, config, {
+        ...answers,
+        folder_map: [{ glob: "api/**", persona: "be" }],
+      }),
+    ).resolves.toBeUndefined();
+    await expect(validateAnswersPersonas(root, config, answers)).rejects.toThrow(/tak dikenal.*db/);
+    await seedPersonas(config, FLEET);
+    await expect(validateAnswersPersonas(root, config, answers, "folder_map")).rejects.toThrow(
+      /be -> backend-dev/,
+    );
+    // Slices that keep the stored folder_map are not re-validated here.
+    await expect(validateAnswersPersonas(root, config, answers, "locale")).resolves.toBeUndefined();
+  });
+
+  it("fails doctor and verify when config folder_map names an unregistered persona", async () => {
+    const config = configWith(FOLDER_MAP);
+    await seedPersonas(config, FLEET);
+    // Doctor reads a journal-free snapshot, so it runs before verify opens the live state.
+    expect(await checkFolderMapPersonas(root, config)).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("tester -> qa"),
+    });
+    const lines = await verifySetup(root, config, ["cursor"], testAcl);
+    expect(lines.find((l) => l.id === "config.folder_map")).toMatchObject({
+      ok: false,
+      hint: expect.stringContaining("be -> backend-dev"),
+    });
+    expect(formatChecks(lines)).toContain("Persona terdaftar: backend-dev [backend]");
+
+    const good = configWith([{ glob: "web/**", persona: "frontend-dev" }]);
+    await seedPersonas(good, FLEET);
+    expect(await checkFolderMapPersonas(root, good)).toMatchObject({ status: "ok" });
+    const goodLines = await verifySetup(root, good, ["cursor"], testAcl);
+    expect(goodLines.find((l) => l.id === "config.folder_map")).toMatchObject({ ok: true });
+  });
+
+  it("catenext validate reports config and --answers owners", async () => {
+    const config = configWith(FOLDER_MAP);
+    await writeRepo(".catenext/config.yaml", stringify(config));
+    await seedPersonas(config, FLEET);
+    const answersPath = join(root, "answers.yaml");
+    await writeFile(
+      answersPath,
+      stringify({
+        ...config.project_context,
+        detected_at: undefined,
+        fingerprint: undefined,
+        locale: "en",
+        folder_map: [{ glob: "api/**", persona: "backend-dev" }],
+      }),
+    );
+    const report = await runValidate(root, answersPath);
+    expect(report.ok).toBe(false);
+    expect(report.checks.map((c) => [c.source.endsWith("folder_map"), c.ok])).toEqual([
+      [true, false],
+      [true, true],
+    ]);
+    expect(report.checks[0]?.message).toContain("Persona terdaftar: backend-dev [backend]");
   });
 });

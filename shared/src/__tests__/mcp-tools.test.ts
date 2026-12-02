@@ -121,7 +121,7 @@ describe("registry tool MCP", () => {
       handoff_summary: {
         files_modified: ["apps/api/src/x.ts"],
         key_decisions: ["Keputusan singkat"],
-        verification_command: "pnpm test",
+        verification_command: "pnpm test: 12 passed, 0 failed",
         notes_for_next_agent: "Siap review.",
         git_branch: "feat/x",
         last_commit_hash: "a".repeat(40),
@@ -129,6 +129,25 @@ describe("registry tool MCP", () => {
     };
     expect(CompleteHandoffInput.safeParse(base).success).toBe(true);
     expect(CompleteHandoffInput.safeParse({ ...base, lease_id: undefined }).success).toBe(false);
+    for (const verification_command of [null, "", "pnpm test", "lulus", "ok"]) {
+      const res = CompleteHandoffInput.safeParse({
+        ...base,
+        handoff_summary: { ...base.handoff_summary, verification_command },
+      });
+      expect(res.success, String(verification_command)).toBe(false);
+    }
+    for (const verification_command of [
+      "pnpm --filter catenext test: Tests 42 passed (42)",
+      "vitest run: 3 failed | 40 passed",
+      "pytest -q: 17 passed, 1 skipped",
+      "go test ./...: lulus=8 gagal=0",
+    ]) {
+      const res = CompleteHandoffInput.safeParse({
+        ...base,
+        handoff_summary: { ...base.handoff_summary, verification_command },
+      });
+      expect(res.success, verification_command).toBe(true);
+    }
     expect(
       CompleteHandoffInput.safeParse({
         ...base,

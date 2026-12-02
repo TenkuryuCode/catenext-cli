@@ -81,6 +81,12 @@ export function previewRun(
   const seen = new Set<string>();
   if (tasks.length < 2 || tasks.length > 3) fail("run_plan", "Local run needs exactly 2–3 tasks.");
   const rows = tasks.map((task) => {
+    if (task.stale) {
+      fail(
+        "run_plan",
+        `Task ${task.id} has a stale flag (stale=true). Review the task and clear it with \`catenext task update ${task.id} --clear-stale\` before starting an epic run.`,
+      );
+    }
     const parsed = taskPlan(project, task);
     if (
       !parsed.success ||
@@ -88,7 +94,6 @@ export function previewRun(
         !parsed.data.persona_definition.repos.includes(config.repo_name)) ||
       (task.target && task.target !== config.repo_name) ||
       task.dependencies.some((id) => !ids.has(id)) ||
-      task.stale ||
       task.revision !== 0 ||
       task.branch ||
       (task.status !== "TODO" && task.status !== "DRAFT")
@@ -107,11 +112,20 @@ export function previewRun(
     }
     return parsed.data;
   });
+  let baseSha: string;
+  try {
+    baseSha = localCommit(root, options.base);
+  } catch {
+    fail(
+      "run_plan",
+      `Base branch "${options.base}" does not exist locally or has no commits. Fetch or create it (e.g. \`git fetch origin ${options.base}:${options.base}\`) and pass --base ${options.base}.`,
+    );
+  }
   const plan: RunPlan = {
     epic_id: epic,
     repo: config.repo_name,
     base: options.base,
-    base_sha: localCommit(root, options.base),
+    base_sha: baseSha,
     check: options.check,
     tasks: rows,
   };
@@ -168,11 +182,13 @@ export function runIssue(
   const changed = db.prepare(`SELECT 1 FROM task_events WHERE project_id = ? AND task_id = ?
     AND event IN ('update', 'set_dependencies', 'assign', 'cancel') AND id > ${startEvent} LIMIT 1`);
   for (const [index, task] of tasks.entries()) {
+    if (task.stale) {
+      return `Task ${task.id} has a stale flag (stale=true). Review the task and clear it with \`catenext task update ${task.id} --clear-stale\`.`;
+    }
     const parsed = taskPlan(project, task);
     if (
       !parsed.success ||
       JSON.stringify(parsed.data) !== JSON.stringify(run.plan.tasks[index]) ||
-      task.stale ||
       task.status === "DRAFT" ||
       changed.get(projectId, task.id, projectId, task.id)
     ) {

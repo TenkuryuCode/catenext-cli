@@ -273,8 +273,37 @@ export function toSkillIndexEntries(
   }));
 }
 
+/** Names shown inline in the one-line collision summary before "+N lainnya". */
+const COLLISION_PREVIEW_NAMES = 3;
+
+/**
+ * One summary line for all skill-name collisions (default), or one line per collision
+ * with its sources when `verbose` is set.
+ */
+export function formatSkillCollisionLines(
+  collisions: SkillCatalogResult["collisions"],
+  options: { readonly verbose?: boolean } = {},
+): string[] {
+  if (collisions.length === 0) return [];
+  if (options.verbose) {
+    return collisions.map(
+      (col) =>
+        `! Kolisi nama skill "${col.name}" lintas sumber (${col.sources.join(" vs ")}); identitas sumber tetap dipisah.`,
+    );
+  }
+  const names = collisions.slice(0, COLLISION_PREVIEW_NAMES).map((col) => col.name);
+  const rest = collisions.length - names.length;
+  const list = `${names.join(", ")}${rest > 0 ? ` +${rest} lainnya` : ""}`;
+  return [
+    `! ${collisions.length} kolisi nama skill lintas sumber (${list}); identitas sumber tetap dipisah. Detail: --verbose.`,
+  ];
+}
+
 /** Format human-readable discovery summary lines for init/sync/dry-run. */
-export function formatSkillCatalogSummary(catalog: SkillCatalogResult): string[] {
+export function formatSkillCatalogSummary(
+  catalog: SkillCatalogResult,
+  options: { readonly verbose?: boolean } = {},
+): string[] {
   const lines: string[] = [];
   const repoCount = catalog.entries.filter((e) => e.source_kind === "repo").length;
   const nativeCount = catalog.entries.length - repoCount;
@@ -292,11 +321,7 @@ export function formatSkillCatalogSummary(catalog: SkillCatalogResult): string[]
   } else {
     lines.push(`• ${repoCount} skill lokal valid.`);
   }
-  for (const col of catalog.collisions) {
-    lines.push(
-      `! Kolisi nama skill "${col.name}" lintas sumber (${col.sources.join(" vs ")}); identitas sumber tetap dipisah.`,
-    );
-  }
+  lines.push(...formatSkillCollisionLines(catalog.collisions, options));
   for (const skip of catalog.skipped) {
     lines.push(`! Skill dilewati: ${skip.reason}`);
   }

@@ -1,12 +1,20 @@
 import { createHash } from "node:crypto";
+import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
   DOCUMENT_LIMITS,
   DOCUMENT_SECTION_LIMITS,
+  type DocumentIndexEntry,
   type DocumentSectionOp,
+  DocumentSlugSchema,
   type McpToolOutput,
   PROTECTED_SECTION_PATTERN,
   type ProjectDocument,
 } from "@catenext/shared";
+import { isMissingFile } from "../core/config.js";
+import { scrubText, scrubUrlCredentials } from "../core/scrubber.js";
+import type { LocalProject } from "../core/state.js";
+import { isInside } from "../init/detect-project.js";
 import {
   ARCHIVE_POINTER_PREFIX,
   extractMarkdownOutline,
@@ -454,4 +462,200 @@ export function restoreDocument(
   });
   wf.dirty();
   return { document: recordIndex(existing) };
+}
+
+export interface WriteAdrDocumentOptions {
+  root: string;
+  slug?: string;
+  title: string;
+  content: string;
+  wf?: WorkflowContext;
+  expectedVersion?: number;
+}
+
+export interface WriteAdrDocumentResult {
+  slug: string;
+  path: string;
+  absolutePath: string;
+  document?: DocumentIndexEntry;
+}
+
+/**
+ * Safely persist an ADR markdown file under `docs/<slug>.md` (and optionally to WorkflowContext).
+ * Rejects path traversal, symlinks, and unscrubbed credentials. Never writes scaffold files.
+ */
+export interface DocumentMutationTarget {
+  project: LocalProject;
+  repo: string;
+  iso: string;
+  dirty: () => void;
+}
+
+export interface SyncBoardRoadmapTaskSummary {
+  id: string;
+  title: string;
+  status: string;
+  persona: string | null;
+  role: string | null;
+  dependencies: readonly string[];
+}
+
+export interface SyncBoardRoadmapEntry {
+  epicId: string;
+  epicTitle: string;
+  description: string | null;
+  tasks: readonly SyncBoardRoadmapTaskSummary[];
+  note?: string;
+}
+
+function formatSyncBoardRoadmapSection(entry: SyncBoardRoadmapEntry, iso: string): string {
+  const lines: string[] = [
+    `- Updated: ${iso}`,
+    `- Epic: **${scrubText(entry.epicTitle)}** (\`${entry.epicId}\`)`,
+  ];
+  if (entry.description) {
+    lines.push(`- Scope: ${scrubText(entry.description)}`);
+  }
+  if (entry.note) {
+    lines.push(`- Note: ${scrubText(entry.note)}`);
+  }
+  lines.push(`- Tasks (${entry.tasks.length}):`);
+  for (const task of entry.tasks) {
+    const owner = task.persona ?? task.role ?? "unassigned";
+    const deps =
+      task.dependencies.length > 0
+        ? ` <- ${task.dependencies.map((d) => d.slice(0, 8)).join(", ")}`
+        : "";
+    lines.push(
+      `  - [${task.status}] \`${task.id.slice(0, 8)}\` ${scrubText(task.title)} (@${owner})${deps}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Persist or update the `## ROADMAP` section in the project's `sync-board` document.
+ * Creates `sync-board` if missing, appends `## ROADMAP` if absent, or replaces it in place.
+ */
+export function upsertSyncBoardRoadmapSection(
+  target: DocumentMutationTarget,
+  entry: SyncBoardRoadmapEntry,
+): { slug: string; version: number; section: string; created: boolean } {
+  const section = "ROADMAP";
+  const body = formatSyncBoardRoadmapSection(entry, target.iso);
+  const wf = target as WorkflowContext;
+  const existing = target.project.documents.find(
+    (doc) => doc.slug === "sync-board" && !doc.archived_at,
+  );
+  if (!existing) {
+    const saved = saveDocument(wf, {
+      slug: "sync-board",
+      title: "Cross-agent sync board",
+      kind: "decision",
+      expected_version: 0,
+      content: `# Sync board\n\n## ${section}\n\n${body}`,
+    });
+    return { slug: saved.document.slug, version: saved.document.version, section, created: true };
+  }
+  if (findSectionForWrite(existing.content, section).ok) {
+    const saved = saveDocument(wf, {
+      slug: "sync-board",
+      section,
+      op: "replace",
+      content: body,
+      expected_version: existing.version,
+      auto_archive: true,
+    });
+    return { slug: saved.document.slug, version: saved.document.version, section, created: false };
+  }
+  const base = existing.content.trimEnd();
+  const nextContent =
+    base.length > 0 ? `${base}\n\n## ${section}\n\n${body}` : `## ${section}\n\n${body}`;
+  const saved = saveDocument(wf, {
+    slug: "sync-board",
+    title: existing.title,
+    kind: existing.kind,
+    content: nextContent,
+    expected_version: existing.version,
+  });
+  return { slug: saved.document.slug, version: saved.document.version, section, created: false };
+}
+
+export async function writeAdrDocument(
+  options: WriteAdrDocumentOptions,
+): Promise<WriteAdrDocumentResult> {
+  const slug = options.slug ?? "adr-stack-choice";
+  if (!DocumentSlugSchema.safeParse(slug).success) {
+    fail("invalid_input", `Slug ADR tidak valid: "${slug}".`);
+  }
+  const title = options.title.trim();
+  const content = options.content.trim();
+  if (!title || title.length > 120) {
+    fail("invalid_input", "Judul ADR harus diisi (maks 120 karakter).");
+  }
+  if (!content || content.length > DOCUMENT_LIMITS.content) {
+    fail(
+      "invalid_input",
+      `Konten ADR harus diisi dan tidak melebihi ${DOCUMENT_LIMITS.content} karakter.`,
+    );
+  }
+  if (scrubText(content) !== content || scrubUrlCredentials(content) !== content) {
+    fail("invalid_input", "Konten ADR tidak boleh memuat kredensial atau rahasia.");
+  }
+
+  const rootCanonical = await realpath(resolve(options.root));
+  const docsDir = resolve(rootCanonical, "docs");
+  let docsExists = false;
+  try {
+    const dirStat = await lstat(docsDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      fail("invalid_input", "Folder docs/ tidak boleh berupa symlink atau file biasa.");
+    }
+    const docsCanonical = await realpath(docsDir);
+    if (!isInside(rootCanonical, docsCanonical)) {
+      fail("invalid_input", "Folder docs/ berada di luar root proyek.");
+    }
+    docsExists = true;
+  } catch (error) {
+    if (!isMissingFile(error)) throw error;
+  }
+
+  const relPath = `docs/${slug}.md`;
+  const target = resolve(rootCanonical, relPath);
+  if (!isInside(rootCanonical, target)) {
+    fail("invalid_input", `Path ADR di luar root proyek: ${relPath}`);
+  }
+  if (docsExists) {
+    try {
+      const fileStat = await lstat(target);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+        fail("invalid_input", `Target ADR tidak boleh berupa symlink atau direktori: ${relPath}`);
+      }
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+  } else {
+    await mkdir(docsDir, { recursive: true });
+  }
+
+  await writeFile(target, `${content}\n`, "utf8");
+
+  let document: DocumentIndexEntry | undefined;
+  if (options.wf) {
+    const saved = saveDocument(options.wf, {
+      slug,
+      title,
+      kind: "decision",
+      content,
+      expected_version: options.expectedVersion ?? 0,
+    });
+    document = saved.document;
+  }
+
+  return {
+    slug,
+    path: relPath,
+    absolutePath: target,
+    ...(document ? { document } : {}),
+  };
 }

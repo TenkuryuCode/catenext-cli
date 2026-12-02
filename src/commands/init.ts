@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { INIT_ANSWERS_PATH } from "@catenext/shared";
+import { type CatenextConfig, INIT_ANSWERS_PATH } from "@catenext/shared";
 import { type Command, Option } from "commander";
 import { stringify } from "yaml";
 import {
@@ -12,18 +12,26 @@ import {
   readConfig,
   stateFilePath,
 } from "../core/config.js";
-import { RECONFIGURE_SLICES, type ReconfigureSlice, readInitAnswers } from "../init/answers.js";
+import {
+  RECONFIGURE_SLICES,
+  type ReconfigureSlice,
+  readInitAnswers,
+  validateAnswersPersonas,
+} from "../init/answers.js";
 import { claudeTrustReminder, isClaudeSettingsPath } from "../init/claude-settings.js";
 import { summarize } from "../init/maintenance.js";
 import { parseMcpLauncher } from "../init/mcp-config.js";
 import {
   formatInitDryRunPreview,
+  formatSetupFileLine,
   planInitDryRunPreview,
+  RECONFIGURE_EXAMPLE,
   setupFileSummary,
 } from "../init/preview.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { checkBadge, createStyler, renderCatenextBanner } from "../ui/index.js";
-import { formatNextFixTips, verifySetup } from "../verify/index.js";
+import { FIX_TIPS_HEADING_ID, formatNextFixTips } from "../verify/format.js";
+import { verifySetup } from "../verify/index.js";
 import { decideApply } from "./apply-gate.js";
 import {
   confirm,
@@ -56,15 +64,16 @@ export function registerInitCommand(program: Command) {
       "--user-skills",
       "Sertakan penemuan read-only skill global pengguna untuk platform pilihan",
     )
-    .option("--answers <file>", "Use versioned YAML answers without an interview")
+    .option("--answers <file>", "Pakai file jawaban YAML berversi tanpa interview")
     .addOption(
-      new Option("--reconfigure <slice>", "Update only one setup slice").choices(
+      new Option("--reconfigure <slice>", "Perbarui satu bagian setup saja").choices(
         RECONFIGURE_SLICES,
       ),
     )
     .option("--dry-run", "Tampilkan daftar file dan estimasi token tanpa menulis ke disk")
     .option("-y, --yes", "Lewati interview TTY dan konfirmasi; pakai rekomendasi / flag")
     .option("--json", "Keluaran JSON (rencana dan hasil); tanpa teks lain")
+    .option("--verbose", "Tampilkan detail tiap kolisi nama skill (default: ringkasan satu baris)")
     .addHelpText(
       "after",
       "\nUntuk layout monorepo atau state bersama lintas repo, atur layout dan state_file di .catenext/config.yaml. Path state_file relatif terhadap root repo. State default: .catenext/catenext.sqlite.\nInit baru memakai isolasi epic secara default; init ulang tidak mengubah isolasi yang ada.",
@@ -84,6 +93,7 @@ export function registerInitCommand(program: Command) {
           reconfigure?: ReconfigureSlice;
           yes?: boolean;
           json?: boolean;
+          verbose?: boolean;
         } & PlatformOptions,
       ) =>
         friendly(async () => {
@@ -96,14 +106,16 @@ export function registerInitCommand(program: Command) {
           log(
             renderCatenextBanner({
               version,
-              subtitle: "Local AI Agent Orchestration",
+              subtitle: "Orkestrasi Agen AI Lokal",
               styler,
             }),
           );
           log("");
 
           if (opts.reconfigure && !opts.answers)
-            throw new ConfigError("--reconfigure requires --answers <file>.");
+            throw new ConfigError(
+              `--reconfigure butuh --answers <file>. Contoh: ${RECONFIGURE_EXAMPLE(opts.reconfigure)}`,
+            );
           if (
             opts.reconfigure &&
             (opts.project ||
@@ -114,14 +126,18 @@ export function registerInitCommand(program: Command) {
               opts.mcpArg?.length ||
               opts.agentsMd === false)
           ) {
-            throw new ConfigError("Do not combine --reconfigure with setup overrides.");
+            throw new ConfigError(
+              `Jangan gabungkan --reconfigure dengan override setup (--project, --project-name, --repo, --platform, --mcp-command, --mcp-arg, --no-agents-md). Contoh: ${RECONFIGURE_EXAMPLE(opts.reconfigure)}`,
+            );
           }
           const fileAnswers = opts.answers ? await readInitAnswers(opts.answers) : undefined;
           if (fileAnswers && !fileAnswers.confirmed && (!opts.dryRun || opts.reconfigure)) {
-            throw new ConfigError("Applying init answers requires confirmed: true.");
+            throw new ConfigError("Menerapkan jawaban init butuh confirmed: true.");
           }
           if (fileAnswers && opts.platform?.length)
-            throw new ConfigError("Choose platforms in the answers file, not both inputs.");
+            throw new ConfigError(
+              "Pilih platform di file jawaban saja, jangan sekaligus lewat --platform.",
+            );
           const interview = fileAnswers
             ? undefined
             : await (await import("../init/interview.js")).runInitInterview(root, {
@@ -131,6 +147,14 @@ export function registerInitCommand(program: Command) {
               });
           const ttyAnswers = interview?.kind === "versioned" ? interview.answers : undefined;
           const versioned = fileAnswers ?? ttyAnswers;
+          if (versioned)
+            await validateAnswersPersonas(
+              root,
+              await readConfig(root).catch(() => null),
+              versioned,
+              opts.reconfigure,
+              { snapshotOnly: Boolean(opts.dryRun) },
+            );
           const answers = versioned
             ? {
                 platforms: versioned.platforms,
@@ -142,10 +166,13 @@ export function registerInitCommand(program: Command) {
             : interview?.kind === "legacy"
               ? interview
               : undefined;
-          if (!answers) throw new ConfigError("No setup answers received. Nothing written.");
+          if (!answers)
+            throw new ConfigError("Tidak ada jawaban setup yang diterima. Tidak ada yang ditulis.");
           const previous = opts.reconfigure ? await readConfig(root).catch(() => null) : null;
           if (opts.reconfigure && !previous?.project_context)
-            throw new ConfigError("Reconfigure requires existing repo context.");
+            throw new ConfigError(
+              `Reconfigure butuh konteks repo yang sudah ada; jalankan dulu \`catenext init --answers .catenext/init-answers.yaml --yes\`. Contoh: ${RECONFIGURE_EXAMPLE(opts.reconfigure)}`,
+            );
           const platforms =
             opts.reconfigure && opts.reconfigure !== "platforms" && previous
               ? configuredPlatforms(previous)
@@ -159,7 +186,7 @@ export function registerInitCommand(program: Command) {
             custom = parseMcpLauncher(opts.mcpCommand, opts.mcpArg);
           } catch (error) {
             if (!opts.dryRun && !versioned && !opts.json) throw error;
-            throw new ConfigError("Invalid custom MCP launcher arguments.");
+            throw new ConfigError("Argumen peluncur MCP kustom tidak valid.");
           }
           const { applyInit, planInit } = await import("../init/index.js");
           const changes = await planInit({
@@ -175,17 +202,18 @@ export function registerInitCommand(program: Command) {
             mcpCommand: custom ?? defaultMcpCommand(),
             replaceMcpCommand: Boolean(custom),
             agentsMd: opts.agentsMd,
-            onWarning: () => log("A setup entry was left unchanged; inspect it locally."),
+            onWarning: () =>
+              log("Satu entri setup dibiarkan tanpa perubahan; periksa secara lokal."),
           }).catch((error: unknown) => {
             if (!versioned && !opts.dryRun) throw error;
             // Setup parsers can quote input excerpts. Do not expose them in preview.
             if (
               error instanceof ConfigError &&
-              /^(?:Reconfigure requires|Isolation answers)/.test(error.message)
+              /^Reconfigure (?:isolation )?butuh/.test(error.message)
             )
               throw error;
             throw new ConfigError(
-              "Unable to plan setup; check repo configuration and filesystem permissions.",
+              "Setup tidak bisa direncanakan; periksa konfigurasi repo dan izin filesystem.",
             );
           });
           if (ttyAnswers) {
@@ -195,11 +223,13 @@ export function registerInitCommand(program: Command) {
               () => true,
               (error: unknown) => {
                 if (isMissingFile(error)) return false;
-                throw new ConfigError("Unable to inspect the init answers path. Nothing written.");
+                throw new ConfigError(
+                  "Path jawaban init tidak bisa diperiksa. Tidak ada yang ditulis.",
+                );
               },
             );
             if (exists) {
-              log(`Keeping existing ${INIT_ANSWERS_PATH}; it will not be overwritten.`);
+              log(`${INIT_ANSWERS_PATH} yang ada dipertahankan; tidak akan ditimpa.`);
             } else {
               const configChange = changes.find((change) => change.path === CONFIG_PATH);
               const config = configChange
@@ -207,7 +237,7 @@ export function registerInitCommand(program: Command) {
                 : await readConfig(root);
               if (stateFilePath(root, config) === resolve(path)) {
                 throw new ConfigError(
-                  "Init answers path is reserved as state_file. Nothing written.",
+                  "Path jawaban init dipakai sebagai state_file. Tidak ada yang ditulis.",
                 );
               }
               changes.push({
@@ -220,7 +250,7 @@ export function registerInitCommand(program: Command) {
           const interactivePreview = Boolean(
             versioned && !opts.yes && !opts.json && process.stdin.isTTY,
           );
-          if (interactivePreview) log("Setup preview (nothing written):");
+          if (interactivePreview) log("Pratinjau setup (belum ada yang ditulis):");
           const report = {
             schema_version: 1,
             ok: true,
@@ -232,12 +262,9 @@ export function registerInitCommand(program: Command) {
             next_steps: [] as string[],
           };
           if (removedPlatforms.length)
-            log(`Deselected (existing files kept): ${removedPlatforms.join(", ")}`);
+            log(`Tidak dipilih lagi (file yang ada dipertahankan): ${removedPlatforms.join(", ")}`);
           if (opts.dryRun || changes.length || opts.reconfigure) {
-            for (const file of report.files)
-              log(
-                `${file.action} ${file.path} (${file.token_delta >= 0 ? "+" : ""}${file.token_delta} est. tokens)`,
-              );
+            for (const file of report.files) log(formatSetupFileLine(file));
           }
           if (opts.dryRun || interactivePreview) {
             // Keep the legacy fresh-init isolation preview; print only the validated enum,
@@ -262,30 +289,34 @@ export function registerInitCommand(program: Command) {
                     stack: previous?.stack ?? answers.stack,
                     includeUserGlobalSkills: Boolean(opts.userSkills),
                     useExistingConfig: true,
+                    ...(opts.reconfigure === "personas" && previous
+                      ? { existingPersonas: await readExistingPersonas(root, previous) }
+                      : {}),
                   }).catch(() => {
-                    throw new ConfigError("Unable to preview generated setup files.");
+                    throw new ConfigError("File setup yang dihasilkan tidak bisa dipratinjau.");
                   })
                 : undefined;
             if (preview) {
               const stubs = setupFileSummary(preview.stubEdits);
               if (opts.dryRun) {
                 report.files.push(...stubs);
-                for (const line of formatInitDryRunPreview(preview, styler)) log(line);
+                for (const line of formatInitDryRunPreview(preview, styler, {
+                  verbose: Boolean(opts.verbose),
+                }))
+                  log(line);
               } else {
-                for (const file of stubs) {
-                  log(
-                    `${file.action} ${file.path} (${file.token_delta >= 0 ? "+" : ""}${file.token_delta} est. tokens)`,
-                  );
-                }
+                for (const file of stubs) log(formatSetupFileLine(file));
                 if (!createdConfig)
-                  log("Existing personas are resolved at apply; stub preview is an estimate.");
+                  log("Persona yang ada dibaca saat diterapkan; pratinjau stub hanya perkiraan.");
                 log(
-                  "Local SQLite state and missing built-in skills may be written. Repo commands are not run.",
+                  "State SQLite lokal dan skill bawaan yang belum ada dapat ditulis. Perintah repo tidak dijalankan.",
                 );
               }
             }
             if (opts.dryRun) {
-              log(`(dry-run) ${report.files.length} planned file changes. Nothing written.`);
+              log(
+                `(dry-run) ${report.files.length} perubahan file direncanakan. Tidak ada yang ditulis.`,
+              );
               if (opts.json) console.log(JSON.stringify(report, null, 2));
               return;
             }
@@ -300,7 +331,7 @@ export function registerInitCommand(program: Command) {
               report.ok = false;
               log(
                 decision === "needs-yes"
-                  ? "Nothing written; use --yes or --dry-run."
+                  ? "Tidak ada yang ditulis: tanpa terminal interaktif, pakai --yes untuk menerapkan (atau --dry-run)."
                   : "Dibatalkan. Tidak ada yang ditulis.",
               );
               if (opts.json) console.log(JSON.stringify(report, null, 2));
@@ -325,14 +356,17 @@ export function registerInitCommand(program: Command) {
             opts.reconfigure === "platforms"
           ) {
             const { LocalStore } = await import("../db/store.js");
-            const { personasForSeed } = await import("../init/seed.js");
+            const { reconfigurePersonaAdditions } = await import("../init/seed.js");
             await new LocalStore(stateFilePath(root, config)).transaction(
               config.project_id,
               config.repo_name,
               (project, dirty) => {
                 if (opts.reconfigure === "personas") {
-                  const missing = personasForSeed(answers.personaSeed, config.stack).filter(
-                    (p) => !project.personas.some((existing) => existing.alias === p.alias),
+                  // Merge only: custom-persona projects get no catalog defaults (unless `all`).
+                  const missing = reconfigurePersonaAdditions(
+                    answers.personaSeed,
+                    config.stack ?? [],
+                    project.personas,
                   );
                   if (missing.length) {
                     project.personas.push(...missing);
@@ -392,7 +426,7 @@ export function registerInitCommand(program: Command) {
             await applyFileEdits(root, agentEdits);
             report.files.push(...setupFileSummary(agentEdits));
             log("");
-            log(styler.bold("Agent Stubs"));
+            log(styler.bold("Stub Agen"));
             for (const line of summarize(agentEdits)) {
               log(`  ${checkBadge(true, styler)} ${line}`);
             }
@@ -402,42 +436,61 @@ export function registerInitCommand(program: Command) {
             platforms,
             includeUserGlobal: Boolean(opts.userSkills),
           });
-          const skillLines = formatSkillCatalogSummary(skillCatalog);
+          const skillLines = formatSkillCatalogSummary(skillCatalog, {
+            verbose: Boolean(opts.verbose),
+          });
           if (skillLines.length > 0) {
             log("");
-            log(styler.bold("Skills"));
+            log(styler.bold("Skill"));
             for (const line of skillLines) log(`  ${line}`);
           }
 
           log("");
-          log(styler.bold("Verification"));
+          log(styler.bold("Verifikasi"));
           const checks = await verifySetup(root, config, platforms);
           for (const check of checks) {
             const badge = checkBadge(check.ok, styler);
             const hint = check.hint && !check.ok ? `\n    ${styler.dim("→")} ${check.hint}` : "";
             log(`  ${badge} ${check.label}${hint}`);
           }
-          const nextFixes = formatNextFixTips(checks);
+          const nextFixes = formatNextFixTips(checks, { heading: FIX_TIPS_HEADING_ID });
           if (nextFixes) {
             log("");
             log(nextFixes);
           }
 
           report.next_steps.push(
-            'Restart your MCP client (mulai ulang sesi claude) so the "catenext" server is loaded with the new args.',
+            'Mulai ulang klien MCP (sesi claude) agar server "catenext" dimuat dengan args baru.',
           );
           if (opts.json) {
             console.log(JSON.stringify(report, null, 2));
             return;
           }
           log("");
-          log(styler.bold("Next Steps"));
-          log(`  1. Restart your MCP client so the ${styler.cyan('"catenext"')} server is loaded.`);
-          log(`  2. Run ${styler.cyan("catenext doctor")} to verify environment & MCP health.`);
+          log(styler.bold("Langkah Berikut"));
+          log(`  1. Mulai ulang klien MCP agar server ${styler.cyan('"catenext"')} dimuat.`);
           log(
-            `  3. Run ${styler.cyan("catenext brief")} to inspect project context & start orchestrating.`,
+            `  2. Jalankan ${styler.cyan("catenext doctor")} untuk memeriksa lingkungan & kesehatan MCP.`,
           );
-          log(styler.dim("  (MCP server logs: stderr `catenext mcp`)"));
+          log(
+            `  3. Jalankan ${styler.cyan("catenext brief")} untuk melihat konteks proyek & mulai orkestrasi.`,
+          );
+          log(styler.dim("  (log server MCP: stderr `catenext mcp`)"));
         }),
     );
+}
+
+/** Read-only lookup of the project's current personas for the reconfigure preview. */
+async function readExistingPersonas(
+  root: string,
+  config: CatenextConfig,
+): Promise<{ alias: string }[] | undefined> {
+  try {
+    const { LocalStore } = await import("../db/store.js");
+    return await new LocalStore(stateFilePath(root, config)).read(config.project_id, (project) =>
+      project.personas.map((p) => ({ alias: p.alias })),
+    );
+  } catch {
+    return undefined;
+  }
 }

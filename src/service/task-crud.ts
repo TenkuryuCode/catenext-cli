@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { findCycle, IdSchema, SetDependenciesInput, UpdateTaskInput } from "@catenext/shared";
 import type { z } from "zod";
 import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep } from "../core/scrubber.js";
-import { allowsRepo, type LocalTask } from "../core/state.js";
+import { allowsRepo, type LocalProject, type LocalTask } from "../core/state.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { requireCrudPermission } from "./permissions.js";
 import {
@@ -246,6 +246,90 @@ export async function cancelTask(
   return out;
 }
 
+/**
+ * Validate that every task dependency exists in `tasks`, is not self-referential,
+ * and forms an acyclic DAG. Fails with `dependency_not_found` or `dependency_cycle`.
+ */
+export function assertAcyclicTaskDependencies(
+  tasks: readonly Pick<LocalTask, "id" | "dependencies">[],
+): void {
+  const taskIds = new Set(tasks.map((t) => t.id));
+  for (const task of tasks) {
+    for (const depId of task.dependencies) {
+      if (depId === task.id) {
+        fail("dependency_cycle", "Task tidak boleh bergantung pada dirinya sendiri.");
+      }
+      if (!taskIds.has(depId)) {
+        fail("dependency_not_found", `Task dependensi ${depId} tidak ditemukan di proyek ini.`);
+      }
+    }
+  }
+  const edges = tasks.flatMap((t) =>
+    t.dependencies.map((dependsOn) => ({ task: t.id, dependsOn })),
+  );
+  const cycle = findCycle(edges);
+  if (cycle) {
+    fail("dependency_cycle", `Dependensi melingkar terdeteksi: ${cycle.join(" -> ")}.`, {
+      cycle,
+    });
+  }
+}
+
+/**
+ * Resolve persona, role, and target repo for a planned task using explicit persona/role
+ * or ordered role candidates matched against the project's registered personas.
+ */
+export function resolveTaskOwner(
+  project: Pick<LocalProject, "personas">,
+  options: {
+    persona?: string | null;
+    role?: string | null;
+    targetRepo?: string | null;
+    roleCandidates?: readonly string[];
+  },
+): { persona: string | null; role: string | null; target: string | null } {
+  const targetRepo = options.targetRepo ?? null;
+  if (options.persona) {
+    const found = project.personas.find((p) => p.alias === options.persona);
+    if (!found) {
+      fail("persona_not_found", `Persona "${options.persona}" tidak ditemukan di proyek ini.`);
+    }
+    if (targetRepo && !allowsRepo(found, targetRepo)) {
+      fail(
+        "persona_repo_mismatch",
+        `Persona "${found.alias}" tidak memegang repo "${targetRepo}".`,
+      );
+    }
+    return {
+      persona: found.alias,
+      role: options.role ?? found.role,
+      target: targetRepo ?? (found.repos.length === 1 ? (found.repos[0] ?? null) : null),
+    };
+  }
+  const candidates =
+    options.role !== undefined && options.role !== null
+      ? [options.role]
+      : (options.roleCandidates ?? []);
+  for (const candidate of candidates) {
+    const matches = project.personas
+      .filter((p) => p.role === candidate && (!targetRepo || allowsRepo(p, targetRepo)))
+      .sort((a, b) => a.alias.localeCompare(b.alias));
+    const match = matches[0];
+    if (match) {
+      return {
+        persona: match.alias,
+        role: match.role,
+        target: targetRepo ?? (match.repos.length === 1 ? (match.repos[0] ?? null) : null),
+      };
+    }
+  }
+  return {
+    persona: null,
+    role: options.role ?? candidates[0] ?? null,
+    target: targetRepo,
+  };
+}
+
 export async function setTaskDependencies(
   ctx: ServiceContext,
   taskId: string,
@@ -276,22 +360,9 @@ export async function setTaskDependencies(
     (project, dirty, _db, afterSave) => {
       const task = project.tasks.find((t) => t.id === taskId);
       if (!task) fail("not_found", "Task tidak ditemukan di proyek ini.");
-      const taskIds = new Set(project.tasks.map((t) => t.id));
-      for (const depId of nextDeps) {
-        if (!taskIds.has(depId)) {
-          fail("dependency_not_found", `Task dependensi ${depId} tidak ditemukan di proyek ini.`);
-        }
-      }
-      const edges = project.tasks.flatMap((t) => {
-        const deps = t.id === task.id ? nextDeps : t.dependencies;
-        return deps.map((dependsOn) => ({ task: t.id, dependsOn }));
-      });
-      const cycle = findCycle(edges);
-      if (cycle) {
-        fail("dependency_cycle", `Dependensi melingkar terdeteksi: ${cycle.join(" -> ")}.`, {
-          cycle,
-        });
-      }
+      assertAcyclicTaskDependencies(
+        project.tasks.map((t) => (t.id === task.id ? { id: t.id, dependencies: nextDeps } : t)),
+      );
       task.dependencies = nextDeps;
       dirty();
       const nowIso = new Date().toISOString();

@@ -13,18 +13,25 @@ export interface CheckLine {
 }
 
 export const NEXT_FIX_TIPS: Record<NonNullable<CheckLine["fixKey"]>, string> = {
-  init: "Run `catenext init` (or `catenext init --platform <id>`) if this repo is not set up yet.",
-  sync: "Run `catenext sync` to align MCP entries, `.gitignore`, and the AGENTS.md Catenext block.",
+  init: "Jalankan `catenext init` (atau `catenext init --platform <id>`) bila repo ini belum disiapkan.",
+  sync: "Jalankan `catenext sync` untuk menyelaraskan entri MCP, `.gitignore`, dan blok Catenext di AGENTS.md.",
   "sync-force":
-    "Run `catenext sync --force` to refresh CATENEXT.md, platform entry pointers, AGENTS.md block, and agent stubs.",
-  "sync-fix": "Run `catenext sync --fix` for duplicate, stale, or repo-mismatched MCP entries.",
+    "Jalankan `catenext sync --force` untuk memperbarui CATENEXT.md, pointer entri platform, blok AGENTS.md, dan stub agen.",
+  "sync-fix":
+    "Jalankan `catenext sync --fix` untuk entri MCP yang ganda, basi, atau tidak sesuai repo.",
   skills:
-    "Fix invalid files under `.catenext/skills/` (frontmatter, name=file, content rules); inspect with `catenext skill list`.",
-  verify: "Run `catenext verify` after syncing, then restart your IDE.",
+    "Perbaiki file tidak valid di `.catenext/skills/` (frontmatter, name=file, aturan isi); periksa dengan `catenext skill list`.",
+  verify: "Jalankan `catenext verify` setelah sync, lalu mulai ulang IDE Anda.",
 };
 
-/** Ordered, de-duplicated numbered tips for artifact/MCP/skill hygiene failures. */
-export function formatNextFixTips(lines: CheckLine[]): string {
+/** Heading init/sync print above fix tips (Indonesian output). */
+export const FIX_TIPS_HEADING_ID = "Langkah perbaikan:";
+
+/**
+ * Ordered, de-duplicated numbered tips for artifact/MCP/skill hygiene failures.
+ * `heading` defaults to the doctor/verify heading; init and sync pass {@link FIX_TIPS_HEADING_ID}.
+ */
+export function formatNextFixTips(lines: CheckLine[], opts: { heading?: string } = {}): string {
   const order: NonNullable<CheckLine["fixKey"]>[] = [
     "init",
     "sync-fix",
@@ -43,10 +50,13 @@ export function formatNextFixTips(lines: CheckLine[]): string {
   const tips = order
     .filter((key) => wanted.has(key))
     .map((key, index) => `${index + 1}. ${NEXT_FIX_TIPS[key]}`);
-  return ["Next steps:", ...tips].join("\n");
+  return [opts.heading ?? "Next steps:", ...tips].join("\n");
 }
 
-export function formatChecks(lines: CheckLine[], opts: { styler?: Styler } = {}): string {
+export function formatChecks(
+  lines: CheckLine[],
+  opts: { styler?: Styler; heading?: string } = {},
+): string {
   const styler = opts.styler ?? createStyler();
   const body = lines
     .map(
@@ -54,6 +64,6 @@ export function formatChecks(lines: CheckLine[], opts: { styler?: Styler } = {})
         `${checkBadge(warn && ok ? "warn" : ok, styler)} ${label}${hint && (!ok || warn) ? `\n${styler.dim(`    → ${hint}`)}` : ""}`,
     )
     .join("\n");
-  const nextFix = formatNextFixTips(lines);
+  const nextFix = formatNextFixTips(lines, { heading: opts.heading });
   return nextFix ? `${body}\n\n${nextFix}` : body;
 }

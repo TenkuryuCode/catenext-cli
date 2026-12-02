@@ -5,6 +5,7 @@ import {
   epicArchive,
   epicArchiveDone,
   epicCreate,
+  epicDelete,
   epicList,
   epicRestore,
   epicSummary,
@@ -196,6 +197,15 @@ export function registerEpicCommands(program: Command) {
     .option("--json", "Keluaran JSON")
     .action((epicId: string, opts: { title?: string; description?: string; json?: boolean }) =>
       friendly(async () => epicUpdate(await cliService(), epicId, opts)),
+    );
+
+  epic
+    .command("delete")
+    .description("Hapus epic kosong tanpa riwayat epic run")
+    .argument("<epic_id>", "ID epic yang ingin dihapus")
+    .option("--json", "Keluaran JSON")
+    .action((epicId: string, opts: { json?: boolean }) =>
+      friendly(async () => epicDelete(await cliService(), epicId, opts)),
     );
 
   epic

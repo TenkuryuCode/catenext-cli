@@ -436,10 +436,20 @@ export const ClaimGraphFileSchema = GraphNeighborFileSchema.extend({
 });
 export type ClaimGraphFile = z.infer<typeof ClaimGraphFileSchema>;
 
+/** A requested path that is not a file node in the graph (folder or unindexed path). */
+export const GraphMissingTargetSchema = z.object({
+  path: z.string(),
+  reason: z.enum(["directory", "not_indexed"]),
+  message: z.string(),
+  suggestions: z.array(z.string()).max(5).optional(),
+});
+export type GraphMissingTarget = z.infer<typeof GraphMissingTargetSchema>;
+
 export const GraphNeighborsOutput = z.object({
   path: z.string().optional(),
   edges: z.array(GraphEdgeSchema).max(40),
   files: z.array(GraphNeighborFileSchema).optional(),
+  missing: z.array(GraphMissingTargetSchema).max(5).optional(),
   stale: z.boolean().optional(),
   stale_reason: z.string().optional(),
 });
@@ -683,6 +693,19 @@ export const GraphSummaryOutput = z.object({
     symbols: z.number().int().min(0),
     edges: z.number().int().min(0),
   }),
+  /**
+   * Explains how `totals.files` relates to the indexed file count reported by `catenext index`
+   * (every row in the graph `files` table): totals.files + excluded_tests + excluded_by_prefix
+   * === indexed_files.
+   */
+  coverage: z
+    .object({
+      indexed_files: z.number().int().min(0),
+      excluded_tests: z.number().int().min(0),
+      excluded_by_prefix: z.number().int().min(0),
+      note: z.string().optional(),
+    })
+    .optional(),
   groups: z.array(GraphSummaryGroupSchema),
   group_edges: z.array(GraphSummaryGroupEdgeSchema),
   hubs: z.array(GraphSummaryHubSchema),

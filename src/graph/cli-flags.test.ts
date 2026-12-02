@@ -583,7 +583,7 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
         files_modified: ["src/core/db.ts"],
         key_decisions: ["Return numeric version from queryDb"],
         notes_for_next_agent: "queryDb is ready in src/core/db.ts",
-        verification_command: "pnpm test",
+        verification_command: "pnpm test: 4 passed, 0 failed",
         git_branch: "feat/db-helper",
         last_commit_hash: "a".repeat(40),
       },

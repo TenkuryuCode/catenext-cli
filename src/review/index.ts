@@ -14,3 +14,19 @@ export {
   type ReviewContextSnapshot,
   snapshotReviewContext,
 } from "./snapshot.js";
+export {
+  type ApprovalCardHeader,
+  defaultTestScopedRunner,
+  formatTestScopedCard,
+  parseTestCounts,
+  resolveTestScopedArgv,
+  runTestScoped,
+  scopeArgv,
+  scopedTestFiles,
+  TEST_SCOPED_DEFAULT_TIMEOUT_S,
+  type TestCounts,
+  type TestScopedOptions,
+  type TestScopedResult,
+  type TestScopedRun,
+  type TestScopedRunner,
+} from "./test-scoped.js";

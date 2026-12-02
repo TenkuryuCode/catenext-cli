@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import {
   CompleteHandoffInput,
@@ -166,6 +167,80 @@ export async function taskReview(service: LocalService, input: unknown, json: bo
     if (result.warning) console.error(result.warning);
   }
   if ("warning" in result && result.warning) process.exitCode = 1;
+}
+
+export interface ReviewTestScopedCliOptions {
+  sha?: string;
+  base?: string;
+  cmd?: string[];
+  setup?: boolean;
+  timeout?: number;
+  keep?: boolean;
+  json?: boolean;
+}
+
+function splitCommandTokens(raw: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i] as string;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        current += raw[i + 1] as string;
+        i += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        out.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+function normalizeCmdArgv(cmd?: readonly string[]): string[] | undefined {
+  if (!cmd?.length) return undefined;
+  if (cmd.length === 1 && /\s/.test(cmd[0] ?? "") && !existsSync(cmd[0] ?? "")) {
+    const parts = splitCommandTokens((cmd[0] ?? "").trim());
+    return parts.length ? parts : undefined;
+  }
+  return [...cmd];
+}
+
+/** Orchestrator: jalankan test_scoped di SHA handoff pada worktree bersih dan tampilkan kartu approval. */
+export async function taskReviewTestScoped(
+  service: LocalService,
+  taskId: string,
+  opts: ReviewTestScopedCliOptions = {},
+) {
+  const cmd = normalizeCmdArgv(opts.cmd);
+  const report = await service.reviewTestScoped(taskId, {
+    ...(opts.sha !== undefined ? { sha: opts.sha } : {}),
+    ...(opts.base !== undefined ? { base: opts.base } : {}),
+    ...(cmd ? { cmd } : {}),
+    ...(opts.setup !== undefined ? { setup: opts.setup } : {}),
+    ...(opts.timeout !== undefined ? { timeoutS: opts.timeout } : {}),
+    ...(opts.keep !== undefined ? { keep: opts.keep } : {}),
+  });
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(report.approval_card.join("\n"));
+  }
+  if (!report.result.test.ok) process.exitCode = 1;
+  return report;
 }
 
 /** Orchestrator: kembalikan task ke kolom Revisi atau tetapkan persona/role (manage_task). */

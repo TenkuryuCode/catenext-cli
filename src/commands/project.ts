@@ -34,6 +34,37 @@ import {
 import { PERMISSION_ACTIONS } from "../core/state.js";
 import { friendly, parseIntRange } from "./shared.js";
 
+interface IndexHookOpts {
+  installHooks?: boolean;
+  uninstallHooks?: boolean;
+  hook?: string;
+  json?: boolean;
+}
+
+async function runIndexHooksCommand(opts: IndexHookOpts): Promise<void> {
+  const root = await requireRoot();
+  const { installGitHooks, uninstallGitHooks } = await import("../graph/git-hooks.js");
+  const result = opts.uninstallHooks
+    ? await uninstallGitHooks({ root })
+    : await installGitHooks({ root });
+  if (opts.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  console.log(`Git hooks (${result.hooks_dir}):`);
+  for (const { hook, action } of result.hooks) console.log(`  ${hook}: ${action}`);
+  if (result.hooks.some((h) => h.action === "conflict")) {
+    console.log(
+      "! Hook bertanda conflict sudah punya cadangan .pre-catenext; rapikan manual lalu ulangi.",
+    );
+  }
+  if (!opts.uninstallHooks) {
+    console.log(
+      "✓ Indeks graf akan diperbarui otomatis setelah commit/checkout/merge (nonaktifkan dengan CATENEXT_NO_AUTO_REINDEX=1).",
+    );
+  }
+}
+
 /** Register `root`, `permission`, `index`, `doc`, and `search` commands. */
 export function registerProjectCommands(program: Command) {
   const context = program.command("context").description("Show or verify confirmed repo context");
@@ -214,8 +245,30 @@ export function registerProjectCommands(program: Command) {
       "Bangun indeks vektor embedding inkremental (memerlukan config.embeddings)",
     )
     .option("--force", "Paksa re-index penuh meskipun indeks masih fresh")
+    .option(
+      "--install-hooks",
+      "Pasang git hook post-commit/post-checkout/post-merge untuk re-index otomatis (hook lama dirantai, tidak ditimpa)",
+    )
+    .option("--uninstall-hooks", "Lepas git hook re-index otomatis (hook lama dipulihkan)")
+    .addOption(
+      new Option("--hook <event>", "Internal: dijalankan oleh git hook Catenext").hideHelp(),
+    )
     .option("--json", "Keluaran JSON")
-    .action((opts: IndexCommandOpts) => friendly(() => runIndexCommand(opts)));
+    .action((opts: IndexCommandOpts & IndexHookOpts) =>
+      friendly(async () => {
+        if (opts.hook !== undefined) {
+          // Called from a Git hook: never fail or print, whatever happens.
+          const { runHookReindex } = await import("../graph/git-hooks.js");
+          await runHookReindex();
+          return;
+        }
+        if (opts.installHooks || opts.uninstallHooks) {
+          await runIndexHooksCommand(opts);
+          return;
+        }
+        await runIndexCommand(opts);
+      }),
+    );
 
   const doc = program
     .command("doc")

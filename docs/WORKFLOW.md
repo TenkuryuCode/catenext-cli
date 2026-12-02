@@ -1,4 +1,4 @@
-# Catenext Workflow: From Zero to Merged Code (v0.25.1)
+# Catenext Workflow: From Zero to Merged Code (v0.26.0)
 
 This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
 
@@ -28,7 +28,7 @@ In `v0.25.0`, there are **two ways** to set up a project. Pick whichever feels e
 Inside your Git project folder, run:
 
 ```bash
-catenext init
+catenext start   # runs init, sync, index, doctor, verify in one safe flow (or run catenext init)
 ```
 
 The wizard walks you through:
@@ -36,9 +36,9 @@ The wizard walks you through:
 1. **Chat language** (e.g. `en`, `id`, `pt-BR`) — internal agent rules stay English for reliability, while Q&A with you follows your language.
 2. **Work style** (`balanced`, `fast`, or `careful`).
 3. **Your AI app(s)** (`claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`).
-4. **Persona team** matching your repository.
-5. **Repo facts** (languages/stack, test/build/lint commands, folder ownership). Catenext suggests detected values and **never executes project commands during init**. Type `use` to accept suggestions, `skip` to ignore them, or customize fields.
-6. **Isolation mode** (fresh `v0.25.0` projects default to `epic`).
+4. **Persona team** matching your repository (stack- and layout-aware personas with clean-code rules).
+5. **Repo facts & greenfield setup** — for existing repos, Catenext suggests detected stack, commands, and folder ownership (**never executing project commands during init**; type `use`, `skip`, or customize). For new/empty projects, `init` can run a requirements interview, suggest stacks with trade-offs (+ custom ADR), set an explicit `polyrepo`/`monorepo` layout, and plan clean-code/security baselines plus web, browser extension, or APK scaffold presets.
+6. **Isolation mode** (fresh `v0.25.0+` projects default to `epic`).
 
 Before writing anything, Catenext shows every planned file and estimated token delta. After you confirm, it saves `.catenext/init-answers.yaml` (without overwriting an existing answers file).
 
@@ -63,7 +63,8 @@ If you want your AI assistant to inspect the project and draft the setup for you
 ```bash
 catenext verify --platform <your-platform-id>
 catenext context verify
-catenext index
+catenext doctor --deep
+catenext index --install-hooks
 ```
 
 Then **restart your AI app completely**, open a **new chat from the project root folder**, and send:
@@ -74,7 +75,7 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.25.1`:
+Here is the full lifecycle of a feature in Catenext `v0.26.0`:
 
 ```text
 1. You ask for a feature in chat
@@ -113,7 +114,7 @@ Talk normally to the orchestrator:
 
 #### Step 2 — Approve the plan (`DRAFT → TODO`)
 
-The orchestrator does not jump straight into editing code. It creates tasks in `DRAFT` and shows a card:
+The orchestrator does not jump straight into editing code. It plans an epic + `DRAFT` tasks (using `catenext epic templates` / `task templates`, or a multi-epic roadmap saved to `sync-board` for greenfield apps) and shows a card:
 
 ```text
 APPROVAL NEEDED
@@ -136,7 +137,7 @@ Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `
 
 #### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
 
-When a specialist finishes and attaches verification output (such as `pnpm test`), the task moves to `NEEDS_REVIEW`. The orchestrator presents another approval card with changed-file and test evidence:
+When a specialist finishes and attaches verification output (such as `pnpm test`), the task moves to `NEEDS_REVIEW`. Optionally run `catenext review test-scoped <task_id>` or `catenext brief --test-scoped` to re-run targeted tests at the handoff SHA on a clean worktree. The orchestrator presents an approval card with changed-file and test evidence:
 
 - Reply **`1`** if it looks good.
 - Reply **`2`** with feedback if something needs fixing (revisions reuse the same task).
@@ -173,9 +174,11 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean over time (`v0.25.1`)
+## 5. Keeping context lean & monitoring (`v0.26.0`)
 
-- **Auto micro-reindex & targeted graph lookups:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) automatically run a fast git-aware micro-reindex for small dirty-file edits and use SQLite schema v16 `symbols_fts` so agents stay fresh without full re-indexes.
+- **Auto micro-reindex & git hooks:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) and `session_brief` run fast incremental re-indexes; install `catenext index --install-hooks` (`post-commit`, `post-checkout`, `post-merge`, chaining existing hooks) to keep the graph fresh automatically.
+- **Board UX, read-only dashboard & error help:** inspect progress with `catenext board --status todo,needs_review --watch`, launch the read-only local web dashboard with `catenext ui`, or look up any error code or term with `catenext explain <topic>`.
+- **Architecture & ownership guardrails:** `catenext doctor` checks layer boundaries, file/class size limits, and `folder_map` ownership drift against personas (`--deep` also probes third-party MCP servers and hooks).
 - **Task slicing guardrail:** set `overrides.max_scope_files` (`1–20`, or `null`) in `.catenext/config.yaml` to keep each task focused on a small set of files, and rotate long chats between epics.
 - **Section-level document updates:** working docs like `sync-board` and `blueprint` can be updated or archived per Markdown section via `save_document`, avoiding noisy full-document rewrites.
 - **Archiving completed epics:** when finished epics pile up on your board, run:

@@ -33,7 +33,7 @@ export const plan = (
 export const handoff = (options: Partial<HandoffSummary> = {}): HandoffSummary => ({
   files_modified: ["src/main.ts"],
   key_decisions: ["Reuse existing data model"],
-  verification_command: "pnpm test",
+  verification_command: "pnpm test: 5 passed, 0 failed",
   notes_for_next_agent: "Reviewed locally",
   git_branch: "feat/local",
   last_commit_hash: heads.current,

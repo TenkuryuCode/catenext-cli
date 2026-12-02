@@ -82,7 +82,14 @@ export function buildElicitationMessage(card: PendingApprovalCard): string {
   if (card.handoff) {
     const branch = sanitizeDisplayText(scrubText(card.handoff.branch), 120);
     const commit = sanitizeDisplayText(scrubText(card.handoff.commit), 64);
-    lines.push(`Branch: ${branch} | Commit: ${commit}`);
+    lines.push(
+      `Branch: ${branch} | Commit: ${commit} | Files: ${card.handoff.files_modified.length}`,
+    );
+    if (card.handoff.verification_command) {
+      lines.push(
+        `Handoff verify: ${sanitizeDisplayText(scrubText(card.handoff.verification_command), 200)}`,
+      );
+    }
   }
   lines.push(`Snapshot: ${snapshot}`);
   return lines.join("\n");
