@@ -271,6 +271,7 @@ export const MANAGE_TASK_AGENT_ACTIONS = [
   "return_to_draft",
   "unblock",
   "release_stale",
+  "force_release",
 ] as const;
 
 export const MANAGE_TASK_ACTIONS = [
@@ -303,12 +304,14 @@ function validateManageTaskInput(
       message: "assign butuh agent_alias atau role.",
     });
   }
-  if (v.action === "release_stale" && v.expected_lease_expires_at === undefined) {
+  if (
+    (v.action === "release_stale" || v.action === "force_release") &&
+    v.expected_lease_expires_at === undefined
+  ) {
     ctx.addIssue({
       code: "custom",
       path: ["expected_lease_expires_at"],
-      message:
-        "release_stale butuh expected_lease_expires_at (lease_expires_at dari session_brief).",
+      message: `${v.action} butuh expected_lease_expires_at (lease_expires_at dari session_brief).`,
     });
   }
 }
@@ -323,7 +326,7 @@ export const ManageTaskInput = z
     agent_alias: AgentAliasSchema.nullable().optional(),
     /** Role task tanpa persona tertentu. Diabaikan bila agent_alias diisi (role ikut persona). */
     role: RoleSchema.nullable().optional(),
-    /** Wajib untuk release_stale: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
+    /** Wajib untuk release_stale / force_release: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
     expected_lease_expires_at: IsoDateTimeSchema.optional(),
   })
   .superRefine(validateManageTaskInput);
@@ -336,7 +339,7 @@ export const ManageTaskAgentInput = z
     feedback: z.string().trim().min(5).max(2000).optional(),
     agent_alias: AgentAliasSchema.nullable().optional(),
     role: RoleSchema.nullable().optional(),
-    /** Wajib untuk release_stale: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
+    /** Wajib untuk release_stale / force_release: expiresAt lease yang dibaca; berubah (diperpanjang) = lease_changed. */
     expected_lease_expires_at: IsoDateTimeSchema.optional(),
   })
   .superRefine(validateManageTaskInput);

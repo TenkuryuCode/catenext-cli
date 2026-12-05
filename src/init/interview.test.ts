@@ -331,6 +331,25 @@ describe("runInitInterview", () => {
       "Terlalu banyak jawaban setup tidak valid. Tidak ada yang ditulis.",
     );
   });
+
+  it("accepts inplace isolation answer in TTY interview and documents it on invalid input", async () => {
+    const { result, output } = await interview([
+      "",
+      "",
+      "cursor",
+      "",
+      "use",
+      "unknown-mode",
+      "INPLACE",
+    ]);
+    expect(output).toContain("Pilih epic, task, atau inplace.");
+    expect(result).toMatchObject({
+      kind: "versioned",
+      answers: {
+        isolation: { mode: "inplace", max_worktrees: 2 },
+      },
+    });
+  });
 });
 
 async function interview(responses: Array<string | null>) {

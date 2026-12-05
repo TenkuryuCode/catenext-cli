@@ -299,10 +299,17 @@ export async function sessionBriefHints(
       ),
     );
   }
-  if (resolveIsolationMode(ctx.config) === "epic") {
+  const isolationMode = resolveIsolationMode(ctx.config);
+  if (isolationMode === "epic") {
     hints.push(
       briefText(
         "Epic isolation: delegate one coding task per epic at a time. Use claim without worktree flags; the service manages checkout and detached idle.",
+      ),
+    );
+  } else if (isolationMode === "inplace") {
+    hints.push(
+      briefText(
+        "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
       ),
     );
   }

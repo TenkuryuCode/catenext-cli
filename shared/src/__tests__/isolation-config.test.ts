@@ -4,15 +4,19 @@ import {
   ClaimTaskInput,
   ClaimTaskOutput,
   DEFAULT_ISOLATION_MAX_WORKTREES,
+  DEFAULT_LEASE_TTL_MINUTES,
   DEFAULT_SETUP_TIMEOUT_S,
   DEFAULT_VERIFY_MAX_WORKERS,
   EpicWorktreeMarkerSchema,
   epicIntegrationBranch,
   epicTaskBranch,
   ISOLATION_ERROR_CODES,
+  ISOLATION_MODES,
   IsolationErrorCodeSchema,
+  LeaseConfigSchema,
   LeaseWorktreeIsolationSchema,
   resolveIsolationMode,
+  resolveLeaseMs,
 } from "../index.js";
 
 const PROJECT_ID = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
@@ -67,6 +71,39 @@ describe("CatenextConfigSchema isolation keys", () => {
     expect(cfg.cleanup?.after).toBe("ask");
   });
 
+  it("accepts inplace isolation mode and lists inplace in ISOLATION_MODES", () => {
+    expect([...ISOLATION_MODES]).toEqual(["epic", "task", "inplace"]);
+    const cfg = CatenextConfigSchema.parse({ ...base, isolation: { mode: "inplace" } });
+    expect(resolveIsolationMode(cfg)).toBe("inplace");
+  });
+
+  it("validates lease config and resolves lease TTL in ms (default 10m)", () => {
+    expect(DEFAULT_LEASE_TTL_MINUTES).toBe(10);
+    const absent = CatenextConfigSchema.parse(base);
+    expect(absent.lease).toBeUndefined();
+    expect(resolveLeaseMs(absent)).toBe(10 * 60 * 1000);
+
+    const defaulted = CatenextConfigSchema.parse({ ...base, lease: {} });
+    expect(defaulted.lease).toEqual({ ttl_minutes: 10 });
+    expect(resolveLeaseMs(defaulted)).toBe(10 * 60 * 1000);
+
+    for (const ttl of [1, 45, 120]) {
+      const cfg = CatenextConfigSchema.parse({ ...base, lease: { ttl_minutes: ttl } });
+      expect(resolveLeaseMs(cfg)).toBe(ttl * 60 * 1000);
+    }
+
+    for (const bad of [
+      { ttl_minutes: 0 },
+      { ttl_minutes: -1 },
+      { ttl_minutes: 121 },
+      { ttl_minutes: 10.5 },
+      { ttl_minutes: 10, extra: 1 },
+    ]) {
+      expect(LeaseConfigSchema.safeParse(bad).success).toBe(false);
+      expect(CatenextConfigSchema.safeParse({ ...base, lease: bad }).success).toBe(false);
+    }
+  });
+
   it("accepts install false", () => {
     const cfg = CatenextConfigSchema.parse({ ...base, setup: { install: false } });
     expect(cfg.setup?.install).toBe(false);
@@ -109,6 +146,9 @@ describe("claim isolation contracts", () => {
   it("ClaimTaskInput accepts isolation and stays valid without it", () => {
     expect(ClaimTaskInput.parse({ task_id: TASK_ID }).isolation).toBeUndefined();
     expect(ClaimTaskInput.parse({ task_id: TASK_ID, isolation: "epic" }).isolation).toBe("epic");
+    expect(ClaimTaskInput.parse({ task_id: TASK_ID, isolation: "inplace" }).isolation).toBe(
+      "inplace",
+    );
     expect(ClaimTaskInput.safeParse({ task_id: TASK_ID, isolation: "repo" }).success).toBe(false);
   });
 

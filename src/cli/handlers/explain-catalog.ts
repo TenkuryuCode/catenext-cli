@@ -56,14 +56,15 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     key: "lease",
     title: "Lease",
     category: "glossary",
-    aliases: ["lease_id"],
+    aliases: ["lease_id", "release", "force_release"],
     summary: "Kunci kepemilikan sementara (berbatas waktu) saat worker mengerjakan sebuah task.",
     explanation:
       "Lease adalah token pengunci (`lease_id`) dengan masa berlaku (`expires_at`) yang diberikan saat `catenext claim`. Tujuannya mencegah dua agen mengerjakan task yang sama sekaligus dan memastikan hanya pemegang lease sah yang bisa melakukan handoff (`catenext done`).",
     steps: [
       "Dapatkan `lease_id` saat claim: `catenext claim <task_id> --as <alias> --json`",
       'Sertakan `--lease <lease_id>` saat menyerahkan hasil: `catenext done <task_id> --lease <lease_id> --notes "..." --verify "..."`',
-      "Jika sesi terhenti dan lease kedaluwarsa, orchestrator/manusia dapat melepasnya: `catenext unlock <task_id>`",
+      "Jika sesi terhenti dan lease kedaluwarsa, orchestrator/manusia dapat melepasnya: `catenext release <task_id> --stale`",
+      "Untuk memaksa lepas lease aktif tanpa menunggu kedaluwarsa (orchestrator/manusia): `catenext release <task_id> --force`",
     ],
     related: ["worktree", "handoff", "lease_expired", "not_lock_holder"],
   },
@@ -128,17 +129,18 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
   },
   {
     key: "isolation",
-    title: "Isolation Mode (task vs epic)",
+    title: "Isolation Mode (task vs epic vs inplace)",
     category: "glossary",
     aliases: ["isolation_mode"],
     summary:
-      "Strategi isolasi Git di `.catenext/config.yaml`: per-task (`task`) atau per-epic (`epic`).",
+      "Strategi isolasi Git di `.catenext/config.yaml`: per-task (`task`), per-epic (`epic`), atau di checkout root (`inplace`).",
     explanation:
-      "Catenext mendukung dua mode isolasi: (1) `task` (default/legacy), di mana tiap task paralel memakai worktree/branch sendiri (`--create-worktree`); (2) `epic`, di mana satu epic berbagi satu worktree dan branch integrasi (`catenext/epic/<epic>/integration`) sehingga satu coding task dikerjakan berurutan lalu diintegrasikan saat `review approve`.",
+      "Catenext mendukung tiga mode isolasi: (1) `task` (default/legacy), di mana tiap task paralel memakai worktree/branch sendiri (`--create-worktree`); (2) `epic`, di mana satu epic berbagi satu worktree dan branch integrasi (`catenext/epic/<epic>/integration`) sehingga satu coding task dikerjakan berurutan lalu diintegrasikan saat `review approve`; (3) `inplace`, di mana worker bekerja langsung di checkout root pada branch saat ini secara berurutan (1 coding task per repo) tanpa membuat worktree.",
     steps: [
       "Cek mode isolasi proyek lewat `catenext brief --json` atau `.catenext/config.yaml`.",
       "Mode `task`: claim memakai `catenext claim <id> --as <alias> --create-worktree --json`.",
       "Mode `epic`: claim tanpa flag worktree (`catenext claim <id> --as <alias> --json`); Catenext mengelola checkout epic otomatis.",
+      "Mode `inplace`: claim tanpa flag worktree (`catenext claim <id> --as <alias> --json`); worker bekerja berurutan di checkout root.",
     ],
     related: ["epic", "worktree", "integration_conflict"],
   },
@@ -660,15 +662,14 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     key: "lease_not_stale",
     title: "lease_not_stale",
     category: "error",
-    summary:
-      "Lease masih aktif dan belum kedaluwarsa sehingga tidak bisa dilepas paksa sebagai stale.",
+    summary: "Lease masih aktif dan belum kedaluwarsa sehingga tidak bisa dilepas sebagai stale.",
     explanation:
-      "Perintah `release_stale` / `unlock` menolak melepas lease karena waktu kedaluwarsa belum lewat dan direktori worktree-nya masih ada.",
+      "Perintah `release_stale` / `catenext release --stale` menolak melepas lease karena waktu kedaluwarsa belum lewat dan direktori worktree-nya masih ada.",
     steps: [
       "Tunggu hingga lease kedaluwarsa atau minta worker yang memegang lease menjalankan `catenext block` / `catenext done`.",
-      "Gunakan `catenext unlock <task_id> --force` hanya jika Anda yakin sesi worker benar-benar sudah mati.",
+      "Gunakan `catenext release <task_id> --force` (atau `manage_task` aksi `force_release`) hanya jika Anda yakin sesi worker benar-benar sudah mati.",
     ],
-    related: ["lease_expired", "release_stale_forbidden"],
+    related: ["lease_expired", "release_stale_forbidden", "force_release_forbidden"],
   },
   {
     key: "release_stale_forbidden",
@@ -676,11 +677,23 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     category: "error",
     summary: "Operasi `release_stale` hanya boleh dijalankan oleh orchestrator atau manusia.",
     explanation:
-      "Subagent worker tidak diizinkan melepas paksa lease milik worker lain demi keamanan alur kerja.",
+      "Subagent worker tidak diizinkan melepas lease stale milik worker lain demi keamanan alur kerja.",
     steps: [
-      "Laporkan ke orchestrator/manusia agar mereka menjalankan `catenext unlock <task_id>`.",
+      "Laporkan ke orchestrator/manusia agar mereka menjalankan `catenext release <task_id> --stale`.",
     ],
-    related: ["lease_not_stale", "permission_denied"],
+    related: ["lease_not_stale", "force_release_forbidden", "permission_denied"],
+  },
+  {
+    key: "force_release_forbidden",
+    title: "force_release_forbidden",
+    category: "error",
+    summary: "Operasi `force_release` hanya boleh dijalankan oleh orchestrator atau manusia.",
+    explanation:
+      "Subagent worker/reviewer tidak diizinkan memaksa lepas lease aktif milik worker lain demi keamanan alur kerja.",
+    steps: [
+      "Laporkan ke orchestrator/manusia agar mereka menjalankan `catenext release <task_id> --force`.",
+    ],
+    related: ["lease_not_stale", "release_stale_forbidden", "permission_denied"],
   },
   {
     key: "invalid_timestamp",
@@ -743,6 +756,19 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Atau arahkan ke worktree yang sudah ada: `catenext claim <task_id> --as <alias> --worktree <path> --json`",
     ],
     related: ["worktree", "isolation"],
+  },
+  {
+    key: "inplace_no_worktree",
+    title: "inplace_no_worktree",
+    category: "error",
+    summary: "Mode isolasi `inplace` menolak parameter atau flag worktree saat claim.",
+    explanation:
+      "Saat `.catenext/config.yaml` memakai `isolation.mode: inplace` (atau `--isolation inplace` digunakan), worker bekerja berurutan langsung di checkout root pada branch saat ini tanpa membuat atau melampirkan worktree.",
+    steps: [
+      "Jalankan claim ulang tanpa `--worktree`, `--create-worktree`, `--branch`, `--path`, atau `--base`.",
+      "Atau timpa dengan `--isolation task` bila ingin memakai worktree terpisah untuk task tersebut.",
+    ],
+    related: ["isolation", "repo_busy", "worktree_required"],
   },
   {
     key: "worktree_create_failed",

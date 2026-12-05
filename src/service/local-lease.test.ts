@@ -34,10 +34,31 @@ function makeTask(overrides: Partial<LocalTask> = {}): LocalTask {
 
 describe("local-lease", () => {
   describe("leaseEnd", () => {
-    it("computes ISO expiry offset by LOCK_LEASE_MS", () => {
+    it("computes ISO expiry offset by LOCK_LEASE_MS and custom leaseMs", () => {
       const now = Date.UTC(2026, 0, 1, 12, 0, 0);
       expect(leaseEnd(now)).toBe(new Date(now + LOCK_LEASE_MS).toISOString());
       expect(leaseEnd(0)).toBe(new Date(LOCK_LEASE_MS).toISOString());
+      expect(leaseEnd(now, 5 * 60 * 1000)).toBe(new Date(now + 5 * 60 * 1000).toISOString());
+      expect(leaseEnd(now, 1)).toBe(new Date(now + 1).toISOString());
+    });
+
+    it("throws LocalServiceError(invalid_input) for non-positive or non-finite leaseMs", () => {
+      const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+      for (const bad of [
+        0,
+        -1000,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        try {
+          leaseEnd(now, bad);
+          expect.unreachable(`expected failure for leaseMs=${bad}`);
+        } catch (err) {
+          expect(err).toBeInstanceOf(LocalServiceError);
+          expect(err).toMatchObject({ code: "invalid_input" });
+        }
+      }
     });
 
     it("throws LocalServiceError(invalid_timestamp) for NaN, Infinity, and overflow timestamps", () => {

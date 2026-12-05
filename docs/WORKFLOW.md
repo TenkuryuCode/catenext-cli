@@ -1,4 +1,4 @@
-# Catenext Workflow: From Zero to Merged Code (v0.26.0)
+# Catenext Workflow: From Zero to Merged Code (v0.26.1)
 
 This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
 
@@ -21,7 +21,7 @@ Think of building a feature like renovating a house:
 
 ## 2. Step 0 — Set up your project (once per project)
 
-In `v0.25.0`, there are **two ways** to set up a project. Pick whichever feels easiest.
+In `v0.26.1`, there are **two ways** to set up a project. Pick whichever feels easiest.
 
 ### Option A: Terminal wizard (simplest)
 
@@ -38,7 +38,7 @@ The wizard walks you through:
 3. **Your AI app(s)** (`claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`).
 4. **Persona team** matching your repository (stack- and layout-aware personas with clean-code rules).
 5. **Repo facts & greenfield setup** — for existing repos, Catenext suggests detected stack, commands, and folder ownership (**never executing project commands during init**; type `use`, `skip`, or customize). For new/empty projects, `init` can run a requirements interview, suggest stacks with trade-offs (+ custom ADR), set an explicit `polyrepo`/`monorepo` layout, and plan clean-code/security baselines plus web, browser extension, or APK scaffold presets.
-6. **Isolation mode** (fresh `v0.25.0+` projects default to `epic`).
+6. **Isolation mode** (fresh projects default to `epic`; `task` and `inplace` are also supported).
 
 Before writing anything, Catenext shows every planned file and estimated token delta. After you confirm, it saves `.catenext/init-answers.yaml` (without overwriting an existing answers file).
 
@@ -75,7 +75,7 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.26.0`:
+Here is the full lifecycle of a feature in Catenext `v0.26.1`:
 
 ```text
 1. You ask for a feature in chat
@@ -132,8 +132,9 @@ Transition: DRAFT → TODO
 Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `tester`, etc.) — optionally printing a ready-to-paste delegation brief with `catenext task brief <task_id>`:
 
 - **Automatic context on claim (`v0.25.1`):** `claim_task` auto-includes a priority-truncated `context_pack` (epic summary, `sync-board` excerpt, skills, and code-graph slice with fallback seeds) so specialists start with the right files immediately.
-- **In `epic` mode (default for fresh `v0.25.0+` projects):** all tasks in one epic share **one managed epic worktree** sequentially. Your `main` branch is never dirtied mid-feature.
+- **In `epic` mode (default for fresh projects):** all tasks in one epic share **one managed epic worktree** sequentially. Your `main` branch is never dirtied mid-feature.
 - **Parallel epics:** if you run two unrelated epics at the same time, each epic gets its own isolated checkout (up to `isolation.max_worktrees`, default `2`).
+- **In `inplace` mode (`v0.26.1`):** coding tasks run sequentially on the current root branch without worktrees. One active coding lease per repo prevents concurrent claims; worktree flags are rejected.
 
 #### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
 
@@ -158,12 +159,15 @@ Approving a task card (`1`) **never** automatically pushes, merges, tags, or pub
 
 ---
 
-## 4. Fresh `v0.25.0` projects vs existing projects
+## 4. Isolation modes
 
-| Project type | Default isolation mode | How it works |
-| --- | --- | --- |
-| **New project** (`catenext init` in `v0.25.0`) | **`epic`** (default) | One managed worktree per epic, reused sequentially across its tasks. Saves disk space (`node_modules` isn't duplicated per small task) and keeps integration clean. |
-| **Existing project** (config from `< 0.25.0` without `isolation`) | **`task`** (preserved) | Separate worktrees for parallel tasks. Upgrading to `v0.25.0` never forces an existing project to switch modes. |
+| Mode | How it works |
+| --- | --- |
+| **`epic`** (default for new projects) | One managed worktree per epic, reused sequentially across its tasks. Independent epics can use separate worktrees. |
+| **`task`** | Separate worktrees per task, allowing parallel tasks when their scopes do not overlap. |
+| **`inplace`** (`v0.26.1`) | Uses the current root checkout and branch without worktrees. Coding claims are sequential per repo. |
+
+Existing projects keep their configured mode when upgraded. `init` and `sync` do not switch a project's isolation mode implicitly.
 
 Inspect active checkouts read-only at any time:
 
@@ -174,12 +178,13 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean & monitoring (`v0.26.0`)
+## 5. Keeping context lean & monitoring (`v0.26.1`)
 
 - **Auto micro-reindex & git hooks:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) and `session_brief` run fast incremental re-indexes; install `catenext index --install-hooks` (`post-commit`, `post-checkout`, `post-merge`, chaining existing hooks) to keep the graph fresh automatically.
 - **Board UX, read-only dashboard & error help:** inspect progress with `catenext board --status todo,needs_review --watch`, launch the read-only local web dashboard with `catenext ui`, or look up any error code or term with `catenext explain <topic>`.
 - **Architecture & ownership guardrails:** `catenext doctor` checks layer boundaries, file/class size limits, and `folder_map` ownership drift against personas (`--deep` also probes third-party MCP servers and hooks).
 - **Task slicing guardrail:** set `overrides.max_scope_files` (`1–20`, or `null`) in `.catenext/config.yaml` to keep each task focused on a small set of files, and rotate long chats between epics.
+- **Lease recovery (`v0.26.1`):** leases default to 10 minutes and `lease.ttl_minutes` can set a value from 1 to 120. Orchestrators/humans can release an active lease with `catenext release <task_id> --force`; the command checks the expected expiry and records an audit event.
 - **Section-level document updates:** working docs like `sync-board` and `blueprint` can be updated or archived per Markdown section via `save_document`, avoiding noisy full-document rewrites.
 - **Archiving completed epics:** when finished epics pile up on your board, run:
 
@@ -202,8 +207,8 @@ No. Just chat normally with the orchestrator, or use your app's `quick-start` / 
 **3. What if a task changes while I'm reviewing an approval card?**
 Catenext checks the card's snapshot hash (`--if-snapshot`). If anything mutated meanwhile, approval fails safely with `snapshot_changed` so you can review the updated card before deciding.
 
-**4. Will upgrading to `v0.25.1` wipe my tasks or break my setup?**
-No. Your database (`.catenext/catenext.sqlite`) migrates automatically to schema v16 and your existing `task` isolation config stays intact. See the [Upgrade Guide](UPGRADE.md) for the exact 4-step update.
+**4. Will upgrading to `v0.26.1` wipe my tasks or change my setup?**
+No. Your database (`.catenext/catenext.sqlite`) is preserved, and your existing isolation mode stays intact. See the [Upgrade Guide](UPGRADE.md) for the update steps and the new opt-in `inplace` mode.
 
 **5. When should I run `catenext context verify`?**
 Right after setup or whenever you update `.catenext/init-answers.yaml` (commands, folder ownership, or docs index), to confirm your recorded repo context still matches the repository.
@@ -213,5 +218,5 @@ Right after setup or whenever you update `.catenext/init-answers.yaml` (commands
 ## Next reading
 
 - [Main README & quick start](../README.md)
-- [Upgrade Guide (v0.24.x / v0.25.0 → v0.25.1)](UPGRADE.md)
+- [Upgrade Guide (through v0.26.1)](UPGRADE.md)
 - [Technical Reference (CLI & MCP)](REFERENCE.md)

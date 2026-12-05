@@ -4,6 +4,7 @@ import {
   type ClaimGraphFile,
   CreateTasksInput,
   IdSchema,
+  type IsolationMode,
   resolveIsolationMode,
   resolveTaskTemplate,
   SetDependenciesInput,
@@ -252,7 +253,7 @@ export interface TaskBriefOutput {
   role: string | null;
   target_repo: string | null;
   worktree: {
-    isolation: "epic" | "task";
+    isolation: IsolationMode;
     path?: string;
     branch?: string;
     claim_command: string;
@@ -390,7 +391,9 @@ export async function taskBrief(
       constraints.push(`Repo slice: ${scrubText(repoSlice.replace(/\s*\n+\s*/g, "; "))}`);
     }
     constraints.push(
-      "Kerjakan hanya di worktree/branch task yang diklaim; jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump.",
+      isolation === "inplace"
+        ? "Kerjakan langsung di checkout root pada branch saat ini (tanpa worktree, 1 coding task per repo); jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump."
+        : "Kerjakan hanya di worktree/branch task yang diklaim; jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump.",
     );
 
     const doneWhen: string[] = [];
@@ -398,7 +401,9 @@ export async function taskBrief(
       doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
     }
     doneWhen.push(
-      `Commit perubahan terfokus di branch task dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`,
+      isolation === "inplace"
+        ? `Commit perubahan terfokus di branch aktif dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`
+        : `Commit perubahan terfokus di branch task dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`,
     );
     if (task.requiresApproval) {
       doneWhen.push("Tunggu persetujuan review manusia (NEEDS_REVIEW -> DONE).");
@@ -461,7 +466,9 @@ export async function taskBrief(
 
   const wtDesc = payload.worktree.path
     ? `${payload.worktree.path}${payload.worktree.branch ? ` (${payload.worktree.branch})` : ""}`
-    : `isolation=${payload.worktree.isolation}; claim: ${payload.worktree.claim_command}`;
+    : payload.worktree.isolation === "inplace"
+      ? `isolation=inplace (checkout root, tanpa worktree); claim: ${payload.worktree.claim_command}`
+      : `isolation=${payload.worktree.isolation}; claim: ${payload.worktree.claim_command}`;
   lines.push(`WORKTREE: ${wtDesc}`);
 
   lines.push(`GOAL: ${payload.goal.title}`);

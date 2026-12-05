@@ -96,7 +96,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   save_document: "Create or update a local markdown document with version check.",
   archive_document: "Archive a project document (hides from default indexes).",
   restore_document: "Restore an archived project document to default indexes.",
-  manage_task: "Assign, revise, unblock, draft, or release stale leases; MCP cannot approve.",
+  manage_task: "Assign, revise, unblock, draft, or release leases; MCP cannot approve.",
   review_pull_request: "Local review queue; submit recommends, human CLI approves.",
   get_project_context:
     "Read repo identity, persona rules, skill index, docs, and dependency handoffs.",

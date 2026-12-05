@@ -15,7 +15,7 @@ import {
   graphSummaryCommand,
 } from "../cli/handlers/project-index.js";
 import { registerProjectCommands } from "../commands/project.js";
-import { registerTaskCommands } from "../commands/task.js";
+import { registerNextClaimCommands, registerTaskCommands } from "../commands/task.js";
 import {
   getGraphCounts,
   getGraphIndexFastPathState,
@@ -365,6 +365,11 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
     const briefCmd = taskCmd?.commands.find((c) => c.name() === "brief");
     expect(briefCmd).toBeDefined();
     expect(briefCmd?.options.map((o) => o.long)).toEqual(["--json"]);
+
+    registerNextClaimCommands(program);
+    const claimCmd = program.commands.find((c) => c.name() === "claim");
+    const isolationOpt = claimCmd?.options.find((o) => o.long === "--isolation");
+    expect(isolationOpt?.argChoices).toEqual(["epic", "task", "inplace"]);
   });
 
   it("executes graph search, neighbors, impact, summary, map, and files in --json and --compact modes", async () => {
@@ -643,6 +648,24 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
         taskBrief(ctx.root, config, "00000000-0000-4000-8000-000000000000"),
       ).rejects.toThrow(/tidak ditemukan/);
       await expect(taskBrief(ctx.root, config, "not-a-uuid")).rejects.toThrow(/UUID yang valid/);
+
+      const inplaceConfig = CatenextConfigSchema.parse({
+        ...config,
+        isolation: { mode: "inplace" },
+      });
+      logs.length = 0;
+      await taskBrief(ctx.root, inplaceConfig, mainId, { json: false });
+      const inplaceText = logs.at(-1) ?? "";
+      expect(inplaceText).toContain("isolation=inplace (checkout root, tanpa worktree)");
+      expect(inplaceText).not.toContain("--create-worktree");
+
+      logs.length = 0;
+      await taskBrief(ctx.root, inplaceConfig, mainId, { json: true });
+      const inplaceJson = JSON.parse(logs.at(-1) ?? "{}") as {
+        worktree: { isolation: string; claim_command: string };
+      };
+      expect(inplaceJson.worktree.isolation).toBe("inplace");
+      expect(inplaceJson.worktree.claim_command).toBe(`catenext claim ${mainId} --as be`);
     } finally {
       vi.restoreAllMocks();
     }

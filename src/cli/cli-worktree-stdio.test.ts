@@ -426,4 +426,40 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
     },
     slow(30_000),
   );
+
+  it(
+    "supports inplace isolation in worktree list, brief hints, and sequential root-branch claims",
+    async () => {
+      const makeTask = await h.initWorktreeProject();
+      const firstId = await makeTask("Inplace first");
+      const secondId = await makeTask("Inplace second");
+      const configPath = join(h.root, ".catenext/config.yaml");
+      const fresh = await readFile(configPath, "utf8");
+      await writeFile(configPath, fresh.replace("mode: epic", "mode: inplace"));
+      expect((await readConfig(h.root)).isolation?.mode).toBe("inplace");
+
+      const listOut = h.cli(["worktree", "list"]);
+      expect(listOut).toContain("Isolasi claim (default proyek): inplace");
+      expect(listOut).toContain("Mode inplace:");
+
+      expect(h.cliJson("session_brief", ["brief"]).hints).toEqual(
+        expect.arrayContaining([
+          "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
+        ]),
+      );
+
+      const refused = h.runCli(["claim", firstId, "--create-worktree", "--json"]);
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("Mode inplace");
+
+      const claimed = h.cliJson("claim_task", ["claim", firstId]);
+      expect(claimed.worktree).toBeUndefined();
+      expect(h.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+
+      const busy = h.runCli(["claim", secondId, "--json"]);
+      expect(busy.status).not.toBe(0);
+      expect(busy.stderr).toContain("repo_busy");
+    },
+    slow(60_000),
+  );
 });

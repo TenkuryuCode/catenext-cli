@@ -172,6 +172,16 @@ export const CleanupConfigSchema = z
   .strict();
 export type CleanupConfig = z.infer<typeof CleanupConfigSchema>;
 
+export const DEFAULT_LEASE_TTL_MINUTES = 10;
+
+export const LeaseConfigSchema = z
+  .object({
+    ttl_minutes: z.number().int().min(1).max(120).default(DEFAULT_LEASE_TTL_MINUTES),
+  })
+  .strict();
+
+export type LeaseConfig = z.infer<typeof LeaseConfigSchema>;
+
 /**
  * Isi .catenext/config.yaml. File ini milik manusia: tidak ada tool MCP yang boleh
  * menulisnya. State orkestrator disimpan secara lokal di .catenext/catenext.sqlite.
@@ -191,6 +201,7 @@ export const CatenextConfigSchema = z.object({
   approval: ApprovalConfigSchema.optional(),
   /** Absent ⇒ legacy per-task worktrees (`task`). */
   isolation: IsolationConfigSchema.optional(),
+  lease: LeaseConfigSchema.optional(),
   /** Optional confirmed repo facts. Absence keeps stack-only consumers compatible. */
   project_context: z.lazy(() => ProjectContextSchema).optional(),
   setup: SetupConfigSchema.optional(),
@@ -212,6 +223,11 @@ export type CatenextConfig = z.infer<typeof CatenextConfigSchema>;
 /** Effective isolation mode: absent config ⇒ legacy `task` (upgrade-safe). */
 export function resolveIsolationMode(config: Pick<CatenextConfig, "isolation">): IsolationMode {
   return config.isolation?.mode ?? LEGACY_ISOLATION_MODE;
+}
+
+/** Effective lease TTL in milliseconds (default: 10 minutes). */
+export function resolveLeaseMs(config: Pick<CatenextConfig, "lease">): number {
+  return (config.lease?.ttl_minutes ?? DEFAULT_LEASE_TTL_MINUTES) * 60 * 1000;
 }
 
 export type ConfigCompatibility =

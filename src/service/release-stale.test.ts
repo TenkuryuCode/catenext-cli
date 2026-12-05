@@ -142,7 +142,7 @@ describe("manage_task release_stale", () => {
       }),
     ).rejects.toMatchObject({ code: "lease_changed" });
     // Renewal (liveness proof) moves expiresAt; the previously read value must now fail.
-    clock.mockReturnValue(start + 10 * 60 * 1000);
+    clock.mockReturnValue(start + 5 * 60 * 1000);
     await mono.callTool("get_ready_tasks", { lease_id: claim.lease_id });
     await expect(
       mono.callTool("manage_task", {

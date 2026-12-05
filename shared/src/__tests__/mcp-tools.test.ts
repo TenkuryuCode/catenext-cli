@@ -28,6 +28,7 @@ import {
   GraphNeighborsInputSchema,
   GraphNeighborsOutput,
   GraphSummaryInput,
+  ManageTaskAgentInput,
   ManageTaskInput,
   MCP_TOOL_NAMES,
   MCP_TOOLS,
@@ -173,6 +174,31 @@ describe("registry tool MCP", () => {
     expect(ManageTaskInput.safeParse({ action: "assign", task_id }).success).toBe(false);
     expect(
       ManageTaskInput.safeParse({ action: "assign", task_id, agent_alias: null }).success,
+    ).toBe(true);
+    const missingExp = ManageTaskInput.safeParse({ action: "force_release", task_id });
+    expect(missingExp.success).toBe(false);
+    if (!missingExp.success) {
+      expect(missingExp.error.issues[0]?.message).toContain(
+        "force_release butuh expected_lease_expires_at",
+      );
+    }
+    expect(ManageTaskAgentInput.safeParse({ action: "force_release", task_id }).success).toBe(
+      false,
+    );
+    const expected_lease_expires_at = "2026-12-05T07:30:00.000Z";
+    expect(
+      ManageTaskInput.safeParse({
+        action: "force_release",
+        task_id,
+        expected_lease_expires_at,
+      }).success,
+    ).toBe(true);
+    expect(
+      ManageTaskAgentInput.safeParse({
+        action: "force_release",
+        task_id,
+        expected_lease_expires_at,
+      }).success,
     ).toBe(true);
   });
 

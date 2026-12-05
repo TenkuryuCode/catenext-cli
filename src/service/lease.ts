@@ -17,11 +17,14 @@ function fail(code: string, message: string, details?: unknown): never {
   throw new LocalServiceError(code, message, details);
 }
 
-export function leaseEnd(now: number): string {
+export function leaseEnd(now: number, leaseMs: number = LOCK_LEASE_MS): string {
   if (!Number.isFinite(now)) {
     fail("invalid_timestamp", "Timestamp lease tidak valid.");
   }
-  const end = now + LOCK_LEASE_MS;
+  if (!Number.isFinite(leaseMs) || leaseMs <= 0) {
+    fail("invalid_input", "Durasi lease tidak valid.");
+  }
+  const end = now + leaseMs;
   if (!Number.isFinite(end)) {
     fail("invalid_timestamp", "Timestamp lease tidak valid.");
   }

@@ -317,8 +317,12 @@ export function buildSessionBriefFromSlice(args: {
       task.status === "IN_PROGRESS" && Boolean(lease) && Boolean(task.branch || lease?.worktree)
     );
   });
+  const activePlainLeases = activeTasks.filter((task) => {
+    const lease = activeLeaseOf(task);
+    return task.status === "IN_PROGRESS" && Boolean(lease) && !task.branch && !lease?.worktree;
+  });
   // Expired leases first so the 5-line cap never hides a stale one.
-  const worktreeRows = [...expiredLeases, ...activeWorktrees].slice(0, 5);
+  const worktreeRows = [...expiredLeases, ...activeWorktrees, ...activePlainLeases].slice(0, 5);
   const staleIds: string[] = expiredLeases.map((task) => task.id);
   const staleAsks: Array<{ task: LocalTask; text: string }> = [];
   for (const task of worktreeRows) {
@@ -327,7 +331,7 @@ export function buildSessionBriefFromSlice(args: {
     const baseBranch = lease?.worktree?.base_branch ?? task.branch?.base_branch;
     const branchLabel = baseBranch
       ? `${task.branch?.name ?? "branch?"} (base=${baseBranch})`
-      : (task.branch?.name ?? "branch?");
+      : (task.branch?.name ?? (lease?.worktree ? "branch?" : "lease"));
     let leaseState: LeaseState = "active";
     if (isExpired(task)) leaseState = "expired";
     else {

@@ -48,7 +48,13 @@ export function registerWorktreeCommands(program: Command) {
         const worktrees = await readWorktreeInventory({ root, config });
         if (opts.json) console.log(JSON.stringify({ worktrees }, null, 2));
         else {
-          console.log(`Isolasi claim (default proyek): ${resolveIsolationMode(config)}`);
+          const isolation = resolveIsolationMode(config);
+          console.log(`Isolasi claim (default proyek): ${isolation}`);
+          if (isolation === "inplace") {
+            console.log(
+              "Mode inplace: worker bekerja langsung di checkout root pada branch saat ini tanpa worktree.",
+            );
+          }
           printWorktrees(worktrees);
           const prunable = await countPrunableWorktrees({
             root,
@@ -96,7 +102,7 @@ export function registerWorktreeCommands(program: Command) {
     )
     .addHelpText(
       "after",
-      "\nMode epic: checkout idle detached; pembersihan butuh semua task DONE, handoff terintegrasi, dan checkout bersih tanpa lease. verify.integrate dijalankan bila dikonfigurasi. Hanya cleanup.after: integrate mengaktifkan pembersihan otomatis. --merged memeriksa branch default untuk mode task; mode epic memeriksa branch integrasi.",
+      "\nMode epic: checkout idle detached; pembersihan butuh semua task DONE, handoff terintegrasi, dan checkout bersih tanpa lease. verify.integrate dijalankan bila dikonfigurasi. Hanya cleanup.after: integrate mengaktifkan pembersihan otomatis. --merged memeriksa branch default untuk mode task; mode epic memeriksa branch integrasi. Mode inplace bekerja langsung di checkout root tanpa membuat worktree terkelola.",
     )
     .option("--json", "Keluaran JSON")
     .action((opts: { apply?: boolean; merged?: boolean; deleteBranch?: boolean; json?: boolean }) =>

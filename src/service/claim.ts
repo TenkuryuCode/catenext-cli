@@ -3,9 +3,11 @@ import {
   EPIC_BRANCH_PREFIX,
   epicIntegrationBranch,
   epicTaskBranch,
+  type IsolationMode,
   isReadVerifyPersona,
   type McpToolOutput,
   resolveIsolationMode,
+  resolveLeaseMs,
 } from "@catenext/shared";
 import { samePath } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
@@ -59,6 +61,7 @@ export function reviewPullRequest(
     repoRoot: wf.root,
     repo: wf.repo,
     overrides: wf.config.overrides,
+    leaseMs: resolveLeaseMs(wf.config),
     now: wf.now,
     iso: wf.iso,
     personaForAlias: (alias) => findPersona(wf.project, alias),
@@ -218,6 +221,19 @@ export function assertEpicClaimWorktree(
   }
 }
 
+/** Reject worktree inputs/flags when resolved isolation mode is `inplace`. */
+export function assertInplaceNoWorktree(
+  isolation: IsolationMode,
+  input: Pick<ClaimInput, "worktree" | "create_worktree">,
+): void {
+  if (isolation === "inplace" && (input.worktree || input.create_worktree)) {
+    fail(
+      "inplace_no_worktree",
+      'Mode isolasi "inplace" (.catenext/config.yaml: isolation.mode: inplace) berjalan langsung di checkout root tanpa worktree; hapus parameter worktree / create_worktree.',
+    );
+  }
+}
+
 export function claimTask(
   wf: WorkflowContext,
   input: ClaimInput,
@@ -229,6 +245,8 @@ export function claimTask(
   const task =
     wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
   const { worktree } = input;
+  const isolation = input.isolation ?? resolveIsolationMode(wf.config);
+  assertInplaceNoWorktree(isolation, input);
   const plan = planEpicClaim(wf, input);
   if (prepared) {
     if (!sameEpicClaimPlan(prepared.plan, plan) || !worktree) {
@@ -286,6 +304,7 @@ export function claimTask(
   if (
     !worktree &&
     !readOnly &&
+    isolation !== "inplace" &&
     (wf.config.layout === "monorepo" ||
       wf.project.tasks.some((row) => row.branch?.repo === wf.repo))
   ) {
@@ -301,7 +320,7 @@ export function claimTask(
   const fromStatus = task.status;
   advance(task, "claim");
   const leaseId = randomUUID();
-  const expiry = leaseEnd(wf.now);
+  const expiry = leaseEnd(wf.now, resolveLeaseMs(wf.config));
   task.lease = {
     id: leaseKey(leaseId),
     repo: wf.repo,

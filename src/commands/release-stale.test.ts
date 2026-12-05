@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalService } from "../service/index.js";
 import { createServiceContext, plan, start } from "../service/test-helpers.js";
-import { registerHandoffCommands, releaseStale } from "./task.js";
+import { forceRelease, registerHandoffCommands, releaseStale } from "./task.js";
 
 const ctx = createServiceContext();
 beforeEach(async () => {
@@ -76,5 +76,92 @@ describe("catenext release --stale", () => {
       status: "TODO",
       released_lease: { stale_reasons: ["lease_expired"] },
     });
+  });
+});
+
+async function activeWorktreeTask() {
+  vi.spyOn(Date, "now").mockReturnValue(start);
+  const mono = new LocalService(ctx.root, { ...ctx.config, layout: "monorepo" });
+  const { id } = await ctx.draft([plan("force-wt")], mono);
+  await ctx.manage("approve_plan", id("force-wt"), {}, mono);
+  await mono.callTool("claim_task", {
+    task_id: id("force-wt"),
+    worktree: { session_id: randomUUID(), branch: "feat/force-wt" },
+  });
+  return { mono, taskId: id("force-wt") };
+}
+
+async function activePlainTask() {
+  vi.spyOn(Date, "now").mockReturnValue(start);
+  const { id } = await ctx.draft([plan("force-plain")]);
+  await ctx.manage("approve_plan", id("force-plain"));
+  await ctx.service.callTool("claim_task", { task_id: id("force-plain") });
+  return { service: ctx.service, taskId: id("force-plain") };
+}
+
+describe("catenext release --force", () => {
+  it("menolak --force bersama --lease atau --stale, dan --yes/--json tanpa --stale/--force", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const run = (args: string[]) => {
+      const program = new Command().exitOverride();
+      registerHandoffCommands(program);
+      return program.parseAsync(["node", "catenext", ...args]);
+    };
+
+    await run(["release", randomUUID(), "--force", "--lease", "abc"]);
+    expect(err.mock.calls.join("\n")).toContain("--force tidak bisa dipakai bersama --lease");
+    expect(process.exitCode).toBe(1);
+
+    err.mockClear();
+    process.exitCode = undefined;
+    await run(["release", randomUUID(), "--force", "--stale"]);
+    expect(err.mock.calls.join("\n")).toContain("--force tidak bisa dipakai bersama --stale");
+    expect(process.exitCode).toBe(1);
+
+    err.mockClear();
+    process.exitCode = undefined;
+    await run(["release", randomUUID(), "--yes"]);
+    expect(err.mock.calls.join("\n")).toContain(
+      "--yes dan --json hanya berlaku bersama --stale atau --force",
+    );
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("tanpa --yes meminta y/N; jawaban tidak = batal tanpa mengubah status", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { mono, taskId } = await activeWorktreeTask();
+    const ask = vi.fn(async () => false);
+    await forceRelease(mono, taskId, {}, ask);
+    expect(ask).toHaveBeenCalledWith(`Paksa lepas lease aktif task ${taskId}? [y/N] `);
+    expect(process.exitCode).toBe(1);
+    expect(await statusOf(mono, taskId)).toBe("IN_PROGRESS");
+  });
+
+  it("jawaban y memaksa lepas lease aktif -> TODO", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { mono, taskId } = await activeWorktreeTask();
+    await forceRelease(mono, taskId, {}, async () => true);
+    expect(await statusOf(mono, taskId)).toBe("TODO");
+    expect(log.mock.calls.join("\n")).toContain(`Lease aktif dilepas paksa; task ${taskId}: TODO`);
+  });
+
+  it("--yes --json memaksa lepas tanpa prompt dan mencetak JSON valid", async () => {
+    const out = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { mono, taskId } = await activeWorktreeTask();
+    const ask = vi.fn(async () => false);
+    await forceRelease(mono, taskId, { yes: true, json: true }, ask);
+    expect(ask).not.toHaveBeenCalled();
+    expect(JSON.parse(String(out.mock.calls.at(-1)?.[0]))).toMatchObject({
+      task_id: taskId,
+      status: "TODO",
+    });
+  });
+
+  it("mendukung lookup dan force_release untuk active non-worktree (plain/inplace) lease", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { service, taskId } = await activePlainTask();
+    await forceRelease(service, taskId, { yes: true });
+    expect(await statusOf(service, taskId)).toBe("TODO");
   });
 });

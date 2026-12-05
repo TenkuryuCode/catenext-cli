@@ -16,6 +16,11 @@ type ConfigFields = Pick<
 > &
   Partial<Pick<CatenextConfig, "layout">>;
 
+type IsolationConfigInput = {
+  mode: IsolationMode;
+  max_worktrees?: number;
+};
+
 const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   key: string;
   block: string;
@@ -48,6 +53,7 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   },
 ];
 
+/** Render `.catenext/config.yaml` baru; mendukung mode isolasi `epic`, `task`, dan `inplace`. */
 export function renderNewConfig(
   fields: ConfigFields,
   isolationMode: IsolationMode = FRESH_INIT_ISOLATION_MODE,
@@ -58,10 +64,14 @@ export function renderNewConfig(
       `schema_version: ${CONFIG_SCHEMA_VERSION}\n`,
     {
       ...fields,
-      isolation: isolation ?? {
-        mode: isolationMode,
-        max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-      },
+      isolation:
+        isolation ??
+        (isolationMode === "inplace"
+          ? { mode: "inplace" }
+          : {
+              mode: isolationMode,
+              max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+            }),
     },
   );
   return ensureOptionalConfigComments(rendered);
@@ -92,7 +102,7 @@ export function ensureOptionalConfigComments(source: string): string {
 /** Perbarui hanya field yang diminta, sambil mempertahankan komentar YAML. */
 export function updateConfig(
   source: string,
-  changes: Partial<ConfigFields & Pick<CatenextConfig, "isolation">>,
+  changes: Partial<ConfigFields> & { isolation?: IsolationConfigInput },
 ): string {
   const doc = parseDocument(source);
   let changed = false;
@@ -142,7 +152,7 @@ export function applyLayoutToConfig(
   folderMap?: Array<{ glob: string; persona: string }>,
 ): string {
   const parsed = parseConfig(source);
-  const changes: Partial<ConfigFields & Pick<CatenextConfig, "isolation">> = { layout };
+  const changes: Partial<ConfigFields> & { isolation?: IsolationConfigInput } = { layout };
   if (folderMap !== undefined && parsed.project_context) {
     changes.project_context = {
       ...parsed.project_context,

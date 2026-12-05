@@ -20,6 +20,7 @@ import {
   taskClaim,
   taskDone,
   taskLog,
+  taskNext,
 } from "./handlers/fallback-index.js";
 
 const GIT = { branch: "feat/login", commit: "abcdef1234567", changedFiles: ["a.ts", "b.ts"] };
@@ -684,5 +685,82 @@ describe("fallback CLI", () => {
         }),
       }),
     );
+  });
+
+  it("refuses worktree flags and supports plain claims and --isolation inplace in taskClaim/taskNext", async () => {
+    const { dir } = await makeTempGitRepo();
+    const config = CatenextConfigSchema.parse({
+      schema_version: 2,
+      project_id: "11111111-2222-4333-8444-555555555555",
+      repo_name: "be",
+      layout: "monorepo",
+      isolation: { mode: "inplace" },
+    });
+    const service = new LocalService(dir, config);
+    await service.callTool("upsert_persona", { alias: "be", role: "backend" });
+    const { epic } = await service.callTool("create_epic", { title: "Inplace CLI" });
+    const { created } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [
+        { ref: "t1", title: "Task 1", prompt_instruction: "Kerjakan", persona: "be" },
+        { ref: "t2", title: "Task 2", prompt_instruction: "Kerjakan", persona: "be" },
+      ],
+    });
+    const t1 = created[0]?.task_id;
+    const t2 = created[1]?.task_id;
+    if (!t1 || !t2) throw new Error("Expected two tasks");
+    await service.callTool("manage_task", { action: "approve_plan", task_id: t1 });
+    await service.callTool("manage_task", { action: "approve_plan", task_id: t2 });
+
+    const callSpy = vi.spyOn(service, "callTool");
+    for (const opts of [
+      { createWorktree: true },
+      { createWorktree: true, branch: "custom" },
+      { createWorktree: true, path: "../custom" },
+      { worktree: true },
+      { worktree: true, base: "main" },
+    ]) {
+      await expect(
+        taskClaim(service, t1, {
+          ...opts,
+          cwd: dir,
+          project: { root: dir, config },
+        }),
+      ).rejects.toThrow(/Mode inplace/);
+    }
+    expect(callSpy).not.toHaveBeenCalled();
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await taskNext(service, { as: "be" });
+    expect(logSpy.mock.calls.map((c) => String(c[0])).join("\n")).toContain("Mode inplace:");
+
+    logSpy.mockClear();
+    await taskClaim(service, t1, {
+      as: "be",
+      json: true,
+      cwd: dir,
+      project: { root: dir, config },
+    });
+    const parsed = JSON.parse(String(logSpy.mock.lastCall?.[0])) as {
+      worktree?: unknown;
+      task: { status: string };
+    };
+    expect(parsed.worktree).toBeUndefined();
+    expect(parsed.task.status).toBe("IN_PROGRESS");
+
+    // Explicit --isolation inplace override on an epic project also refuses worktree flags.
+    const epicConfig = CatenextConfigSchema.parse({
+      ...config,
+      isolation: { mode: "epic" },
+    });
+    await expect(
+      taskClaim(service, t2, {
+        as: "be",
+        isolation: "inplace",
+        createWorktree: true,
+        cwd: dir,
+        project: { root: dir, config: epicConfig },
+      }),
+    ).rejects.toThrow(/Mode inplace/);
   });
 });

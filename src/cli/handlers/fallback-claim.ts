@@ -35,10 +35,27 @@ export async function taskNext(
       .join(", ");
     console.log(`${t.id}  ${t.title}${tags ? `  [${tags}]` : ""}`);
   }
-  console.log(
-    `\nAmbil satu: catenext claim ${res.tasks[0]?.id}${opts.as ? ` --as ${opts.as}` : ""} [--worktree]`,
+  const mode = resolveIsolationMode(
+    typeof service.getConfig === "function" ? service.getConfig() : {},
   );
-  console.log("  (Monorepo: --worktree wajib. Polyrepo: opsional.)");
+  if (mode === "inplace") {
+    console.log(
+      `\nAmbil satu: catenext claim ${res.tasks[0]?.id}${opts.as ? ` --as ${opts.as}` : ""}`,
+    );
+    console.log(
+      "  (Mode inplace: kerjakan langsung di checkout root pada branch saat ini; tanpa worktree.)",
+    );
+  } else if (mode === "epic") {
+    console.log(
+      `\nAmbil satu: catenext claim ${res.tasks[0]?.id}${opts.as ? ` --as ${opts.as}` : ""}`,
+    );
+    console.log("  (Mode epic: checkout dikelola otomatis; jangan pakai --worktree.)");
+  } else {
+    console.log(
+      `\nAmbil satu: catenext claim ${res.tasks[0]?.id}${opts.as ? ` --as ${opts.as}` : ""} [--worktree]`,
+    );
+    console.log("  (Monorepo: --worktree wajib. Polyrepo: opsional.)");
+  }
 }
 
 /** Cetak peringatan claim base ke stderr (sekali), terpisah dari keluaran teks claim. */
@@ -228,9 +245,23 @@ async function claimNewWorktree(
 
 export async function taskClaim(service: LocalService, taskId: string, opts: ClaimOptions) {
   const cwd = opts.cwd ?? process.cwd();
-  const isEpicMode =
-    (opts.isolation ?? resolveIsolationMode(opts.project?.config ?? {})) === "epic";
-  if (isEpicMode) {
+  const config =
+    opts.project?.config ?? (typeof service.getConfig === "function" ? service.getConfig() : {});
+  const mode = opts.isolation ?? resolveIsolationMode(config);
+  const isEpicMode = mode === "epic";
+  if (mode === "inplace") {
+    if (
+      opts.createWorktree ||
+      opts.worktree ||
+      opts.branch !== undefined ||
+      opts.path !== undefined ||
+      opts.base !== undefined
+    ) {
+      throw new PlanningInputError(
+        "Mode inplace bekerja langsung di checkout root tanpa worktree (.catenext/config.yaml: isolation.mode: inplace). Hapus --create-worktree, --worktree, --branch, --path, dan --base (atau gunakan --isolation task).",
+      );
+    }
+  } else if (isEpicMode) {
     if (
       opts.worktree ||
       opts.branch !== undefined ||
@@ -307,6 +338,10 @@ export async function taskClaim(service: LocalService, taskId: string, opts: Cla
   if (res.worktree?.kind === "epic") {
     console.log(
       `\nCheckout epic tersedia: ${JSON.stringify(res.worktree.path)} (${res.worktree.branch}). Pindah ke folder ini sebelum bekerja.`,
+    );
+  } else if (mode === "inplace") {
+    console.log(
+      "\nMode inplace: kerjakan langsung di checkout root pada branch saat ini tanpa membuat worktree.",
     );
   }
 }

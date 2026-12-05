@@ -37,6 +37,7 @@ import {
 } from "../worktrees/index.js";
 import {
   assertEpicClaimWorktree,
+  assertInplaceNoWorktree,
   type EpicClaimPlan,
   type PreparedEpicClaim,
   planEpicClaim,
@@ -376,6 +377,8 @@ async function claimEpic(
 
 /**
  * Worktree-aware wrapper around the claim transaction (MCP and CLI share it).
+ * - `inplace` mode: plain sequential claim on the root checkout's current branch; refuses worktree flags.
+ * - `epic` mode: service-managed shared epic worktree.
  * - `create_worktree: true`: create a managed checkout + branch (same helper as
  *   `claim --create-worktree`), claim it, then write the local marker.
  * - otherwise: attach as before (the caller made the checkout) and echo it back.
@@ -392,6 +395,10 @@ export async function claimWithWorktree(
   if (!parsed.success) return run(input, beforeClaim);
   const wt = parsed.data.worktree;
   const mode = parsed.data.isolation ?? resolveIsolationMode(ctx.config);
+  if (mode === "inplace") {
+    assertInplaceNoWorktree(mode, parsed.data);
+    return run(parsed.data, beforeClaim);
+  }
   if (mode === "epic" || parsed.data.create_worktree) {
     const plan = await ctx.store.read(ctx.config.project_id, (project, db) =>
       planEpicClaim(claimState(ctx, project, db), parsed.data),

@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions (v0.24.x / v0.25.0 → v0.25.1)](#9-upgrading-from-earlier-versions-v024x--v0250--v0251)
+9. [Upgrading from earlier versions through v0.26.1](#9-upgrading-from-earlier-versions-through-v0261)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.25.1`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.26.1`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -169,6 +169,40 @@ What happens: Git starts tracking history in that folder.
 
    Add `--lang <code>` (for example `catenext prompt bootstrap --lang id` or `--lang pt-BR`) if you want a chat-language hint; instructions and persona stubs stay English. This command only prints text and writes nothing. Paste its output into your AI chat: the agent scans your repo read-only with `catenext detect --json`, drafts `.catenext/init-answers.yaml`, previews `catenext init --answers .catenext/init-answers.yaml --dry-run`, and asks your permission before writing any files. See [Terminal or agent-assisted setup](docs/REFERENCE.md#terminal-or-agent-assisted-setup).
 
+### Example `.catenext/config.yaml`
+
+`catenext init` creates this file in the project root. Here is a small example with the main settings explained; your generated file may include additional project context and options:
+
+```yaml
+schema_version: 2                 # Config format version understood by this Catenext CLI.
+project_id: 00000000-0000-4000-8000-000000000000 # Unique local project ID; init generates it.
+project_name: my-project          # Display name used in Catenext summaries.
+repo_name: my-project             # Short repo identifier used on the task board.
+layout: polyrepo                  # Repository layout: polyrepo or monorepo.
+stack: [node, typescript]         # Technologies detected or confirmed during setup.
+platforms: [codex]                # IDEs that should receive Catenext MCP setup.
+
+isolation:
+  mode: epic                      # epic (default), task, or inplace (root checkout; v0.26.1+).
+  max_worktrees: 2                # Maximum concurrent managed epic worktrees.
+
+lease:
+  ttl_minutes: 10                 # Lease duration in minutes; allowed range is 1–120.
+
+state_file: .catenext/catenext.sqlite # Optional shared state database path; omit to use this default.
+
+retention:
+  keep_recent_done_epics: 3       # Keep this many completed epics before archive suggestions.
+  auto_archive_done: false        # Leave automatic archival disabled unless you opt in.
+
+overrides:
+  default_agent_alias: be         # Default persona alias; replace with one in your project.
+  default_role: backend           # Default role associated with that persona.
+  max_scope_files: 8              # Recommended maximum files per task (1–20, or null for no limit).
+```
+
+`inplace` uses the current root checkout without worktrees and serializes coding claims per repository. Existing projects keep their configured isolation mode; `init` and `sync` do not switch it implicitly. To change the project default, update the `isolation` block in confirmed `.catenext/init-answers.yaml`, preview with `catenext init --answers .catenext/init-answers.yaml --reconfigure isolation --dry-run`, then apply the same command without `--dry-run`.
+
 4. Verify your setup (replace `claude-code` with your platform ID):
 
    ```bash
@@ -195,7 +229,7 @@ When to run it again:
 - After major code changes (for small dirty-file edits, graph queries auto micro-reindex automatically).
 - When `session_brief` shows `Code graph index is stale`.
 
-> **Workspace isolation in v0.25.0:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. Existing configs without an `isolation` block keep legacy **`task`** mode (separate worktree per parallel task). Re-running `init` never overwrites an existing mode. Review approvals integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
+> **Workspace isolation in v0.26.1:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. **`task`** mode uses separate worktrees per task. The opt-in **`inplace`** mode uses the current root checkout and branch without worktrees and serializes coding claims per repo. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. Review approvals in `epic` mode integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
 
 ---
 
@@ -247,7 +281,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.25.1)
+### How one feature goes from idea to `main` (v0.26.1)
 
 ```text
 1. You ask for a feature in chat
@@ -256,7 +290,7 @@ Just talk to the orchestrator in plain language:
 2. Orchestrator plans tasks (DRAFT) ──► You reply 1 (approve plan)
           │
           ▼
-3. Specialist agents work in an isolated epic worktree (main stays clean)
+3. Specialist agents work using the configured isolation mode (`epic`, `task`, or `inplace`)
           │
           ▼
 4. Work finishes (NEEDS_REVIEW)     ──► You reply 1 (approve result)
@@ -289,13 +323,20 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions (v0.24.x / v0.25.0 → v0.25.1)
+## 9. Upgrading from earlier versions through v0.26.1
+
+### What changed in `0.26.1` (and since `0.25.1`)
+
+- **Developer workflow additions prepared in `0.26.0`:** `catenext start`, the local dashboard, `explain`, task/epic templates, scoped handoff verification, board filters/watch, auto-reindex hooks, and expanded init/doctor guardrails are included too. See the [changelog](CHANGELOG.md) for the full list.
+- **Sequential root-checkout mode (`inplace`):** opt in with `isolation.mode: inplace` to run one coding task at a time on the current branch without worktrees. Worktree claim flags are rejected, and the service enforces one coding lease per repo.
+- **Lease TTL and recovery:** leases default to 10 minutes (`lease.ttl_minutes`, range `1–120`). Orchestrators/humans can use `catenext release <task_id> --force`; the command verifies the expected expiry and records an audit event. Worker/reviewer MCP roles cannot force-release.
+- **No automatic mode switch:** existing projects retain their configured isolation mode after upgrade; `init` and `sync` do not silently switch a project to `inplace`.
 
 ### What changed in `0.25.1` (and since `0.24.1`)
 
 - **Your existing data is safe:** `.catenext/catenext.sqlite` (tasks, handoffs, docs, skills) is preserved and migrates automatically to schema v16 (identifier-token `symbols_fts` with backfill, plus named `imports_symbol` and `references` edges).
 - **New code-graph tools & auto-context (`0.25.1`):** added `code_map`, `find_files`, and `symbol_references` across roles; git-aware auto micro-reindex on graph queries; automatic `claim_task` `context_pack` delivery; optional `overrides.max_scope_files` guardrail; and new CLI commands `catenext graph`, `catenext task brief <id>`, and `catenext search --path --compact`.
-- **Existing projects keep legacy `task` worktree mode:** if your `.catenext/config.yaml` was created before `0.25.0` and has no `isolation` section, Catenext keeps `task` mode automatically. Only fresh `catenext init` defaults to `epic` mode (`isolation.mode: epic`).
+- **Isolation modes:** fresh `catenext init` defaults to `epic`; legacy configs without `isolation` keep `task`. `inplace` is an opt-in mode added in `0.26.1`.
 - **Existing persona stubs stay intact until you confirm repo context:** if you only run `sync --fix`, unconfirmed legacy stubs keep working; if you add/confirm repo facts via `catenext init --answers`, stubs switch to the token-lean format (`<= 400` tokens) and `AGENTS.md` gains a compact `Repo context` block.
 - **Compact MCP is automatic:** role-based MCP (`orchestrator`, `worker`, `reviewer`) paginates `tools/list` and returns compact single-card `session_brief` responses (set `CATENEXT_MCP_COMPACT=0` if an older client needs the full unpaginated catalog).
 - **Coming from `0.24.0` or `0.23.x`?** Remember `0.24.1` removed the top-level `catenext approve` terminal queue command (approvals use the chat `1/2/3` flow), and `0.23.0` raised the minimum Node.js version to **22.16.0**.
@@ -398,7 +439,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 | **Task** | One concrete unit of work, e.g. *"add CSV export button"*. |
 | **Epic** | A group of related tasks for one larger goal, e.g. *"CSV export feature"*. |
 | **Approval card** | The `APPROVAL NEEDED` summary shown before a plan starts (`DRAFT → TODO`) or before finished work is accepted (`NEEDS_REVIEW → DONE`). Answer `1`, `2`, or `3`. |
-| **Worktree isolation** | A separate Git checkout so `main` stays untouched. Fresh `v0.25.0` projects default to `epic` mode (one checkout per epic); legacy configs without `isolation` keep `task` mode. |
+| **Task isolation modes** | `epic` shares one checkout per epic; `task` uses a checkout per task; `inplace` (`v0.26.1`) uses the root checkout without worktrees and runs coding claims sequentially. New projects default to `epic`; existing modes are preserved. |
 | **Epic integration branch** | A dedicated branch for an epic that collects approved (`1`) task handoffs before you decide to open a PR or merge into `main`. |
 | **PR (Pull Request)** | A request to review and merge code changes into your target branch. |
 | **Code graph / index** | A local map of files, symbols, and imports built by `catenext index`. |
@@ -409,7 +450,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
 - [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — what changed in `v0.25.1` and `v0.25.0`, upgrading from `v0.25.0` / `v0.24.x` / `v0.23.x` / older, and optional opt-ins.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.1`, safe upgrade steps, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

@@ -9,6 +9,12 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.26.1] - 2026-12-05
+
+### Ditambahkan
+- **Lease & isolasi kerja berurutan:** masa lease default menjadi 10 menit dan dapat diatur melalui `lease.ttl_minutes` (`1–120`). `isolation.mode: inplace` menjalankan satu task coding pada checkout branch root tanpa worktree; klaim tetap serial per repo dan penanda worktree ditolak dengan `inplace_no_worktree`.
+- **Force release lease:** `catenext release <task_id> --force` dan `manage_task` `force_release` memungkinkan orkestrator/manusia melepas lease aktif dengan pemeriksaan `expected_lease_expires_at` dan audit event. Worker/reviewer MCP tidak dapat memakai aksi ini.
+
 ## [0.26.0] - 2026-12-02
 
 ### Ditambahkan

@@ -44,7 +44,7 @@ export const DEFAULT_PLATFORMS: PlatformId[] = ["claude-code", "cursor", "codex"
 
 // --- isolation & argv primitives (shared by config.ts and init-answers.ts without cycles) ---
 
-export const ISOLATION_MODES = ["epic", "task"] as const;
+export const ISOLATION_MODES = ["epic", "task", "inplace"] as const;
 export const IsolationModeSchema = z.enum(ISOLATION_MODES);
 export type IsolationMode = z.infer<typeof IsolationModeSchema>;
 

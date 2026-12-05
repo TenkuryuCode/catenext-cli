@@ -29,6 +29,7 @@ export interface ReviewWorkflow {
   repoRoot: string;
   repo: string;
   overrides: CatenextConfig["overrides"];
+  leaseMs?: number;
   now: number;
   iso: string;
   personaForAlias: (alias: string) => Persona;
@@ -168,6 +169,7 @@ export function prepareReviewPullRequest(
     tasks,
     repo,
     overrides,
+    leaseMs,
     now,
     iso,
     personaForAlias,
@@ -273,7 +275,7 @@ export function prepareReviewPullRequest(
     review.lease = {
       id: leaseKey(leaseId),
       reviewer: persona?.alias ?? `reviewer@${repo}`,
-      expiresAt: leaseEnd(now),
+      expiresAt: leaseEnd(now, leaseMs),
     };
     review.updatedAt = iso;
     dirty();

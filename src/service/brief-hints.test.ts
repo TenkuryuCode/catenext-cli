@@ -323,6 +323,22 @@ it("emits scope overlap, epic isolation, and missing --role hints while capping 
     expect(hints.some((h) => h.includes("Planned scope_files overlap (1): src/p1.ts"))).toBe(true);
     expect(hints.some((h) => h.startsWith("Epic isolation:"))).toBe(true);
     expect(hints.some((h) => h.includes("MCP launched without --role"))).toBe(true);
+
+    const inplaceHints = await sessionBriefHints(
+      {
+        ...ctx,
+        config: CatenextConfigSchema.parse({
+          schema_version: 2,
+          project_id: "22222222-3333-4444-8555-666666666666",
+          repo_name: "test",
+          isolation: { mode: "inplace" },
+        }),
+      } as unknown as ServiceContext,
+      { graphRoots: [] },
+    );
+    expect(inplaceHints).toContain(
+      "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
+    );
   } finally {
     if (prevRole === undefined) delete process.env.CATENEXT_MCP_ROLE;
     else process.env.CATENEXT_MCP_ROLE = prevRole;

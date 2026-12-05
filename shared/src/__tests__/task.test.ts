@@ -64,10 +64,12 @@ describe("state machine", () => {
     expect(transition("IN_PROGRESS", "lease_expired")).toBe("TODO");
   });
 
-  it("release_stale: hanya IN_PROGRESS -> TODO, aktor human (A13)", () => {
-    expect(TASK_EVENT_ACTOR.release_stale).toBe("human");
-    for (const status of TASK_STATUSES) {
-      expect(nextStatus(status, "release_stale")).toBe(status === "IN_PROGRESS" ? "TODO" : null);
+  it("release_stale & force_release: hanya IN_PROGRESS -> TODO, aktor human (A13)", () => {
+    for (const ev of ["release_stale", "force_release"] as const) {
+      expect(TASK_EVENT_ACTOR[ev]).toBe("human");
+      for (const status of TASK_STATUSES) {
+        expect(nextStatus(status, ev)).toBe(status === "IN_PROGRESS" ? "TODO" : null);
+      }
     }
   });
 
@@ -80,7 +82,14 @@ describe("state machine", () => {
 
   it("allowedEvents mencerminkan tabel transisi", () => {
     expect(allowedEvents("IN_PROGRESS").sort()).toEqual(
-      ["complete", "lease_expired", "release", "release_stale", "report_blocker"].sort(),
+      [
+        "complete",
+        "force_release",
+        "lease_expired",
+        "release",
+        "release_stale",
+        "report_blocker",
+      ].sort(),
     );
     expect(allowedEvents("DONE")).toEqual(["request_revision"]);
   });
@@ -113,14 +122,14 @@ describe("state machine", () => {
 describe("lock & lease", () => {
   const lockedAt = new Date("2026-01-01T00:00:00Z");
 
-  it("lease 30 menit", () => {
-    expect(LOCK_LEASE_MS).toBe(30 * 60 * 1000);
-    expect(leaseExpiresAt(lockedAt).toISOString()).toBe("2026-01-01T00:30:00.000Z");
+  it("lease 10 menit", () => {
+    expect(LOCK_LEASE_MS).toBe(10 * 60 * 1000);
+    expect(leaseExpiresAt(lockedAt).toISOString()).toBe("2026-01-01T00:10:00.000Z");
   });
 
   it("mendeteksi lease yang habis tepat di batasnya", () => {
-    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:29:59Z"))).toBe(false);
-    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:30:00Z"))).toBe(true);
+    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:09:59Z"))).toBe(false);
+    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:10:00Z"))).toBe(true);
   });
 
   it("scope lock per (project, repo)", () => {

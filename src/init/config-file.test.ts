@@ -101,4 +101,22 @@ describe("config-file optional commented options", () => {
     expect(parsedPoly.layout).toBe("polyrepo");
     expect(parsedPoly.project_context?.folder_map).toEqual([]);
   });
+
+  it("renders and parses inplace isolation mode cleanly", () => {
+    const rendered = renderNewConfig(
+      {
+        project_id: "00000000-0000-4000-8000-000000000000",
+        project_name: "demo",
+        repo_name: "demo",
+        stack: ["node", "typescript"],
+        platforms: ["cursor"],
+      },
+      "inplace",
+    );
+    expect(rendered).toContain("isolation:\n  mode: inplace\n");
+    const parsed = parseConfig(rendered);
+    expect(parsed.isolation).toEqual({ mode: "inplace", max_worktrees: 2 });
+    expect(resolveIsolationMode(parsed)).toBe("inplace");
+    expect(ensureOptionalConfigComments(rendered)).toBe(rendered);
+  });
 });

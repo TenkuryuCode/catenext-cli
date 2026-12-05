@@ -3,6 +3,7 @@ import {
   type CatenextConfig,
   type McpToolName,
   type RuntimeContext,
+  resolveLeaseMs,
   SYMBOL_REFERENCES_MAX_BYTES,
 } from "@catenext/shared";
 import type { z } from "zod";
@@ -150,7 +151,7 @@ export class LocalWorkflow {
         leaseMatches(lease.id, leaseId) &&
         lease.repo === this.repo
       ) {
-        lease.expiresAt = leaseEnd(this.now);
+        lease.expiresAt = leaseEnd(this.now, resolveLeaseMs(this.config));
         this.dirty();
       }
     }

@@ -291,6 +291,9 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
       writeLine(`\n[6/6] Isolasi yang ada tidak diubah (${isolation?.mode ?? "legacy task"}).`);
     } else {
       renderStepOptions(6, buildInterviewSetup(root, "isolation"), styler, writeLine);
+      writeLine(
+        "  (Juga menerima `inplace`: kerja berurutan langsung di branch root tanpa worktree.)",
+      );
       const mode = await ask(
         "Mode isolasi",
         FRESH_INIT_ISOLATION_MODE,
@@ -298,7 +301,7 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
           const parsed = IsolationModeSchema.safeParse(raw.toLowerCase());
           return parsed.success ? parsed.data : undefined;
         },
-        "Pilih epic atau task.",
+        "Pilih epic, task, atau inplace.",
       );
       isolation = { mode, max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES };
     }

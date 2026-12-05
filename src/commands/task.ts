@@ -1,4 +1,9 @@
-import { BLOCKER_CATEGORIES, ManageTaskInput, ReleaseTaskInput } from "@catenext/shared";
+import {
+  BLOCKER_CATEGORIES,
+  ISOLATION_MODES,
+  ManageTaskInput,
+  ReleaseTaskInput,
+} from "@catenext/shared";
 import { type Command, Option } from "commander";
 import {
   type ClaimOptions,
@@ -199,8 +204,7 @@ export function registerNextClaimCommands(program: Command) {
     .option("--as <alias>", "Bekerja sebagai persona ini; task milik persona lain ditolak")
     .addOption(
       new Option("--isolation <mode>", "Timpa mode isolasi proyek untuk claim ini").choices([
-        "epic",
-        "task",
+        ...ISOLATION_MODES,
       ]),
     )
     .option("--worktree", "Mode task: reservasi branch checkout dan lease sesi")
@@ -293,25 +297,44 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("release")
-    .description("Lepas task untuk sesi lain (--stale: orchestrator melepas lease yang mati)")
+    .description(
+      "Lepas task untuk sesi lain (--stale: lease mati; --force: paksa lepas lease aktif)",
+    )
     .argument("<task_id>")
     .option("--lease <id>", "Lease worktree dari claim")
     .option(
       "--stale",
       "Lepas lease kedaluwarsa / worktree hilang tanpa token (manusia/orchestrator)",
     )
-    .option("--yes", "Lewati konfirmasi y/N (hanya dengan --stale)")
-    .option("--json", "Keluaran JSON (hanya dengan --stale)")
+    .option(
+      "--force",
+      "Paksa lepas lease aktif tanpa token dan tanpa tunggu kedaluwarsa (manusia/orchestrator)",
+    )
+    .option("--yes", "Lewati konfirmasi y/N (hanya dengan --stale atau --force)")
+    .option("--json", "Keluaran JSON (hanya dengan --stale atau --force)")
     .action(
-      (taskId: string, opts: { lease?: string; stale?: boolean; yes?: boolean; json?: boolean }) =>
+      (
+        taskId: string,
+        opts: { lease?: string; stale?: boolean; force?: boolean; yes?: boolean; json?: boolean },
+      ) =>
         friendly(async () => {
+          if (opts.stale && opts.force) {
+            throw new PlanningInputError("--force tidak bisa dipakai bersama --stale.");
+          }
+          if (opts.force) {
+            if (opts.lease !== undefined)
+              throw new PlanningInputError("--force tidak bisa dipakai bersama --lease.");
+            return forceRelease(await cliService(), taskId, opts);
+          }
           if (opts.stale) {
             if (opts.lease !== undefined)
               throw new PlanningInputError("--stale tidak bisa dipakai bersama --lease.");
             return releaseStale(await cliService(), taskId, opts);
           }
           if (opts.yes || opts.json)
-            throw new PlanningInputError("--yes dan --json hanya berlaku bersama --stale.");
+            throw new PlanningInputError(
+              "--yes dan --json hanya berlaku bersama --stale atau --force.",
+            );
           const input = prepare(ReleaseTaskInput, { task_id: taskId, lease_id: opts.lease }, [
             "task_id",
             "lease_id",
@@ -372,26 +395,40 @@ export function registerHandoffCommands(program: Command) {
     );
 }
 
-/** Orchestrator/human: release a dead-session lease (manage_task release_stale), y/N unless --yes. */
-export async function releaseStale(
+async function releaseWithManageAction(
   service: Awaited<ReturnType<typeof cliService>>,
   taskId: string,
+  action: "release_stale" | "force_release",
   opts: { yes?: boolean; json?: boolean },
-  ask: (question: string) => Promise<boolean> = confirm,
+  ask: (question: string) => Promise<boolean>,
 ): Promise<void> {
   const brief = await service.callTool("session_brief", {});
   const line = brief.lines.find(
     (l) => l.kind === "worktree" && l.task_id === taskId && l.lease_expires_at !== undefined,
   );
   const expected = line?.lease_expires_at;
-  if (!line || expected === undefined || line.lease_state === "active") {
+  if (action === "release_stale") {
+    if (!line || expected === undefined || line.lease_state === "active") {
+      throw new PlanningInputError(
+        `Task ${taskId} tidak punya lease stale di brief (kedaluwarsa atau worktree hilang). Tidak ada yang dilepas.`,
+      );
+    }
+  } else if (!line || expected === undefined) {
     throw new PlanningInputError(
-      `Task ${taskId} tidak punya lease stale di brief (kedaluwarsa atau worktree hilang). Tidak ada yang dilepas.`,
+      `Task ${taskId} tidak punya lease aktif di brief. Tidak ada yang dilepas.`,
     );
   }
   if (!opts.yes) {
-    console.error(`Lease stale (${line.lease_state}): ${line.text}`);
-    const ok = await ask(`Lepas lease task ${taskId}? [y/N] `);
+    const label =
+      action === "force_release"
+        ? `Lease (${line.lease_state ?? "active"})`
+        : `Lease stale (${line.lease_state})`;
+    console.error(`${label}: ${line.text}`);
+    const prompt =
+      action === "force_release"
+        ? `Paksa lepas lease aktif task ${taskId}? [y/N] `
+        : `Lepas lease task ${taskId}? [y/N] `;
+    const ok = await ask(prompt);
     if (!ok) {
       console.error("Dibatalkan; status task tidak berubah.");
       process.exitCode = 1;
@@ -400,13 +437,40 @@ export async function releaseStale(
   }
   const body = prepare(
     ManageTaskInput,
-    { action: "release_stale", task_id: taskId, expected_lease_expires_at: expected },
+    { action, task_id: taskId, expected_lease_expires_at: expected },
     ["action", "task_id", "expected_lease_expires_at"],
   );
   const res = await service.callTool("manage_task", body);
   if (opts.json) return console.log(JSON.stringify(res, null, 2));
   const released = res.released_lease;
+  if (action === "force_release") {
+    const reasons = released?.stale_reasons?.length
+      ? ` (${released.stale_reasons.join(", ")})`
+      : "";
+    console.log(`✓ Lease aktif dilepas paksa${reasons}; task ${res.task_id}: ${res.status}.`);
+    return;
+  }
   console.log(
     `✓ Lease stale dilepas (${released?.stale_reasons.join(", ") ?? "?"}); task ${res.task_id}: ${res.status}.`,
   );
+}
+
+/** Orchestrator/human: release a dead-session lease (manage_task release_stale), y/N unless --yes. */
+export async function releaseStale(
+  service: Awaited<ReturnType<typeof cliService>>,
+  taskId: string,
+  opts: { yes?: boolean; json?: boolean },
+  ask: (question: string) => Promise<boolean> = confirm,
+): Promise<void> {
+  return releaseWithManageAction(service, taskId, "release_stale", opts, ask);
+}
+
+/** Orchestrator/human: force-release an active lease (manage_task force_release), y/N unless --yes. */
+export async function forceRelease(
+  service: Awaited<ReturnType<typeof cliService>>,
+  taskId: string,
+  opts: { yes?: boolean; json?: boolean },
+  ask: (question: string) => Promise<boolean> = confirm,
+): Promise<void> {
+  return releaseWithManageAction(service, taskId, "force_release", opts, ask);
 }

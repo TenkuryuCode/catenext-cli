@@ -239,9 +239,12 @@ export function manageTask(
   input: Parsed<"manage_task">,
   snapshot?: string,
 ): McpToolOutput<"manage_task"> | Promise<McpToolOutput<"manage_task">> {
-  if (input.action === "release_stale") {
+  if (input.action === "release_stale" || input.action === "force_release") {
     const mcpRole = process.env.CATENEXT_MCP_ROLE;
     if (wf.caller === "agent" && (mcpRole === "worker" || mcpRole === "reviewer")) {
+      if (input.action === "force_release") {
+        fail("force_release_forbidden", "force_release hanya untuk orchestrator atau manusia.");
+      }
       fail("release_stale_forbidden", "release_stale hanya untuk orchestrator atau manusia.");
     }
   }
@@ -318,6 +321,7 @@ export function manageTask(
     })();
   }
   if (input.action === "release_stale") return releaseStale(wf, task, input);
+  if (input.action === "force_release") return forceRelease(wf, task, input);
   if (input.action === "assign" || input.action === "request_revision") {
     if (input.action === "request_revision")
       stale = reviseTask(
@@ -393,12 +397,13 @@ export function manageTask(
   };
 }
 
-function releaseStale(
+function releaseLeaseClaim(
   wf: WorkflowContext,
   task: LocalTask,
   input: Parsed<"manage_task">,
+  forced: boolean,
 ): McpToolOutput<"manage_task"> {
-  // Called under the state write lock also held by handoff until commit. Stale release
+  // Called under the state write lock also held by handoff until commit. Lease release
   // only changes the lease; interrupted Git reservations remain untouched for inspection.
   const lease = task.lease;
   if (task.status !== "IN_PROGRESS" || !lease)
@@ -411,7 +416,7 @@ function releaseStale(
       { lease_expires_at: lease.expiresAt },
     );
   const reasons = staleLeaseReasons(task, wf.now);
-  if (reasons.length === 0)
+  if (!forced && reasons.length === 0)
     fail("lease_not_stale", "Lease masih hidup: belum kedaluwarsa dan worktree masih ada.", {
       lease_expires_at: lease.expiresAt,
       worktree_path_recorded: recordedWorktreePath(task) !== undefined,
@@ -419,18 +424,22 @@ function releaseStale(
   const alias = lease.alias ?? null;
   const sessionId = lease.worktree?.session ?? null;
   const fromStatus = task.status;
-  advance(task, "release_stale");
+  const action = forced ? "force_release" : "release_stale";
+  advance(task, action);
   const to = returnClaim(task);
   wf.recordEvent({
     task_id: task.id,
-    event: "release_stale",
+    event: action,
     actor: wf.caller,
-    note: `stale lease (${alias ?? "?"}): ${reasons.join(", ")}`,
+    note: forced
+      ? `force release (${alias ?? "?"})${reasons.length ? `: ${reasons.join(", ")}` : ""}`
+      : `stale lease (${alias ?? "?"}): ${reasons.join(", ")}`,
     detail: {
       from: fromStatus,
       to,
       repo: lease.repo,
-      stale_reasons: reasons,
+      ...(forced ? { forced: true } : {}),
+      ...(reasons.length ? { stale_reasons: reasons } : {}),
       lease_alias: alias,
       lease_expires_at: lease.expiresAt,
       session_id: sessionId,
@@ -445,13 +454,33 @@ function releaseStale(
     role: task.role,
     revision_count: task.revision,
     stale_task_ids: [],
-    released_lease: {
-      stale_reasons: reasons,
-      alias,
-      lease_expires_at: lease.expiresAt,
-      session_id: sessionId,
-    },
+    ...(reasons.length > 0
+      ? {
+          released_lease: {
+            stale_reasons: reasons,
+            alias,
+            lease_expires_at: lease.expiresAt,
+            session_id: sessionId,
+          },
+        }
+      : {}),
   };
+}
+
+function releaseStale(
+  wf: WorkflowContext,
+  task: LocalTask,
+  input: Parsed<"manage_task">,
+): McpToolOutput<"manage_task"> {
+  return releaseLeaseClaim(wf, task, input, false);
+}
+
+function forceRelease(
+  wf: WorkflowContext,
+  task: LocalTask,
+  input: Parsed<"manage_task">,
+): McpToolOutput<"manage_task"> {
+  return releaseLeaseClaim(wf, task, input, true);
 }
 
 function finalizeApproveTask(

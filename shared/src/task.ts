@@ -54,6 +54,7 @@ export const TASK_EVENTS = [
   "request_revision", // human: NEEDS_REVIEW | DONE -> REVISION_REQUESTED
   "unblock", // human: BLOCKED -> TODO
   "release_stale", // human/orchestrator: IN_PROGRESS -> TODO (lease kedaluwarsa / worktree hilang)
+  "force_release", // human/orchestrator: IN_PROGRESS -> TODO (melepas paksa lease aktif)
 ] as const;
 
 export const TaskEventSchema = z.enum(TASK_EVENTS);
@@ -73,6 +74,7 @@ export const TASK_EVENT_ACTOR: Record<TaskEvent, TaskActor> = {
   request_revision: "human",
   unblock: "human",
   release_stale: "human",
+  force_release: "human",
 };
 
 type TransitionTable = Record<TaskEvent, Partial<Record<TaskStatus, TaskStatus>>>;
@@ -91,6 +93,7 @@ const TRANSITIONS: TransitionTable = {
   unblock: { BLOCKED: "TODO" },
   // Efektif ke TODO, atau REVISION_REQUESTED bila handoff ada (diputuskan returnClaim).
   release_stale: { IN_PROGRESS: "TODO" },
+  force_release: { IN_PROGRESS: "TODO" },
 };
 
 export interface TransitionContext {
@@ -150,8 +153,8 @@ export function isDependencySatisfied(status: TaskStatus): boolean {
 // Lock & lease
 // ---------------------------------------------------------------------------
 
-/** Lease 30 menit; panggilan CLI/MCP yang membawa identitas lease yang sesuai memperpanjangnya. */
-export const LOCK_LEASE_MS = 30 * 60 * 1000;
+/** Lease default 10 menit; panggilan CLI/MCP yang membawa identitas lease yang sesuai memperpanjangnya. */
+export const LOCK_LEASE_MS = 10 * 60 * 1000;
 
 export function leaseExpiresAt(lockedAt: Date, leaseMs: number = LOCK_LEASE_MS): Date {
   return new Date(lockedAt.getTime() + leaseMs);

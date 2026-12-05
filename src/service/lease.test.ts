@@ -357,4 +357,42 @@ describe("LocalService lease expiry", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("uses config.lease.ttl_minutes for claim, tick renewal, and review claim", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const customMs = 5 * 60 * 1000;
+    const customSvc = new LocalService(ctx.root, { ...ctx.config, lease: { ttl_minutes: 5 } });
+    const { id } = await ctx.draft([plan("ttl")], customSvc);
+    await ctx.manage("approve_plan", id("ttl"), {}, customSvc);
+
+    const claim = await customSvc.callTool("claim_task", { task_id: id("ttl") });
+    expect(claim.lease_expires_at).toBe(new Date(start + customMs).toISOString());
+
+    clock.mockReturnValue(start + 60_000);
+    await customSvc.callTool("get_ready_tasks", { lease_id: claim.lease_id });
+    const renewed = readTaskJsonField(
+      customSvc.stateFile,
+      ctx.config.project_id,
+      id("ttl"),
+      "lease_json",
+    );
+    expect(renewed?.expiresAt).toBe(new Date(start + 60_000 + customMs).toISOString());
+
+    await customSvc.callTool("complete_handoff", {
+      lease_id: claim.lease_id,
+      task_id: id("ttl"),
+      handoff_summary: handoff({
+        pull_request: {
+          url: "https://github.com/example/ctx.repo/pull/8",
+          head_sha: heads.current,
+          base_branch: "main",
+        },
+      }),
+    });
+    const revClaim = await customSvc.callTool("review_pull_request", {
+      request: { action: "claim", task_id: id("ttl") },
+    });
+    if (!("lease_expires_at" in revClaim)) throw new Error("Missing review lease_expires_at");
+    expect(revClaim.lease_expires_at).toBe(new Date(start + 60_000 + customMs).toISOString());
+  });
 });
