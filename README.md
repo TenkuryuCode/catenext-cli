@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions through v0.26.1](#9-upgrading-from-earlier-versions-through-v0261)
+9. [Upgrading from earlier versions through v0.26.2](#9-upgrading-from-earlier-versions-through-v0262)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.26.1`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.26.2`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -229,7 +229,7 @@ When to run it again:
 - After major code changes (for small dirty-file edits, graph queries auto micro-reindex automatically).
 - When `session_brief` shows `Code graph index is stale`.
 
-> **Workspace isolation in v0.26.1:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. **`task`** mode uses separate worktrees per task. The opt-in **`inplace`** mode uses the current root checkout and branch without worktrees and serializes coding claims per repo. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. Review approvals in `epic` mode integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
+> **Workspace isolation in v0.26.2:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. **`task`** mode uses separate worktrees per task. The opt-in **`inplace`** mode uses the current root checkout and branch without worktrees and serializes coding claims per repo. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. Review approvals in `epic` mode integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
 
 ---
 
@@ -281,7 +281,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.26.1)
+### How one feature goes from idea to `main` (v0.26.2)
 
 ```text
 1. You ask for a feature in chat
@@ -323,7 +323,15 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions through v0.26.1
+## 9. Upgrading from earlier versions through v0.26.2
+
+### What changed in `0.26.2` (and since `0.26.1`)
+
+- **Nested workspace roots are indexed once:** when a `workspace_root` sits inside your main project folder (or another registered root), its files are indexed only as `@<label>/...`, not twice. Old duplicates are cleaned up on the next reindex (`catenext index --force` cleans them right away).
+- **Accurate benchmark baselines for multi-root repos:** `catenext benchmark` now reads the real files behind `@<prefix>/...` paths.
+- **Faster `graph_impact`:** a level-by-level search replaces the old all-paths query; results are unchanged but hub files answer in milliseconds.
+- **Leaner `search_context`:** local snippets are at most 280 characters (previously 800) and centered on the matched keyword.
+- **No config or schema change:** existing projects keep working after `npm install -g catenext@latest` and an app restart.
 
 ### What changed in `0.26.1` (and since `0.25.1`)
 
@@ -450,7 +458,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
 - [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.1`, safe upgrade steps, and optional opt-ins.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.2`, safe upgrade steps, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

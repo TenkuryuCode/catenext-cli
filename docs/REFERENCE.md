@@ -250,7 +250,7 @@ catenext search "login handler" --source code --path src/auth --compact
 
 `catenext index` skips rebuilding when fresh (pass `--force` to rebuild). Graph queries automatically run a git-aware **micro-reindex** for small dirty-file sets; when a full rebuild is needed, `catenext brief` prints `Code graph index is stale (…) — run catenext index`.
 
-Graph MCP tools (`graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, `symbol_references`, `code_map`, `find_files`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`). `graph_impact` traverses one or several seed paths with a recursive CTE. `graph_neighbors` supports `direction` and deduplicates `files` for single-path requests. The `catenext benchmark` baseline counts additional files discovered from graph edges.
+Graph MCP tools (`graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, `symbol_references`, `code_map`, `find_files`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`). `graph_impact` traverses one or several seed paths with a level-by-level BFS (depth ≤ 3). Nested `workspace_roots` are indexed once under their `@<label>/...` prefix, and `search_context` local snippets are capped at 280 characters. `graph_neighbors` supports `direction` and deduplicates `files` for single-path requests. The `catenext benchmark` baseline counts additional files discovered from graph edges and resolves `@<prefix>/...` paths to their physical files.
 
 **MCP tools per role** (`catenext mcp --role <role>`):
 
@@ -397,7 +397,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.1`.
+Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.2`.
 
 ---
 

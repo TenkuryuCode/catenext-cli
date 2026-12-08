@@ -6,6 +6,7 @@ import { ConfigError, findProjectRoot, readConfig } from "../core/config.js";
 import { createToolInvoker } from "../mcp/handlers/tools.js";
 import type { CallToolResult, McpToolMetric } from "../mcp/server.js";
 import { LocalService } from "../service/index.js";
+import { collectRootTargets, type RegisteredRoot, resolveIndexedPath } from "../workspace/roots.js";
 import {
   BENCHMARK_TOOLS,
   type BenchmarkOptions,
@@ -77,6 +78,13 @@ export function extractPaths(raw: unknown, excludePath?: string): string[] {
   return [...out];
 }
 
+async function loadRegisteredRoots(service: LocalService): Promise<RegisteredRoot[]> {
+  const res = (await service.callTool("manage_roots", { action: "list" }).catch(() => null)) as {
+    roots?: Array<{ id: string; path: string; label?: string }>;
+  } | null;
+  return (res?.roots ?? []).map((r) => ({ id: r.id, path: r.path, label: r.label ?? null }));
+}
+
 /**
  * Benchmarks an active Catenext project root across the 5 core MCP tools.
  */
@@ -101,6 +109,14 @@ export async function runBenchmark(opts: BenchmarkOptions = {}): Promise<Benchma
     ".catenext/config.yaml";
   const query = opts.query?.trim() || config.repo_name || "catenext";
 
+  const registeredRoots = await loadRegisteredRoots(service);
+  const rootTargets = await collectRootTargets(root, registeredRoots);
+  /** Reads an indexed path (`@prefix/rel` or primary-root `rel`); unresolvable paths count 0. */
+  const readIndexed = (indexedPath: string): Promise<number> => {
+    const abs = resolveIndexedPath(indexedPath, rootTargets);
+    return abs ? readTokensIfExists(abs) : Promise.resolve(0);
+  };
+
   const r = (f: string) => readTokensIfExists(path.join(root, f));
   const [verboseBoard, verboseContext, configTokens, a1, a2, a3, targetFileTokens] =
     await Promise.all([
@@ -110,7 +126,7 @@ export async function runBenchmark(opts: BenchmarkOptions = {}): Promise<Benchma
       r("AGENTS.md"),
       r("CATENEXT.md"),
       r("README.md"),
-      readTokensIfExists(path.resolve(root, targetPath)),
+      readIndexed(targetPath),
     ]);
   const verboseBoardTokens = estimateTokens(JSON.stringify(verboseBoard));
   const verboseContextTokens = estimateTokens(JSON.stringify(verboseContext));
@@ -156,7 +172,7 @@ export async function runBenchmark(opts: BenchmarkOptions = {}): Promise<Benchma
       const excludePath =
         tool === "graph_neighbors" || tool === "graph_impact" ? targetPath : undefined;
       for (const rel of extractPaths(last, excludePath).slice(0, 10)) {
-        extraTokens += await readTokensIfExists(path.resolve(root, rel));
+        extraTokens += await readIndexed(rel);
       }
     }
 

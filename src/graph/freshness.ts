@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveBin } from "../core/bin-resolve.js";
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_SKIP_DIRS, isWithinRoot } from "../workspace/index.js";
+import { computeNestedRootExcludesSync, isInsideAnyDir } from "../workspace/roots.js";
 import { cleanGitEnv, SAFE_GIT_ARGS } from "../worktrees/git-parsers.js";
 import { type GraphRootDirs, isGraphParserCurrent, withDatabase } from "./db-helpers.js";
 import { CODE_EXT } from "./parser-constants.js";
@@ -23,7 +24,7 @@ const MAX_UNINDEXED_SCAN_DIRS = 64;
 const MAX_UNINDEXED_SCAN_ENTRIES = 256;
 const GIT_FRESHNESS_TIMEOUT_MS = process.platform === "win32" ? 6_000 : 2_000;
 
-function hasAnyCodeFileBounded(absDir: string): boolean {
+function hasAnyCodeFileBounded(absDir: string, excludeDirs: readonly string[] = []): boolean {
   let realRoot: string;
   try {
     const rootStat = lstatSync(absDir);
@@ -61,7 +62,9 @@ function hasAnyCodeFileBounded(absDir: string): boolean {
         const lst = lstatSync(full);
         if (lst.isSymbolicLink()) continue;
         if (lst.isDirectory()) {
+          if (isInsideAnyDir(full, excludeDirs)) continue;
           const realChild = realpathSync(full);
+          if (isInsideAnyDir(realChild, excludeDirs)) continue;
           if (isWithinRoot(realRoot, realChild) && !visited.has(realChild)) {
             visited.add(realChild);
             queue.push(realChild);
@@ -260,9 +263,11 @@ export function checkGraphFreshness(
       }
     ).c;
 
+    const nestedExcludes = computeNestedRootExcludesSync(rootDirs);
+
     if (totalFiles === 0) {
       for (const rootDir of rootDirs) {
-        if (hasAnyCodeFileBounded(resolve(rootDir.dir))) {
+        if (hasAnyCodeFileBounded(resolve(rootDir.dir), nestedExcludes.get(rootDir.rootId))) {
           return { stale: true, reason: "not_indexed", checked_files: 0 };
         }
       }
@@ -292,11 +297,15 @@ export function checkGraphFreshness(
       return { stale: true, reason: "parser_version", checked_files: 0 };
     }
 
-    const rootById = new Map<string | null, { absDir: string; realDir: string }>();
+    const rootById = new Map<
+      string | null,
+      { absDir: string; realDir: string; excludeDirs: string[] }
+    >();
     for (const rootDir of rootDirs) {
       const absDir = resolve(rootDir.dir);
       const realDir = safeRealpathSync(absDir);
-      rootById.set(rootDir.rootId, { absDir, realDir });
+      const excludeDirs = nestedExcludes.get(rootDir.rootId) ?? [];
+      rootById.set(rootDir.rootId, { absDir, realDir, excludeDirs });
     }
 
     const dirtySet = new Set<string>();
@@ -314,6 +323,8 @@ export function checkGraphFreshness(
         const prefix = prefixByRootId.get(rootDir.rootId) ?? "";
         for (const gitRel of readGitPorcelainForRoot(rootEntry.realDir)) {
           const absCandidate = resolve(rootEntry.realDir, gitRel);
+          // Files owned by a nested sub-root are tracked under that root's prefix instead.
+          if (isInsideAnyDir(absCandidate, rootEntry.excludeDirs)) continue;
           const relInRoot = toRelInsideRoot(rootEntry.realDir, absCandidate);
           if (!relInRoot || !isCandidateRelSafe(relInRoot)) continue;
           const displayPath = prefix ? `${prefix}/${relInRoot}` : relInRoot;
@@ -412,6 +423,15 @@ export function checkGraphFreshness(
       if (!toRelInsideRoot(rootEntry.absDir, candidate)) continue;
 
       checked++;
+      // Legacy duplicate: indexed under the parent root but owned by a nested sub-root.
+      if (isInsideAnyDir(candidate, rootEntry.excludeDirs)) {
+        if (dirtySet.size === 0 && !options?.includeStaleFiles) {
+          return { stale: true, reason: "missing_files", checked_files: checked };
+        }
+        hasMissing = true;
+        dirtySet.add(row.path);
+        continue;
+      }
       let diskMtimeMs: number;
       try {
         const lst = lstatSync(candidate);

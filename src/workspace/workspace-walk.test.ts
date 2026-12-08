@@ -1,7 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { openDatabaseAt } from "../db/open.js";
+import { checkGraphFreshness } from "../graph/freshness.js";
+import { indexProjectGraph } from "../graph/indexer.js";
+import { microReindexModifiedFiles } from "../graph/micro-reindex.js";
+import { ensureProject } from "../graph/test-helpers.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   DEFAULT_MAX_FILE_BYTES,
@@ -12,6 +18,12 @@ import {
   readBoundedUtf8File,
   walkWorkspaceFiles,
 } from "./index.js";
+import {
+  collectRootTargets,
+  computeNestedRootExcludesSync,
+  isInsideAnyDir,
+  isStrictlyInsideDir,
+} from "./roots.js";
 
 const tempDirs: string[] = [];
 
@@ -278,5 +290,139 @@ describe("walkWorkspaceFiles", () => {
 
     const missing = await walkWorkspaceFiles(join(root, "does-not-exist"));
     expect(missing.files).toEqual([]);
+  });
+});
+
+const BACKEND_ID = "11111111-1111-4111-8111-111111111111";
+const WEB_ID = "22222222-2222-4222-8222-222222222222";
+
+async function makeNestedMonorepo(): Promise<string> {
+  const root = await makeTempDir("catenext-nested-roots-");
+  await mkdir(join(root, "backend", "src"), { recursive: true });
+  await mkdir(join(root, "web", "app"), { recursive: true });
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await writeFile(join(root, "backend", "src", "api.ts"), "export function backendApi() {}\n");
+  await writeFile(join(root, "web", "app", "page.ts"), "export function webPage() {}\n");
+  await writeFile(join(root, "scripts", "build.ts"), "export function buildAll() {}\n");
+  return root;
+}
+
+describe("nested workspace_roots dedupe", () => {
+  it("detects strict nesting without matching siblings, equal paths or prefixes", () => {
+    expect(isStrictlyInsideDir("/w/p", "/w/p/backend")).toBe(true);
+    expect(isStrictlyInsideDir("/w/p", "/w/p")).toBe(false);
+    expect(isStrictlyInsideDir("/w/p", "/w/p-other")).toBe(false);
+    expect(isStrictlyInsideDir("/w/p/backend", "/w/p")).toBe(false);
+    expect(isInsideAnyDir("/w/p/backend/src/a.ts", ["/w/p/backend"])).toBe(true);
+    expect(isInsideAnyDir("/w/p/backend", ["/w/p/backend"])).toBe(true);
+    expect(isInsideAnyDir("/w/p/backend-old/a.ts", ["/w/p/backend"])).toBe(false);
+  });
+
+  it("collectRootTargets gives parent roots excludeDirs for nested child roots only", async () => {
+    const root = await makeNestedMonorepo();
+    const targets = await collectRootTargets(root, [
+      { id: BACKEND_ID, path: join(root, "backend"), label: "backend" },
+      { id: WEB_ID, path: join(root, "web"), label: "web" },
+    ]);
+    expect(targets.map((t) => [t.prefix, t.excludeDirs])).toEqual([
+      ["", [join(root, "backend"), join(root, "web")]],
+      ["@backend", []],
+      ["@web", []],
+    ]);
+    const sync = computeNestedRootExcludesSync(
+      targets.map((t) => ({ rootId: t.rootId, dir: t.absRoot })),
+    );
+    expect(sync.get(null)).toEqual([join(root, "backend"), join(root, "web")]);
+    expect(sync.get(BACKEND_ID)).toEqual([]);
+  });
+
+  it("walkWorkspaceFiles skips excludeAbsDirs", async () => {
+    const root = await makeNestedMonorepo();
+    const walked = await walkWorkspaceFiles(root, { excludeAbsDirs: [join(root, "backend")] });
+    expect(walked.files.map((f) => f.rel)).toEqual(["scripts/build.ts", "web/app/page.ts"]);
+  });
+
+  it("indexes each nested sub-root file exactly once and reindex removes old duplicates", async () => {
+    const root = await makeNestedMonorepo();
+    const dbPath = join(root, ".catenext", "state.sqlite");
+    await mkdir(join(root, ".catenext"), { recursive: true });
+    const projectId = "33333333-3333-4333-8333-333333333333";
+    const readPaths = () => {
+      const db = openDatabaseAt(dbPath);
+      try {
+        return db
+          .prepare("SELECT path, root_id FROM files WHERE project_id = ? ORDER BY path")
+          .all(projectId) as Array<{ path: string; root_id: string | null }>;
+      } finally {
+        db.close();
+      }
+    };
+
+    {
+      const db = openDatabaseAt(dbPath);
+      try {
+        ensureProject(db, projectId);
+      } finally {
+        db.close();
+      }
+    }
+
+    // Legacy state: indexed before the sub-roots were registered.
+    await indexProjectGraph(dbPath, projectId, root);
+    expect(readPaths().map((r) => r.path)).toEqual([
+      "backend/src/api.ts",
+      "scripts/build.ts",
+      "web/app/page.ts",
+    ]);
+
+    {
+      const db = openDatabaseAt(dbPath);
+      try {
+        const insert = db.prepare(
+          "INSERT INTO workspace_roots (id, project_id, path, owner_persona, label) VALUES (?, ?, ?, ?, ?)",
+        );
+        insert.run(BACKEND_ID, projectId, join(root, "backend"), "be", "backend");
+        insert.run(WEB_ID, projectId, join(root, "web"), "fe", "web");
+      } finally {
+        db.close();
+      }
+    }
+    const rootDirs = [
+      { rootId: null, dir: root },
+      { rootId: BACKEND_ID, dir: join(root, "backend") },
+      { rootId: WEB_ID, dir: join(root, "web") },
+    ];
+
+    // Legacy parent-root duplicates are reported stale once sub-roots own them.
+    expect(checkGraphFreshness(dbPath, projectId, rootDirs, { ttlMs: 0 }).stale).toBe(true);
+
+    // Micro reindex drops a legacy duplicate and ignores parent-root candidates in sub-roots.
+    await writeFile(join(root, "web", "app", "extra.ts"), "export const extra = 1;\n");
+    const micro = await microReindexModifiedFiles(dbPath, projectId, rootDirs, [
+      "backend/src/api.ts",
+      "web/app/extra.ts",
+    ]);
+    expect(micro.applied).toBe(true);
+    expect(readPaths().map((r) => r.path)).toEqual(["scripts/build.ts", "web/app/page.ts"]);
+
+    const res = await indexProjectGraph(dbPath, projectId, root);
+    expect(res.files).toBe(4);
+    expect(readPaths()).toEqual([
+      { path: "@backend/src/api.ts", root_id: BACKEND_ID },
+      { path: "@web/app/extra.ts", root_id: WEB_ID },
+      { path: "@web/app/page.ts", root_id: WEB_ID },
+      { path: "scripts/build.ts", root_id: null },
+    ]);
+    expect(checkGraphFreshness(dbPath, projectId, rootDirs, { ttlMs: 0 })).toEqual({
+      stale: false,
+      checked_files: 4,
+    });
+
+    // Git porcelain candidates inside a sub-root surface only under that root's prefix.
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    await writeFile(join(root, "backend", "src", "fresh.ts"), "export const fresh = 1;\n");
+    const gitFresh = checkGraphFreshness(dbPath, projectId, rootDirs, { ttlMs: 0 });
+    expect(gitFresh.stale).toBe(true);
+    expect(gitFresh.modified_files).toEqual(["@backend/src/fresh.ts"]);
   });
 });

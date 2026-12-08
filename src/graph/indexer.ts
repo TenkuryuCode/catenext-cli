@@ -53,6 +53,7 @@ export async function indexProjectGraph(
         skipDotEntries: true,
         maxFileBytes,
         honorGitignore: true,
+        excludeAbsDirs: target.excludeDirs,
       });
       const rootKnown = new Set<string>();
       for (const file of walkedFiles) {

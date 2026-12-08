@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { CLAIM_CONTEXT_PACK_MAX_BYTES, GraphImpactOutput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LocalProject, LocalTask } from "../core/state.js";
@@ -12,6 +13,8 @@ import {
 } from "../db/graph-summary.js";
 import { openDatabaseAt } from "../db/open.js";
 import { boundClaimContextPack, snapshotClaimContext } from "../service/claim-context.js";
+import { FILE_EDGE_KINDS_SQL } from "./db-helpers.js";
+import { isTestFilePath } from "./summary-shared.js";
 import { createGraphContext } from "./test-helpers.js";
 
 const ctx = createGraphContext("catenext-graph-summary-");
@@ -204,6 +207,291 @@ describe("analyzeGraphImpact", () => {
         symbols_count: 1,
       },
     ]);
+  });
+});
+
+/**
+ * Test-only reference: the pre-BFS all-simple-paths query (WITH RECURSIVE ... UNION ALL),
+ * kept verbatim so the level-by-level BFS can be checked for identical output.
+ */
+function referenceImpact(
+  db: DatabaseSync,
+  projectId: string,
+  targetPaths: string[],
+  opts: { depth: number; limit: number; include_tests: boolean },
+) {
+  db.function("is_test_file_path", { deterministic: true }, (filePath) =>
+    typeof filePath === "string" && isTestFilePath(filePath) ? 1 : 0,
+  );
+  const targetIds = (
+    db
+      .prepare(
+        `SELECT id FROM files WHERE project_id = ? AND path IN (${targetPaths.map(() => "?").join(", ")})`,
+      )
+      .all(projectId, ...targetPaths) as Array<{ id: number }>
+  ).map((r) => r.id);
+  const includeTestsFlag = opts.include_tests ? 1 : 0;
+  const rows = db
+    .prepare(
+      `WITH RECURSIVE
+       seeds(id) AS (
+         SELECT id FROM files WHERE project_id = ? AND id IN (${targetIds.map(() => "?").join(", ")})
+       ),
+       in_counts(file_id, cnt) AS (
+         SELECT e.to_file_id, COUNT(DISTINCT e.from_file_id)
+         FROM edges e
+         JOIN files ff ON ff.id = e.from_file_id
+         WHERE e.project_id = ?
+           AND e.kind IN ${FILE_EDGE_KINDS_SQL}
+           AND e.to_file_id IS NOT NULL
+           AND e.from_file_id IS NOT NULL
+           AND e.from_file_id != e.to_file_id
+           AND (? = 1 OR is_test_file_path(ff.path) = 0)
+         GROUP BY e.to_file_id
+       ),
+       reach(file_id, distance, via_id, trail) AS (
+         SELECT s.id, 0, CAST(NULL AS INTEGER), ?
+         FROM seeds s
+         UNION ALL
+         SELECT e.from_file_id, r.distance + 1, r.file_id, r.trail || e.from_file_id || ','
+         FROM reach r
+         JOIN edges e ON e.project_id = ? AND e.to_file_id = r.file_id AND e.kind IN ${FILE_EDGE_KINDS_SQL}
+         JOIN files f ON f.id = e.from_file_id
+         WHERE r.distance < ?
+           AND e.from_file_id IS NOT NULL
+           AND e.from_file_id != r.file_id
+           AND instr(r.trail, ',' || e.from_file_id || ',') = 0
+           AND (? = 1 OR is_test_file_path(f.path) = 0)
+       ),
+       ranked AS (
+         SELECT r.file_id, r.distance, vf.path AS via_path,
+           ROW_NUMBER() OVER (
+             PARTITION BY r.file_id
+             ORDER BY r.distance ASC, COALESCE(vic.cnt, 0) DESC, vf.path ASC
+           ) AS rn
+         FROM reach r
+         JOIN files vf ON vf.id = r.via_id
+         LEFT JOIN in_counts vic ON vic.file_id = r.via_id
+         WHERE r.distance >= 1 AND r.file_id NOT IN (SELECT id FROM seeds)
+       ),
+       sym_counts(file_id, cnt) AS (
+         SELECT file_id, COUNT(*) FROM symbols WHERE project_id = ? GROUP BY file_id
+       )
+       SELECT f.path AS path, rk.distance AS distance,
+         CASE WHEN rk.distance = 1 THEN 'direct' ELSE 'transitive' END AS kind,
+         rk.via_path AS via_path, COALESCE(sc.cnt, 0) AS symbols_count,
+         COALESCE(ic.cnt, 0) AS in_edges, COUNT(*) OVER () AS total_affected
+       FROM ranked rk
+       JOIN files f ON f.id = rk.file_id
+       LEFT JOIN sym_counts sc ON sc.file_id = rk.file_id
+       LEFT JOIN in_counts ic ON ic.file_id = rk.file_id
+       WHERE rk.rn = 1
+       ORDER BY rk.distance ASC, in_edges DESC, f.path ASC
+       LIMIT ?`,
+    )
+    .all(
+      projectId,
+      ...targetIds,
+      projectId,
+      includeTestsFlag,
+      `,${targetIds.join(",")},`,
+      projectId,
+      opts.depth,
+      includeTestsFlag,
+      projectId,
+      opts.limit,
+    ) as Array<{
+    path: string;
+    distance: number;
+    kind: "direct" | "transitive";
+    via_path: string | null;
+    symbols_count: number;
+    total_affected: number;
+  }>;
+  const total_affected = rows[0]?.total_affected ?? 0;
+  const impacted = rows.map((row) => ({
+    path: row.path,
+    distance: row.distance,
+    kind: row.kind,
+    ...(row.distance > 1 && row.via_path ? { via: row.via_path } : {}),
+    symbols_count: row.symbols_count,
+  }));
+  return { total_affected, truncated: total_affected > impacted.length, impacted };
+}
+
+/** Inserts a synthetic file graph directly. `edges` are [importer, imported, kind?]. */
+function seedGraph(
+  db: DatabaseSync,
+  projectId: string,
+  files: string[],
+  edges: Array<[string, string, string?]>,
+): void {
+  const ids = new Map<string, number>();
+  const insFile = db.prepare("INSERT INTO files (project_id, path) VALUES (?, ?) RETURNING id");
+  const insSym = db.prepare(
+    "INSERT INTO symbols (project_id, file_id, name, kind) VALUES (?, ?, ?, 'function')",
+  );
+  const insEdge = db.prepare(
+    "INSERT INTO edges (project_id, kind, from_file_id, to_file_id) VALUES (?, ?, ?, ?)",
+  );
+  db.exec("BEGIN");
+  files.forEach((path, i) => {
+    const { id } = insFile.get(projectId, path) as { id: number };
+    ids.set(path, id);
+    for (let k = 0; k < i % 4; k++) insSym.run(projectId, id, `fn${k}`);
+  });
+  for (const [from, to, kind] of edges) {
+    insEdge.run(projectId, kind ?? "imports", ids.get(from) ?? null, ids.get(to) ?? null);
+  }
+  db.exec("COMMIT");
+}
+
+function denseHub(width: number, withTests: boolean) {
+  const layers = [0, 1, 2, 3].map((l) =>
+    l === 0
+      ? ["src/hub.ts"]
+      : Array.from({ length: width }, (_, i) => {
+          const n = String(i).padStart(2, "0");
+          return withTests && i % 7 === 3 ? `src/l${l}/n${n}.test.ts` : `src/l${l}/n${n}.ts`;
+        }),
+  );
+  const files = layers.flat();
+  const edges: Array<[string, string, string?]> = [];
+  for (let l = 1; l <= 3; l++) {
+    const cur = layers[l] ?? [];
+    const prev = layers[l - 1] ?? [];
+    cur.forEach((node, i) => {
+      // Dense fan-in: each node imports most of the previous layer.
+      prev.forEach((p, j) => {
+        if (prev.length === 1 || (i + j) % 5 !== 0) edges.push([node, p]);
+      });
+      // Intra-layer links create many extra simple paths for the old CTE.
+      const peer = cur[(i + 1) % cur.length];
+      if (peer && peer !== node) edges.push([node, peer, i % 2 ? "reexport" : "imports"]);
+    });
+  }
+  // Back edge to the hub, a duplicate edge, a self loop and an ignored edge kind.
+  edges.push(["src/hub.ts", layers[3]?.[0] ?? ""]);
+  edges.push([layers[1]?.[0] ?? "", "src/hub.ts"]);
+  edges.push([layers[2]?.[1] ?? "", layers[2]?.[1] ?? ""]);
+  edges.push([layers[3]?.[2] ?? "", "src/hub.ts", "calls"]);
+  return { files, edges };
+}
+
+describe("analyzeGraphImpact BFS parity with reference all-paths query", () => {
+  const cases = [
+    { depth: 1, limit: 40, include_tests: false },
+    { depth: 2, limit: 40, include_tests: true },
+    { depth: 3, limit: 40, include_tests: false },
+    { depth: 3, limit: 40, include_tests: true },
+    { depth: 3, limit: 3, include_tests: true },
+  ];
+
+  function expectParity(targets: string[]) {
+    const db = openDatabaseAt(ctx.dbPath);
+    try {
+      for (const opts of cases) {
+        const actual = analyzeGraphImpact(db, ctx.projectId, { paths: targets, ...opts });
+        expect(GraphImpactOutput.parse(actual)).toEqual(actual);
+        const expected = referenceImpact(db, ctx.projectId, targets, opts);
+        expect({
+          total_affected: actual.total_affected,
+          truncated: actual.truncated,
+          impacted: actual.impacted,
+        }).toEqual(expected);
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  it("diamond: picks via by largest in_edges, then path ASC, at minimum distance", () => {
+    const db = openDatabaseAt(ctx.dbPath);
+    try {
+      seedGraph(
+        db,
+        ctx.projectId,
+        [
+          "src/t.ts",
+          "src/a.ts",
+          "src/b.ts",
+          "src/c.ts",
+          "src/d.ts",
+          "src/x.ts",
+          "src/e.ts",
+          "src/f.ts",
+          "src/g.test.ts",
+          "src/h.ts",
+          "src/y.ts",
+        ],
+        [
+          ["src/a.ts", "src/t.ts"],
+          ["src/b.ts", "src/t.ts"],
+          ["src/c.ts", "src/a.ts"],
+          ["src/c.ts", "src/b.ts"],
+          ["src/x.ts", "src/b.ts"],
+          ["src/y.ts", "src/b.ts"], // b gets more in_edges than a -> via b for c
+          ["src/d.ts", "src/c.ts"],
+          ["src/d.ts", "src/t.ts"], // d is direct despite longer path via c
+          ["src/e.ts", "src/y.ts"],
+          ["src/e.ts", "src/x.ts"], // equal in_edges tie between x/y -> path ASC
+          ["src/f.ts", "src/c.ts"],
+          ["src/f.ts", "src/c.ts"], // duplicate edge
+          ["src/g.test.ts", "src/a.ts"],
+          ["src/h.ts", "src/g.test.ts"], // only reachable through a test file
+          ["src/a.ts", "src/c.ts"], // cycle
+        ],
+      );
+    } finally {
+      db.close();
+    }
+
+    const out = analyzeGraphImpact(ctx.dbPath, ctx.projectId, {
+      path: "src/t.ts",
+      depth: 3,
+      include_tests: false,
+    });
+    expect(out.impacted.find((h) => h.path === "src/c.ts")?.via).toBe("src/b.ts");
+    expect(out.impacted.find((h) => h.path === "src/d.ts")?.distance).toBe(1);
+    expect(out.impacted.find((h) => h.path === "src/e.ts")?.via).toBe("src/x.ts");
+    expect(out.impacted.some((h) => h.path === "src/h.ts")).toBe(false);
+    expectParity(["src/t.ts"]);
+    expectParity(["src/a.ts", "src/b.ts"]);
+  });
+
+  it("dense fan-in hub: identical output to the reference and fast", () => {
+    const { files, edges } = denseHub(14, true);
+    const db = openDatabaseAt(ctx.dbPath);
+    try {
+      seedGraph(db, ctx.projectId, files, edges);
+    } finally {
+      db.close();
+    }
+    expectParity(["src/hub.ts"]);
+    expectParity(["src/hub.ts", "src/l1/n05.ts"]);
+    expectParity(["src/l2/n00.ts"]);
+  });
+
+  it("stays fast on a large dense hub that explodes the all-paths enumeration", () => {
+    const { files, edges } = denseHub(120, false);
+    const db = openDatabaseAt(ctx.dbPath);
+    try {
+      seedGraph(db, ctx.projectId, files, edges);
+      const started = performance.now();
+      const out = analyzeGraphImpact(db, ctx.projectId, {
+        path: "src/hub.ts",
+        depth: 3,
+        limit: 40,
+      });
+      const elapsed = performance.now() - started;
+      expect(out.total_affected).toBe(360);
+      expect(out.truncated).toBe(true);
+      expect(out.impacted).toHaveLength(40);
+      // ~1.4M simple paths for the old CTE; BFS touches each edge once per level.
+      expect(elapsed).toBeLessThan(2_000);
+    } finally {
+      db.close();
+    }
   });
 });
 

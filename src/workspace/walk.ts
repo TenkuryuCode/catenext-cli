@@ -1,6 +1,6 @@
 import { type Dirent, lstatSync, realpathSync, type Stats } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { extname, isAbsolute, join, relative } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
 const MAX_GITIGNORE_BYTES = 64 * 1024;
@@ -40,6 +40,11 @@ export type WalkWorkspaceOptions = {
   skipDotEntries?: boolean;
   maxFileBytes?: number;
   honorGitignore?: boolean;
+  /**
+   * Absolute directories to skip entirely (matched against both the joined and the realpath
+   * spelling of each visited directory), e.g. nested workspace roots owned by another target.
+   */
+  excludeAbsDirs?: readonly string[];
 };
 
 export function isWithinRoot(realRoot: string, candidateRealPath: string): boolean {
@@ -111,6 +116,7 @@ export async function walkWorkspaceFiles(
         ? Math.floor(rawMaxFileBytes)
         : DEFAULT_MAX_FILE_BYTES;
   const honorGitignore = options.honorGitignore ?? true;
+  const excludedDirs = new Set((options.excludeAbsDirs ?? []).map((dir) => resolve(dir)));
 
   let realRoot: string;
   try {
@@ -173,12 +179,14 @@ export async function walkWorkspaceFiles(
         if (honorGitignore && isGitignored(rel, true, activeRules)) {
           continue;
         }
+        if (excludedDirs.has(full)) continue;
         let realChildDir: string;
         try {
           realChildDir = await realpath(full);
         } catch {
           continue;
         }
+        if (excludedDirs.has(realChildDir)) continue;
         if (!isWithinRoot(realRoot, realChildDir) || visitedDirs.has(realChildDir)) {
           continue;
         }

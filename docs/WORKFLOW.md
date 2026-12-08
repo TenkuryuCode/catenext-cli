@@ -1,4 +1,4 @@
-# Catenext Workflow: From Zero to Merged Code (v0.26.1)
+# Catenext Workflow: From Zero to Merged Code (v0.26.2)
 
 This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
 
@@ -21,7 +21,7 @@ Think of building a feature like renovating a house:
 
 ## 2. Step 0 — Set up your project (once per project)
 
-In `v0.26.1`, there are **two ways** to set up a project. Pick whichever feels easiest.
+In `v0.26.2`, there are **two ways** to set up a project. Pick whichever feels easiest.
 
 ### Option A: Terminal wizard (simplest)
 
@@ -75,7 +75,7 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.26.1`:
+Here is the full lifecycle of a feature in Catenext `v0.26.2`:
 
 ```text
 1. You ask for a feature in chat
@@ -178,7 +178,7 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean & monitoring (`v0.26.1`)
+## 5. Keeping context lean & monitoring (`v0.26.2`)
 
 - **Auto micro-reindex & git hooks:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) and `session_brief` run fast incremental re-indexes; install `catenext index --install-hooks` (`post-commit`, `post-checkout`, `post-merge`, chaining existing hooks) to keep the graph fresh automatically.
 - **Board UX, read-only dashboard & error help:** inspect progress with `catenext board --status todo,needs_review --watch`, launch the read-only local web dashboard with `catenext ui`, or look up any error code or term with `catenext explain <topic>`.
@@ -207,7 +207,7 @@ No. Just chat normally with the orchestrator, or use your app's `quick-start` / 
 **3. What if a task changes while I'm reviewing an approval card?**
 Catenext checks the card's snapshot hash (`--if-snapshot`). If anything mutated meanwhile, approval fails safely with `snapshot_changed` so you can review the updated card before deciding.
 
-**4. Will upgrading to `v0.26.1` wipe my tasks or change my setup?**
+**4. Will upgrading to `v0.26.2` wipe my tasks or change my setup?**
 No. Your database (`.catenext/catenext.sqlite`) is preserved, and your existing isolation mode stays intact. See the [Upgrade Guide](UPGRADE.md) for the update steps and the new opt-in `inplace` mode.
 
 **5. When should I run `catenext context verify`?**
@@ -218,5 +218,5 @@ Right after setup or whenever you update `.catenext/init-answers.yaml` (commands
 ## Next reading
 
 - [Main README & quick start](../README.md)
-- [Upgrade Guide (through v0.26.1)](UPGRADE.md)
+- [Upgrade Guide (through v0.26.2)](UPGRADE.md)
 - [Technical Reference (CLI & MCP)](REFERENCE.md)

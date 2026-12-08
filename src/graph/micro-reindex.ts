@@ -10,6 +10,7 @@ import {
   parseGitignore,
   readBoundedUtf8File,
 } from "../workspace/index.js";
+import { computeNestedRootExcludesSync, isInsideAnyDir } from "../workspace/roots.js";
 import {
   createSymbolEdgeResolver,
   type ExistingFileRow,
@@ -168,8 +169,9 @@ export async function microReindexModifiedFiles(
 
     const rootMetaById = new Map<
       string | null,
-      { absRoot: string; realRoot: string; prefix: string }
+      { absRoot: string; realRoot: string; prefix: string; excludeDirs: string[] }
     >();
+    const nestedExcludes = computeNestedRootExcludesSync(rootDirs);
     const rootPrefixRows = db
       .prepare("SELECT id, path, label FROM workspace_roots WHERE project_id = ?")
       .all(projectId) as Array<{ id: string; path: string; label: string | null }>;
@@ -203,7 +205,8 @@ export async function microReindexModifiedFiles(
         if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
         const realRoot = await realpath(absRoot);
         const prefix = prefixByRootId.get(rootDir.rootId) ?? "";
-        rootMetaById.set(rootDir.rootId, { absRoot, realRoot, prefix });
+        const excludeDirs = nestedExcludes.get(rootDir.rootId) ?? [];
+        rootMetaById.set(rootDir.rootId, { absRoot, realRoot, prefix, excludeDirs });
         rootByPrefix.set(prefix, rootDir.rootId);
       } catch {
         // Ignore unavailable root
@@ -258,6 +261,19 @@ export async function microReindexModifiedFiles(
       const candidate = resolve(rootMeta.absRoot, relInRoot);
       if (toRelInsideRoot(rootMeta.absRoot, candidate) !== relInRoot) {
         return { applied: false, reindexed: 0, counts };
+      }
+
+      // Files owned by a nested sub-root belong to that root only: drop legacy parent-root
+      // duplicates and ignore new parent-root candidates.
+      if (
+        isInsideAnyDir(candidate, rootMeta.excludeDirs) ||
+        isInsideAnyDir(resolve(rootMeta.realRoot, relInRoot), rootMeta.excludeDirs)
+      ) {
+        if (existing) {
+          knownFilesByRoot.get(rootId)?.delete(relInRoot);
+          deletedFiles.push({ id: existing.id, path: existing.path });
+        }
+        continue;
       }
 
       let gitignoreCache = gitignoreCacheByRoot.get(rootMeta.realRoot);

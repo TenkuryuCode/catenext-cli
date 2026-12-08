@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CatenextConfigSchema } from "@catenext/shared";
+import { CatenextConfigSchema, estimateTokens } from "@catenext/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify as yamlStringify } from "yaml";
+import { readConfig } from "../core/config.js";
 import { indexProjectGraph } from "../db/graph-index.js";
 import { createToolInvoker } from "../mcp/handlers/tools.js";
 import type { McpToolMetric } from "../mcp/server.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { collectRootTargets, resolveIndexedPath } from "../workspace/roots.js";
 import { BENCHMARK_TOOLS, runBenchmark } from "./index.js";
 import { extractPaths } from "./runner.js";
 
@@ -82,6 +84,24 @@ async function createTempRepo(): Promise<string> {
 
   await indexProjectGraph(human.stateFile, config.project_id, root);
   return root;
+}
+
+async function addNestedWebRoot(root: string): Promise<{ apiTokens: number }> {
+  const webDir = joinPath(root, "web");
+  await mkdir(joinPath(webDir, "lib"), { recursive: true });
+  await mkdir(joinPath(webDir, ".git"), { recursive: true });
+  const apiSource = `export function fetchUser(id: string): Promise<Response> {\n${"  // api client body padding for token estimation\n".repeat(20)}  return fetch(\`/api/users/\${id}\`);\n}\n`;
+  await writeFile(joinPath(webDir, "lib", "api.ts"), apiSource, "utf8");
+  await writeFile(
+    joinPath(webDir, "lib", "client.ts"),
+    `import { fetchUser } from "./api.js";\n${"// client padding line for token estimation\n".repeat(20)}export function loadUser(): Promise<Response> {\n  return fetchUser("1");\n}\n`,
+    "utf8",
+  );
+  const config = await readConfig(root);
+  const human = new LocalService(root, config, "human");
+  await human.callTool("manage_roots", { action: "add", path: webDir, label: "web" });
+  await indexProjectGraph(human.stateFile, config.project_id, root);
+  return { apiTokens: estimateTokens(apiSource) };
 }
 
 function joinPath(...parts: string[]): string {
@@ -191,6 +211,24 @@ describe("runBenchmark", () => {
     // src/core.ts alone is ~16 tokens; with neighbor src/feature.ts it must be larger.
     expect(gn?.baselineTokens).toBeGreaterThan(20);
   });
+  it("resolves @prefix paths of nested workspace_roots to physical files for baselineTokens", async () => {
+    const root = await createTempRepo();
+    const { apiTokens } = await addNestedWebRoot(root);
+    const report = await runBenchmark({ root, iterations: 1, targetPath: "@web/lib/api.ts" });
+
+    for (const tool of ["graph_neighbors", "graph_impact"] as const) {
+      const t = report.tools.find((x) => x.tool === tool);
+      expect(t, tool).toBeDefined();
+      if (!t) continue;
+      // Target file alone is read from web/lib/api.ts; dependent web/lib/client.ts adds more.
+      expect(t.baselineTokens, tool).toBeGreaterThan(apiTokens);
+      expect(t.savedPct, tool).toBeCloseTo(
+        Math.round(((t.baselineTokens - t.avgTokens) / t.baselineTokens) * 1000) / 10,
+        5,
+      );
+    }
+  });
+
   it("emits telemetry for Fase 1 code_map and find_files tools without leaking args", async () => {
     const root = await createTempRepo();
     const config = CatenextConfigSchema.parse({
@@ -251,5 +289,47 @@ describe("extractPaths", () => {
 
     expect(extractPaths(payload)).toEqual(["src/feature.ts", "src/core.ts", "src/other.ts"]);
     expect(extractPaths(payload, "src/core.ts")).toEqual(["src/feature.ts", "src/other.ts"]);
+  });
+});
+
+describe("resolveIndexedPath", () => {
+  async function targetsFor(): Promise<{
+    root: string;
+    targets: Awaited<ReturnType<typeof collectRootTargets>>;
+  }> {
+    const root = await mkdtemp(joinPath(tmpdir(), "catenext-resolve-"));
+    tempDirs.push(root);
+    await mkdir(joinPath(root, "web"), { recursive: true });
+    const targets = await collectRootTargets(root, [
+      { id: "11111111-aaaa", path: joinPath(root, "web"), label: "web" },
+    ]);
+    return { root, targets };
+  }
+
+  it("maps @prefix paths to the registered root", async () => {
+    const { root, targets } = await targetsFor();
+    expect(resolveIndexedPath("@web/lib/api.ts", targets)).toBe(
+      path.resolve(root, "web", "lib", "api.ts"),
+    );
+  });
+
+  it("maps unprefixed paths to the primary root", async () => {
+    const { root, targets } = await targetsFor();
+    expect(resolveIndexedPath("src/core.ts", targets)).toBe(path.resolve(root, "src", "core.ts"));
+  });
+
+  it("returns null for unknown prefixes and lookalike prefixes", async () => {
+    const { targets } = await targetsFor();
+    expect(resolveIndexedPath("@api/lib/x.ts", targets)).toBeNull();
+    expect(resolveIndexedPath("@webx/lib/x.ts", targets)).toBeNull();
+  });
+
+  it("rejects traversal and absolute paths", async () => {
+    const { targets } = await targetsFor();
+    expect(resolveIndexedPath("@web/../secret.txt", targets)).toBeNull();
+    expect(resolveIndexedPath("../outside.txt", targets)).toBeNull();
+    expect(resolveIndexedPath("src/../../outside.txt", targets)).toBeNull();
+    expect(resolveIndexedPath("/etc/passwd", targets)).toBeNull();
+    expect(resolveIndexedPath("", targets)).toBeNull();
   });
 });

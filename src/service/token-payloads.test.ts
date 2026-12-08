@@ -537,4 +537,30 @@ describe("token-optimized MCP & ctx.service payloads", () => {
       CLAIM_CONTEXT_PACK_MAX_BYTES,
     );
   });
+
+  it("keeps search_context snippets <= 280 chars around deep matches and the payload within budget", async () => {
+    const filler = (seed: string, n: number) =>
+      Array.from({ length: n }, (_, i) => `${seed}${i}`).join(" ");
+    for (let i = 0; i < 8; i++) {
+      await ctx.service.callTool("save_document", {
+        slug: `long-doc-${i}`,
+        title: `Long Doc ${i}`,
+        kind: "other",
+        content: `# Long Doc ${i}\n\n${filler("alpha", 300)} keyrotation lives here ${filler("omega", 300)}`,
+      });
+    }
+    const search = await ctx.service.callTool("search_context", {
+      query: "keyrotation",
+      sources: ["document"],
+    });
+    expect(search.hits).toHaveLength(8);
+    for (const hit of search.hits) {
+      // Hard cap: any leading/trailing "…" counts toward the 280 chars.
+      expect(hit.snippet.length).toBeLessThanOrEqual(280);
+      expect(hit.snippet).toContain("keyrotation");
+    }
+    // 8 hits used to carry up to 800-char snippets (~1,600+ tokens); keep well under 1,000 tokens.
+    const payloadChars = JSON.stringify(search).length;
+    expect(payloadChars).toBeLessThanOrEqual(3_600);
+  });
 });

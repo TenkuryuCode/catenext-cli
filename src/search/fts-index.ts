@@ -187,6 +187,7 @@ export async function syncCodeSearchIndex(
       skipDotEntries: false,
       maxFileBytes,
       honorGitignore: true,
+      excludeAbsDirs: target.excludeDirs,
     });
 
     for (const file of files) {

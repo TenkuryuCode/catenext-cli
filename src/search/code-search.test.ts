@@ -296,6 +296,72 @@ describe("local code search", () => {
     }
   });
 
+  it("indexes nested workspace_roots once under their prefix and prunes old parent duplicates", async () => {
+    const root = await mkdtemp(join(tmpdir(), "catenext-code-nested-"));
+    const restorePath = savePath();
+    try {
+      await mkdir(join(root, "backend/src"), { recursive: true });
+      await mkdir(join(root, "web/app"), { recursive: true });
+      await mkdir(join(root, "scripts"), { recursive: true });
+      await writeFile(
+        join(root, "backend/src/api.ts"),
+        "export function nestedNeedleBackend() {}\n",
+      );
+      await writeFile(join(root, "web/app/page.ts"), "export function nestedNeedleWeb() {}\n");
+      await writeFile(join(root, "scripts/build.ts"), "export function nestedNeedleTool() {}\n");
+      const roots = [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          path: join(root, "backend"),
+          label: "backend",
+        },
+        { id: "22222222-2222-4222-8222-222222222222", path: join(root, "web"), label: "web" },
+      ];
+      const indexedPaths = () => {
+        const db = openDatabaseAt(join(root, ".catenext/cache/code-search.sqlite"));
+        try {
+          return (
+            db.prepare("SELECT path FROM code_search_files ORDER BY path").all() as Array<{
+              path: string;
+            }>
+          ).map((r) => r.path);
+        } finally {
+          db.close();
+        }
+      };
+
+      // Legacy state indexed without sub-roots: files live under parent-relative paths.
+      await searchLocalCode(root, "nestedNeedleBackend");
+      expect(indexedPaths()).toEqual(["backend/src/api.ts", "scripts/build.ts", "web/app/page.ts"]);
+
+      const res = await searchLocalCode(root, "nestedNeedleBackend", 8, { roots });
+      expect(res.hits.map((h) => h.ref)).toEqual(["@backend/src/api.ts"]);
+      expect(indexedPaths()).toEqual([
+        "@backend/src/api.ts",
+        "@web/app/page.ts",
+        "scripts/build.ts",
+      ]);
+
+      const rgHits = await keywordFallback(root, "nestedNeedle", 10, { roots });
+      expect(rgHits.map((h) => h.ref).sort()).toEqual([
+        "@backend/src/api.ts",
+        "@web/app/page.ts",
+        "scripts/build.ts",
+      ]);
+
+      setPath("");
+      const nodeHits = await keywordFallback(root, "nestedNeedle", 10, { roots });
+      expect(nodeHits.map((h) => h.ref).sort()).toEqual([
+        "@backend/src/api.ts",
+        "@web/app/page.ts",
+        "scripts/build.ts",
+      ]);
+    } finally {
+      restorePath();
+      await rmTemp(root);
+    }
+  });
+
   it("wires LocalService search_context into main SQLite FTS5 DB without creating JSON cache files", async () => {
     const root = await mkdtemp(join(tmpdir(), "catenext-code-service-"));
     try {

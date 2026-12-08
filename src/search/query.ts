@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { requireBin } from "../core/bin-resolve.js";
@@ -13,7 +13,7 @@ import {
   readBoundedUtf8File,
   walkWorkspaceFiles,
 } from "../workspace/index.js";
-import { collectRootTargets } from "../workspace/roots.js";
+import { collectRootTargets, isInsideAnyDir } from "../workspace/roots.js";
 import {
   type CodeHit,
   cleanupLegacyCodeCache,
@@ -28,6 +28,28 @@ import { queryVectorHits } from "./embeddings.js";
 import { queryFtsIndex, queryLikeFallback, syncCodeSearchIndex } from "./fts-index.js";
 
 const execFileAsync = promisify(execFile);
+
+function escapeRgGlob(segment: string): string {
+  return segment.replace(/[\\*?[\]{}!]/g, (ch) => `\\${ch}`);
+}
+
+/** rg `-g !<rel>/**` exclusions for nested sub-roots owned by another target. */
+function nestedRootExcludeGlobs(realRoot: string, absRoot: string, excludeDirs: readonly string[]) {
+  const rels = new Set<string>();
+  for (const dir of excludeDirs) {
+    for (const base of [realRoot, absRoot]) {
+      const rel = relative(base, dir).replaceAll("\\", "/");
+      if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) continue;
+      rels.add(rel);
+    }
+  }
+  const globs: string[] = [];
+  for (const rel of [...rels].sort()) {
+    globs.push("-g", `!${rel.split("/").map(escapeRgGlob).join("/")}/**`);
+  }
+  return globs;
+}
+
 const RRF_K = 60;
 
 function fuseRrfHits(
@@ -225,6 +247,7 @@ export async function keywordFallback(
           "!.nuxt/**",
           "-g",
           "!out/**",
+          ...nestedRootExcludeGlobs(realRoot, target.absRoot, target.excludeDirs),
           "--",
           query,
           ".",
@@ -235,6 +258,7 @@ export async function keywordFallback(
         const rel = line.trim().replace(/^\.\//, "").replaceAll("\\", "/");
         if (!rel) continue;
         const abs = join(realRoot, rel);
+        if (isInsideAnyDir(abs, target.excludeDirs)) continue;
         const content = await readBoundedUtf8File(abs, realRoot, maxFileBytes);
         if (content === null) continue;
         const cleanText = scrubText(content);
@@ -258,6 +282,7 @@ export async function keywordFallback(
         skipDotEntries: false,
         maxFileBytes,
         honorGitignore: true,
+        excludeAbsDirs: target.excludeDirs,
       });
       for (const file of files) {
         if (hits.length >= limit) break;

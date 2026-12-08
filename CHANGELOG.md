@@ -9,6 +9,16 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.26.2] - 2026-12-08
+
+### Diperbaiki
+- **Duplikasi indeks `workspace_roots` bersarang:** saat sebuah `workspace_root` berada di dalam `primaryRoot` (atau root terdaftar lain), root induk kini melewati subdirektori milik root anak (`excludeDirs` di `collectRootTargets`, `excludeAbsDirs` di walker). Setiap file diindeks satu kali sebagai `@<label>/...` atau tanpa prefix pada graph indexer, sinkronisasi pencarian kode, `keywordFallback` (rg & fallback Node), pemeriksaan freshness, dan micro-reindex; baris duplikat lama ditandai stale lalu dibersihkan saat reindex.
+- **Baseline `catenext benchmark` untuk path `@<prefix>/...`:** helper baru `resolveIndexedPath` memetakan path ber-prefix ke root yang tepat (dengan pemeriksaan batas root), sehingga baseline membaca file fisik dan tidak lagi jatuh ke `baselineTokens = 1`.
+
+### Diubah
+- **Latensi `graph_impact`:** enumerasi semua jalur lewat CTE rekursif diganti BFS per level (kedalaman ≤ 3) dengan kontrak output dan aturan tie-break yang sama (jarak minimum, `via_path` dengan `in_edges` terbesar lalu path ASC). Pada hub padat 55 file, latensi turun dari ~1 detik menjadi ~5 ms.
+- **Budget token `search_context`:** snippet pencarian lokal dibatasi `LOCAL_SNIPPET_MAX_CHARS = 280` karakter (termasuk elipsis, sebelumnya 800), berpusat di kata kunci pertama yang cocok dan dipotong di batas kata. Payload 8 hasil turun dari ~1.815 menjadi ~767 token; bentuk output tidak berubah.
+
 ## [0.26.1] - 2026-12-05
 
 ### Ditambahkan
