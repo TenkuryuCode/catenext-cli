@@ -9,6 +9,16 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.26.3] - 2026-12-08
+
+### Ditambahkan
+- **Paralel `inplace` dengan `scope_files` disjoint:** mode `isolation.mode: inplace` kini mendukung lebih dari satu coding task aktif bersamaan hingga `isolation.max_parallel` (rentang `1–8`, default `2`) selama seluruh task aktif berada pada epic yang sama (saat `epic_branch: true`) dan memiliki `scope_files` non-kosong yang tidak saling tumpang tindih (exact match maupun prefix direktori). Task tanpa `scope_files` tetap eksklusif; bentrok ditolak dengan `scope_overlap` atau `repo_busy`, dan pemeriksaan konsistensi SQLite mendukung multi-lease `inplace`.
+- **Branch penampung per-epic otomatis (`isolation.epic_branch`):** secara default (`epic_branch: true`), klaim coding task pertama pada mode `inplace` otomatis membuat dan checkout branch `catenext/epic/<epic_id>/integration` di root (menolak dengan `checkout_dirty` bila working tree kotor saat berpindah branch). Klaim paralel berikutnya pada epic yang sama tetap bekerja di branch tersebut tanpa checkout ulang.
+- **Warning non-blocking saat handoff di luar `scope_files`:** pada mode `inplace`, `complete_handoff` / `catenext done` memeriksa `files_modified`, `git status`, dan commit diff terhadap `scope_files` dan mengembalikan peringatan pada `warnings?: string[]` (ditampilkan di CLI dengan prefix `! `) tanpa menggagalkan handoff.
+
+### Diubah
+- **Default isolasi init baru:** `catenext init` baru kini menulis `isolation: { mode: inplace, max_parallel: 2, epic_branch: true }` (config lama tanpa blok `isolation` tetap menggunakan `task` dan config lama yang sudah ada tidak diubah).
+
 ## [0.26.2] - 2026-12-08
 
 ### Diperbaiki

@@ -419,7 +419,7 @@ it("reports cleanup verification failure as a warning on successful chat approva
   await setApprovalModeInConfig(h.root, "chat");
   await writeFile(
     path,
-    `${(await readFile(path, "utf8")).trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
+    `${(await readFile(path, "utf8")).replace("mode: inplace", "mode: epic").trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
   );
   const claim = h.cliJson("claim_task", ["claim", id]);
   if (!claim.worktree?.integration_branch) throw new Error("Missing epic checkout");

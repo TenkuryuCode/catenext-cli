@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions through v0.26.2](#9-upgrading-from-earlier-versions-through-v0262)
+9. [Upgrading from earlier versions through v0.26.3](#9-upgrading-from-earlier-versions-through-v0263)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.26.2`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.26.3`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -183,7 +183,9 @@ stack: [node, typescript]         # Technologies detected or confirmed during se
 platforms: [codex]                # IDEs that should receive Catenext MCP setup.
 
 isolation:
-  mode: epic                      # epic (default), task, or inplace (root checkout; v0.26.1+).
+  mode: inplace                   # inplace (default), epic, or task (v0.26.3+).
+  max_parallel: 2                 # 1–8 disjoint-scope coding tasks in inplace mode (default: 2).
+  epic_branch: true               # auto-checkout catenext/epic/<epic_id>/integration (default: true).
   max_worktrees: 2                # Maximum concurrent managed epic worktrees.
 
 lease:
@@ -201,7 +203,7 @@ overrides:
   max_scope_files: 8              # Recommended maximum files per task (1–20, or null for no limit).
 ```
 
-`inplace` uses the current root checkout without worktrees and serializes coding claims per repository. Existing projects keep their configured isolation mode; `init` and `sync` do not switch it implicitly. To change the project default, update the `isolation` block in confirmed `.catenext/init-answers.yaml`, preview with `catenext init --answers .catenext/init-answers.yaml --reconfigure isolation --dry-run`, then apply the same command without `--dry-run`.
+`inplace` uses the current root checkout without worktrees, automatically checks out a per-epic staging branch (`catenext/epic/<epic_id>/integration` when `epic_branch: true`), and allows up to `max_parallel` (default `2`) concurrent coding claims in the same epic when all active tasks declare non-empty, disjoint `scope_files` (out-of-scope handoff changes emit non-blocking warnings). Existing projects keep their configured isolation mode; `init` and `sync` do not switch it implicitly. To change the project default, update the `isolation` block in confirmed `.catenext/init-answers.yaml`, preview with `catenext init --answers .catenext/init-answers.yaml --reconfigure isolation --dry-run`, then apply the same command without `--dry-run`.
 
 4. Verify your setup (replace `claude-code` with your platform ID):
 
@@ -229,7 +231,7 @@ When to run it again:
 - After major code changes (for small dirty-file edits, graph queries auto micro-reindex automatically).
 - When `session_brief` shows `Code graph index is stale`.
 
-> **Workspace isolation in v0.26.2:** Fresh `catenext init` defaults to **`epic`** isolation: one managed worktree checkout is reused sequentially across tasks in the same epic, while independent epics can run in parallel. **`task`** mode uses separate worktrees per task. The opt-in **`inplace`** mode uses the current root checkout and branch without worktrees and serializes coding claims per repo. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. Review approvals in `epic` mode integrate changes into the epic integration branch — not `main`; actions on `main` always ask separately. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
+> **Workspace isolation in v0.26.3:** Fresh `catenext init` defaults to **`inplace`** isolation (`max_parallel: 2`, `epic_branch: true`): tasks work in the root checkout without worktrees on a per-epic staging branch (`catenext/epic/<epic_id>/integration`), and up to `max_parallel` coding tasks in the same epic can run in parallel when their `scope_files` are non-empty and disjoint (out-of-scope changes warn on handoff without blocking). **`epic`** mode reuses one managed worktree checkout per epic, and **`task`** mode uses separate worktrees per task. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
 
 ---
 
@@ -281,7 +283,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.26.2)
+### How one feature goes from idea to `main` (v0.26.3)
 
 ```text
 1. You ask for a feature in chat
@@ -323,7 +325,11 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions through v0.26.2
+## 9. Upgrading from earlier versions through v0.26.3
+
+### What changed in `0.26.3` (and since `0.26.2`)
+
+- **Parallel `inplace` isolation (`max_parallel: 2`, `epic_branch: true`):** fresh `catenext init` now defaults to `isolation.mode: inplace` with up to `max_parallel` (`1–8`, default `2`) concurrent disjoint-scope coding tasks on a per-epic staging branch (`catenext/epic/<epic_id>/integration`), plus non-blocking out-of-scope warnings on `catenext done`. Existing projects keep their configured isolation mode.
 
 ### What changed in `0.26.2` (and since `0.26.1`)
 
@@ -344,7 +350,7 @@ Keep in mind:
 
 - **Your existing data is safe:** `.catenext/catenext.sqlite` (tasks, handoffs, docs, skills) is preserved and migrates automatically to schema v16 (identifier-token `symbols_fts` with backfill, plus named `imports_symbol` and `references` edges).
 - **New code-graph tools & auto-context (`0.25.1`):** added `code_map`, `find_files`, and `symbol_references` across roles; git-aware auto micro-reindex on graph queries; automatic `claim_task` `context_pack` delivery; optional `overrides.max_scope_files` guardrail; and new CLI commands `catenext graph`, `catenext task brief <id>`, and `catenext search --path --compact`.
-- **Isolation modes:** fresh `catenext init` defaults to `epic`; legacy configs without `isolation` keep `task`. `inplace` is an opt-in mode added in `0.26.1`.
+- **Isolation modes:** fresh `catenext init` defaults to `inplace` (`max_parallel: 2`, `epic_branch: true`); legacy configs without `isolation` keep `task`, and existing projects keep their configured mode.
 - **Existing persona stubs stay intact until you confirm repo context:** if you only run `sync --fix`, unconfirmed legacy stubs keep working; if you add/confirm repo facts via `catenext init --answers`, stubs switch to the token-lean format (`<= 400` tokens) and `AGENTS.md` gains a compact `Repo context` block.
 - **Compact MCP is automatic:** role-based MCP (`orchestrator`, `worker`, `reviewer`) paginates `tools/list` and returns compact single-card `session_brief` responses (set `CATENEXT_MCP_COMPACT=0` if an older client needs the full unpaginated catalog).
 - **Coming from `0.24.0` or `0.23.x`?** Remember `0.24.1` removed the top-level `catenext approve` terminal queue command (approvals use the chat `1/2/3` flow), and `0.23.0` raised the minimum Node.js version to **22.16.0**.
@@ -447,7 +453,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 | **Task** | One concrete unit of work, e.g. *"add CSV export button"*. |
 | **Epic** | A group of related tasks for one larger goal, e.g. *"CSV export feature"*. |
 | **Approval card** | The `APPROVAL NEEDED` summary shown before a plan starts (`DRAFT → TODO`) or before finished work is accepted (`NEEDS_REVIEW → DONE`). Answer `1`, `2`, or `3`. |
-| **Task isolation modes** | `epic` shares one checkout per epic; `task` uses a checkout per task; `inplace` (`v0.26.1`) uses the root checkout without worktrees and runs coding claims sequentially. New projects default to `epic`; existing modes are preserved. |
+| **Task isolation modes** | `inplace` (default for fresh init in `v0.26.3`) uses the root checkout on a per-epic staging branch with up to `max_parallel` (default `2`) disjoint-scope tasks; `epic` shares one worktree per epic; `task` uses a worktree per task. Existing modes are preserved. |
 | **Epic integration branch** | A dedicated branch for an epic that collects approved (`1`) task handoffs before you decide to open a PR or merge into `main`. |
 | **PR (Pull Request)** | A request to review and merge code changes into your target branch. |
 | **Code graph / index** | A local map of files, symbols, and imports built by `catenext index`. |
@@ -458,7 +464,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
 - [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.2`, safe upgrade steps, and optional opt-ins.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.3`, safe upgrade steps, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

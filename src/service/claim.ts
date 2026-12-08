@@ -6,10 +6,12 @@ import {
   type IsolationMode,
   isReadVerifyPersona,
   type McpToolOutput,
+  resolveInplaceEpicBranch,
   resolveIsolationMode,
   resolveLeaseMs,
+  resolveMaxParallel,
 } from "@catenext/shared";
-import { samePath } from "../core/paths.js";
+import { samePath, toPosix } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { assertDescends, assertRunCheckout, localCommit } from "../epic-run/git.js";
 import { assertRunHealthy, readRun, runBranch, runPrefix } from "../epic-run/index.js";
@@ -95,6 +97,109 @@ function claimActor(wf: ClaimState, task: LocalTask, input: ClaimInput) {
   const owner = task.persona ? findPersona(wf.project, task.persona) : undefined;
   const actor = persona ?? owner;
   return { alias, persona, owner, readOnly: actor !== undefined && isReadVerifyPersona(actor) };
+}
+
+function isReadOnlyLease(wf: ClaimState, task: LocalTask): boolean {
+  const leasePersona = task.lease?.alias ? findPersona(wf.project, task.lease.alias) : undefined;
+  const owner = task.persona ? findPersona(wf.project, task.persona) : undefined;
+  const actor = leasePersona ?? owner;
+  return actor !== undefined && isReadVerifyPersona(actor);
+}
+
+function normalizeScopePath(raw: string): string {
+  const posix = toPosix(raw.trim()).replace(/\/+/g, "/");
+  if (!posix) return "";
+  if (posix === "." || /^(\.\/)+$/.test(posix)) return ".";
+  const stripped = posix.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  return stripped === "." ? "." : stripped;
+}
+
+function normalizeScopeFiles(files?: readonly string[]): string[] {
+  if (!files || files.length === 0) return [];
+  const normalized = new Set<string>();
+  for (const file of files) {
+    const clean = normalizeScopePath(file);
+    if (clean) normalized.add(clean);
+  }
+  return [...normalized];
+}
+
+function scopePathsOverlap(a: string, b: string): boolean {
+  if (a === "." || b === ".") return true;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function findScopeOverlaps(left: readonly string[], right: readonly string[]): string[] {
+  const overlaps = new Set<string>();
+  for (const a of left) {
+    for (const b of right) {
+      if (scopePathsOverlap(a, b)) {
+        overlaps.add(a.length >= b.length ? a : b);
+      }
+    }
+  }
+  return [...overlaps];
+}
+
+function assertInplaceParallelAllowed(
+  wf: ClaimState,
+  task: LocalTask,
+  activeCoding: readonly LocalTask[],
+): void {
+  const firstActive = activeCoding[0];
+  if (!firstActive) return;
+  const maxParallel = resolveMaxParallel(wf.config);
+  if (activeCoding.length >= maxParallel) {
+    fail(
+      "repo_busy",
+      `Repo "${wf.repo}" sudah mencapai batas paralel inplace (${maxParallel} task aktif).`,
+      {
+        task_id: firstActive.id,
+        max_parallel: maxParallel,
+        active_count: activeCoding.length,
+      },
+    );
+  }
+  if (resolveInplaceEpicBranch(wf.config)) {
+    const diffEpic = activeCoding.find((other) => other.epicId !== task.epicId);
+    if (diffEpic) {
+      fail(
+        "repo_busy",
+        `Repo "${wf.repo}" sedang mengerjakan epic lain pada mode inplace (epic_branch aktif).`,
+        {
+          task_id: diffEpic.id,
+          active_epic_id: diffEpic.epicId,
+          task_epic_id: task.epicId,
+        },
+      );
+    }
+  }
+  const taskScope = normalizeScopeFiles(task.scope_files);
+  if (taskScope.length === 0) {
+    fail(
+      "repo_busy",
+      `Repo "${wf.repo}" masih memegang task aktif; klaim paralel inplace mewajibkan scope_files non-kosong.`,
+      { task_id: firstActive.id, reason: "missing_scope_files" },
+    );
+  }
+  for (const other of activeCoding) {
+    const otherScope = normalizeScopeFiles(other.scope_files);
+    if (otherScope.length === 0) {
+      fail(
+        "repo_busy",
+        `Repo "${wf.repo}" masih memegang task aktif tanpa scope_files (eksklusif).`,
+        { task_id: other.id, reason: "active_task_missing_scope_files" },
+      );
+    }
+    const overlaps = findScopeOverlaps(taskScope, otherScope);
+    if (overlaps.length > 0) {
+      fail(
+        "scope_overlap",
+        `Scope file task ini bentrok dengan task aktif (${other.id}): ${overlaps.join(", ")}.`,
+        { task_id: other.id, overlaps },
+      );
+    }
+  }
 }
 
 function assertClaimable(
@@ -221,6 +326,76 @@ export function assertEpicClaimWorktree(
   }
 }
 
+export interface InplaceEpicBranchPlan {
+  epicId: string;
+  branch: string;
+}
+
+/**
+ * Validate whether an inplace coding claim is eligible for automatic epic branch checkout
+ * without mutating state. Throws claim guard errors (`repo_busy`, `scope_overlap`,
+ * `task_not_claimable`, etc.) before any Git checkout so rejected claims never switch branches.
+ */
+export function planInplaceEpicBranch(
+  wf: ClaimState,
+  input: ClaimInput,
+): InplaceEpicBranchPlan | undefined {
+  const isolation = input.isolation ?? resolveIsolationMode(wf.config);
+  if (isolation !== "inplace" || !resolveInplaceEpicBranch(wf.config)) return;
+  assertInplaceNoWorktree(isolation, input);
+  const task =
+    wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
+  if (isEpicLease(task)) {
+    fail("epic_busy", "Epic checkout has an unreleased lease. Release it before claiming.", {
+      task_id: task.id,
+      lease_expires_at: task.lease?.expiresAt,
+    });
+  }
+  const actor = claimActor(wf, task, input);
+  if (actor.readOnly) return;
+  const rawRun = readRun(wf.db, wf.config.project_id, task.epicId);
+  const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
+  if (run) {
+    assertRunHealthy(run, wf.project, wf.db, wf.config.project_id);
+    if (run.plan.repo !== wf.repo) fail("wrong_repo", "Run belongs to another repo.");
+    fail("run_worktree", `Claim in linked checkout on ${runBranch(task.epicId, task.id)}.`);
+  }
+  const effectiveTask =
+    task.lease && Date.parse(task.lease.expiresAt) <= wf.now
+      ? {
+          ...task,
+          lease: undefined,
+          status: (task.revision > 0 ? "REVISION_REQUESTED" : "TODO") as LocalTask["status"],
+        }
+      : task;
+  assertClaimable(wf, effectiveTask, actor);
+  if (task.branch) {
+    fail(
+      "reserved_branch",
+      `Ambil kembali task di repo "${task.branch.repo}" pada branch "${task.branch.name}" dengan mode worktree.`,
+    );
+  }
+  const activeInplaceCoding: LocalTask[] = [];
+  for (const other of wf.tasks.values()) {
+    if (other.id === task.id) continue;
+    if (other.lease?.repo === wf.repo) {
+      if (!isEpicLease(other) && Date.parse(other.lease.expiresAt) <= wf.now) continue;
+      if (other.lease.worktree) {
+        fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, { task_id: other.id });
+      }
+      if (isReadOnlyLease(wf, other)) continue;
+      activeInplaceCoding.push(other);
+    }
+  }
+  if (activeInplaceCoding.length > 0) {
+    assertInplaceParallelAllowed(wf, task, activeInplaceCoding);
+  }
+  return {
+    epicId: task.epicId,
+    branch: epicIntegrationBranch(task.epicId),
+  };
+}
+
 /** Reject worktree inputs/flags when resolved isolation mode is `inplace`. */
 export function assertInplaceNoWorktree(
   isolation: IsolationMode,
@@ -286,6 +461,7 @@ export function claimTask(
       `Ambil kembali task di repo "${task.branch.repo}" pada branch "${task.branch.name}" dengan mode worktree.`,
     );
   }
+  const activeInplaceCoding: LocalTask[] = [];
   for (const other of wf.tasks.values()) {
     if (other.id === task.id) continue;
     if (other.lease?.repo === wf.repo && !worktree) {
@@ -294,12 +470,32 @@ export function claimTask(
         continue;
       }
       if (readOnly && other.lease.worktree) continue;
+      if (isolation === "inplace") {
+        if (other.lease.worktree) {
+          fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, { task_id: other.id });
+        }
+        const otherReadOnly = isReadOnlyLease(wf, other);
+        if (readOnly) {
+          if (otherReadOnly) {
+            fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, {
+              task_id: other.id,
+            });
+          }
+          continue;
+        }
+        if (otherReadOnly) continue;
+        activeInplaceCoding.push(other);
+        continue;
+      }
       fail("repo_busy", `Repo "${wf.repo}" masih memegang task aktif.`, { task_id: other.id });
     }
     if (worktree && other.lease?.worktree?.session === worktree.session_id)
       fail("session_busy", "Sesi worktree ini masih memegang task lain.");
     if (worktree && other.branch?.repo === wf.repo && other.branch.name === worktree.branch)
       fail("branch_busy", "Branch ini sudah direservasi oleh task lain.");
+  }
+  if (!readOnly && isolation === "inplace" && activeInplaceCoding.length > 0) {
+    assertInplaceParallelAllowed(wf, task, activeInplaceCoding);
   }
   if (
     !worktree &&
@@ -389,6 +585,12 @@ export function claimTask(
       })
     : undefined;
   wf.dirty();
+  const warnings: string[] = [];
+  if (!readOnly && isolation === "inplace" && activeInplaceCoding.length > 0) {
+    warnings.push(
+      `Parallel inplace claim (${activeInplaceCoding.length + 1}/${resolveMaxParallel(wf.config)}): stay within scope_files.`,
+    );
+  }
   const result = claimResponse({
     task,
     tasks: wf.tasks,
@@ -397,6 +599,7 @@ export function claimTask(
     expiry,
     compact: input.compact ?? true,
     revision,
+    warnings,
   });
   return { result: prepared ? { ...result, worktree: prepared.worktree } : result, context };
 }

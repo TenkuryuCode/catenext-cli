@@ -112,6 +112,9 @@ export async function taskDone(service: LocalService, taskId: string, opts: Done
     "✓ Handoff disimpan (NEEDS_REVIEW). Tinjau lalu catat keputusan dengan `catenext review`.",
   );
   console.log(`  ${res.next_step_hint}`);
+  for (const warning of res.warnings ?? []) {
+    console.error(`! ${warning}`);
+  }
 }
 
 export async function taskBlock(

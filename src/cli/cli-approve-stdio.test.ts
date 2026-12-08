@@ -452,7 +452,7 @@ it("keeps committed CLI approval successful when epic cleanup verification fails
   const config = join(h.root, ".catenext/config.yaml");
   await writeFile(
     config,
-    `${(await readFile(config, "utf8")).trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
+    `${(await readFile(config, "utf8")).replace("mode: inplace", "mode: epic").trimEnd()}\ncleanup: { after: integrate }\nverify:\n  integrate: ${JSON.stringify([process.execPath, "-e", "process.exit(1)"])}\n`,
   );
   const claim = h.cliJson("claim_task", ["claim", id]);
   if (!claim.worktree?.integration_branch) throw new Error("Missing epic checkout");

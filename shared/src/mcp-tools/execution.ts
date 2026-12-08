@@ -247,6 +247,8 @@ export const CompleteHandoffOutput = z.object({
   unlocked_task_ids: z.array(IdSchema),
   /** Mis. saran mereset sesi chat (1 Task = 1 Fresh Session). */
   next_step_hint: z.string(),
+  /** Peringatan non-blocking saat handoff (mis. perubahan di luar scope_files pada mode inplace). */
+  warnings: z.array(z.string()).optional(),
 });
 
 // --- report_blocker ---------------------------------------------------------

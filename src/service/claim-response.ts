@@ -55,6 +55,7 @@ export function claimResponse({
   expiry,
   compact,
   revision,
+  warnings = [],
 }: {
   task: LocalTask;
   tasks: ReadonlyMap<string, LocalTask>;
@@ -63,6 +64,7 @@ export function claimResponse({
   expiry: string;
   compact: boolean;
   revision?: ClaimResult["revision"];
+  warnings?: string[];
 }): ClaimResult {
   return {
     task: {
@@ -82,7 +84,7 @@ export function claimResponse({
     lease_expires_at: expiry,
     dependencies: claimDependencyHandoffs(task, tasks, compact),
     ...(revision ? { revision } : {}),
-    warnings: [],
+    warnings,
   };
 }
 

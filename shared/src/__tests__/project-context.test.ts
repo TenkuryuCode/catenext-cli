@@ -42,7 +42,7 @@ describe("ProjectContextSchema", () => {
     });
     expect(parsed.project_context).toEqual({
       ...project,
-      isolation: { mode: "epic", max_worktrees: 2 },
+      isolation: { mode: "epic", max_worktrees: 2, max_parallel: 2, epic_branch: true },
     });
     expect(resolveIsolationMode(parsed)).toBe("task");
     expect(CatenextConfigSchema.parse(config).project_context).toBeUndefined();

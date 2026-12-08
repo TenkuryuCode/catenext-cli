@@ -3,6 +3,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  DEFAULT_ISOLATION_MAX_PARALLEL,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   INIT_ANSWERS_SCHEMA_VERSION,
   InitAnswersSchema,
@@ -303,7 +304,12 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
         },
         "Pilih epic, task, atau inplace.",
       );
-      isolation = { mode, max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES };
+      isolation = {
+        mode,
+        max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+        max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
+        epic_branch: true,
+      };
     }
 
     const parsed = InitAnswersSchema.safeParse({

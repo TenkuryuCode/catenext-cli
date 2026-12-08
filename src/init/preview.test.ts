@@ -106,7 +106,7 @@ const answersFixture: InitAnswers = {
   platforms: ["claude-code"],
   persona_seed: "minimal",
   stack: ["python", "go"],
-  isolation: { mode: "task", max_worktrees: 2 },
+  isolation: { mode: "task", max_worktrees: 2, max_parallel: 2, epic_branch: true },
   commands: { test: ["uv", "run", "pytest"], test_scoped: ["go", "test", "./api/..."] },
   folder_map: [{ glob: "api/**", persona: "be" }],
   conventions: { commit: "free" },

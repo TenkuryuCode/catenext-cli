@@ -3,6 +3,7 @@ import {
   CatenextConfigSchema,
   ClaimTaskInput,
   ClaimTaskOutput,
+  DEFAULT_ISOLATION_MAX_PARALLEL,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   DEFAULT_LEASE_TTL_MINUTES,
   DEFAULT_SETUP_TIMEOUT_S,
@@ -15,8 +16,10 @@ import {
   IsolationErrorCodeSchema,
   LeaseConfigSchema,
   LeaseWorktreeIsolationSchema,
+  resolveInplaceEpicBranch,
   resolveIsolationMode,
   resolveLeaseMs,
+  resolveMaxParallel,
 } from "../index.js";
 
 const PROJECT_ID = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
@@ -37,6 +40,8 @@ describe("CatenextConfigSchema isolation keys", () => {
     expect(cfg.verify).toBeUndefined();
     expect(cfg.cleanup).toBeUndefined();
     expect(resolveIsolationMode(cfg)).toBe("task");
+    expect(resolveMaxParallel(cfg)).toBe(DEFAULT_ISOLATION_MAX_PARALLEL);
+    expect(resolveInplaceEpicBranch(cfg)).toBe(true);
   });
 
   it("fills defaults for partial sections", () => {
@@ -48,12 +53,20 @@ describe("CatenextConfigSchema isolation keys", () => {
       verify: {},
       cleanup: { after: "integrate" },
     });
-    expect(cfg.isolation).toEqual({ mode: "epic", max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES });
+    expect(cfg.isolation).toEqual({
+      mode: "epic",
+      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
+      epic_branch: true,
+    });
     expect(cfg.setup).toEqual({ install: "auto", timeout_s: DEFAULT_SETUP_TIMEOUT_S });
     expect(cfg.cache).toEqual({ env: {} });
     expect(cfg.verify).toEqual({ max_workers: DEFAULT_VERIFY_MAX_WORKERS });
     expect(resolveIsolationMode(cfg)).toBe("epic");
+    expect(resolveMaxParallel(cfg)).toBe(2);
+    expect(resolveInplaceEpicBranch(cfg)).toBe(true);
     expect(DEFAULT_ISOLATION_MAX_WORKTREES).toBe(2);
+    expect(DEFAULT_ISOLATION_MAX_PARALLEL).toBe(2);
     expect(DEFAULT_SETUP_TIMEOUT_S).toBe(900);
     expect(DEFAULT_VERIFY_MAX_WORKERS).toBe(2);
   });
@@ -74,7 +87,22 @@ describe("CatenextConfigSchema isolation keys", () => {
   it("accepts inplace isolation mode and lists inplace in ISOLATION_MODES", () => {
     expect([...ISOLATION_MODES]).toEqual(["epic", "task", "inplace"]);
     const cfg = CatenextConfigSchema.parse({ ...base, isolation: { mode: "inplace" } });
+    expect(cfg.isolation).toEqual({
+      mode: "inplace",
+      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
+      epic_branch: true,
+    });
     expect(resolveIsolationMode(cfg)).toBe("inplace");
+    expect(resolveMaxParallel(cfg)).toBe(2);
+    expect(resolveInplaceEpicBranch(cfg)).toBe(true);
+
+    const custom = CatenextConfigSchema.parse({
+      ...base,
+      isolation: { mode: "inplace", max_parallel: 4, epic_branch: false },
+    });
+    expect(resolveMaxParallel(custom)).toBe(4);
+    expect(resolveInplaceEpicBranch(custom)).toBe(false);
   });
 
   it("validates lease config and resolves lease TTL in ms (default 10m)", () => {
@@ -114,6 +142,10 @@ describe("CatenextConfigSchema isolation keys", () => {
     ["missing mode", { isolation: { max_worktrees: 2 } }],
     ["max_worktrees 0", { isolation: { mode: "epic", max_worktrees: 0 } }],
     ["max_worktrees float", { isolation: { mode: "epic", max_worktrees: 1.5 } }],
+    ["max_parallel 0", { isolation: { mode: "inplace", max_parallel: 0 } }],
+    ["max_parallel 9", { isolation: { mode: "inplace", max_parallel: 9 } }],
+    ["max_parallel float", { isolation: { mode: "inplace", max_parallel: 2.5 } }],
+    ["epic_branch string", { isolation: { mode: "inplace", epic_branch: "true" } }],
     ["unknown isolation key", { isolation: { mode: "epic", extra: 1 } }],
     ["install true", { setup: { install: true } }],
     ["install string", { setup: { install: "pnpm install" } }],

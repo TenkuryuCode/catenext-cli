@@ -1,5 +1,10 @@
 import { existsSync } from "node:fs";
-import { MCP_TOOLS, type McpCrudToolName, type McpToolOutput } from "@catenext/shared";
+import {
+  MCP_TOOLS,
+  type McpCrudToolName,
+  type McpToolOutput,
+  resolveIsolationMode,
+} from "@catenext/shared";
 import { isWithin, samePath } from "../core/paths.js";
 import { loadProject } from "../db/project-codec.js";
 import { insertTaskEvents } from "../db/task-events.js";
@@ -24,6 +29,7 @@ import { readManagedCheckout } from "../worktrees/index.js";
 import { updateEpic } from "./epic.js";
 import { advance, endLease, epicLeaseCheckout, returnClaim } from "./lease.js";
 import { cancelTask, setTaskDependencies, updateTask } from "./task-crud.js";
+import { collectInplaceHandoffScopeWarnings } from "./tasks.js";
 import {
   assertHeldTask,
   ensurePrivateStateFile,
@@ -246,6 +252,10 @@ export async function callSingleTaskMutation(
                 fail("worktree_changed", "Epic checkout reservation changed while parking.");
               }
             }
+            const scopeWarnings =
+              resolveIsolationMode(ctx.config) === "inplace" && !task.lease?.worktree
+                ? await collectInplaceHandoffScopeWarnings(ctx.repoRoot, task.scope_files, handoff)
+                : [];
             const fromStatus = task.status;
             const actor = task.lease?.alias ?? task.persona ?? ctx.caller;
             advance(task, "complete");
@@ -287,6 +297,7 @@ export async function callSingleTaskMutation(
               status: "NEEDS_REVIEW",
               unlocked_task_ids: [],
               next_step_hint: `Handoff dicatat. Task hilir menunggu approve lokal.${handoff.pull_request ? ` ${offlineReview}` : ""}`,
+              ...(scopeWarnings.length > 0 ? { warnings: scopeWarnings } : {}),
             } satisfies McpToolOutput<"complete_handoff">;
           },
         );

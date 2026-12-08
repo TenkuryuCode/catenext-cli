@@ -1,4 +1,8 @@
-import { resolveIsolationMode } from "@catenext/shared";
+import {
+  resolveInplaceEpicBranch,
+  resolveIsolationMode,
+  resolveMaxParallel,
+} from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../core/config.js";
 import {
@@ -20,7 +24,15 @@ describe("config-file optional commented options", () => {
 
     const parsed = parseConfig(fresh);
     expect(parsed.repo_name).toBe("demo");
-    expect(parsed.isolation).toEqual({ mode: "epic", max_worktrees: 2 });
+    expect(parsed.isolation).toEqual({
+      mode: "inplace",
+      max_worktrees: 2,
+      max_parallel: 2,
+      epic_branch: true,
+    });
+    expect(fresh).toContain(
+      "isolation:\n  mode: inplace\n  max_parallel: 2\n  epic_branch: true\n",
+    );
     expect(parsed.embeddings).toBeUndefined();
     expect(fresh).toContain("# layout: polyrepo");
     expect(fresh).toContain("# state_file:");
@@ -113,10 +125,19 @@ describe("config-file optional commented options", () => {
       },
       "inplace",
     );
-    expect(rendered).toContain("isolation:\n  mode: inplace\n");
+    expect(rendered).toContain(
+      "isolation:\n  mode: inplace\n  max_parallel: 2\n  epic_branch: true\n",
+    );
     const parsed = parseConfig(rendered);
-    expect(parsed.isolation).toEqual({ mode: "inplace", max_worktrees: 2 });
+    expect(parsed.isolation).toEqual({
+      mode: "inplace",
+      max_worktrees: 2,
+      max_parallel: 2,
+      epic_branch: true,
+    });
     expect(resolveIsolationMode(parsed)).toBe("inplace");
+    expect(resolveMaxParallel(parsed)).toBe(2);
+    expect(resolveInplaceEpicBranch(parsed)).toBe(true);
     expect(ensureOptionalConfigComments(rendered)).toBe(rendered);
   });
 });

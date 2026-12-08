@@ -337,7 +337,23 @@ it("emits scope overlap, epic isolation, and missing --role hints while capping 
       { graphRoots: [] },
     );
     expect(inplaceHints).toContain(
-      "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
+      "Inplace isolation: up to 2 disjoint coding tasks in parallel on a per-epic branch (same epic only); no worktrees.",
+    );
+
+    const inplaceSerialCurrentHints = await sessionBriefHints(
+      {
+        ...ctx,
+        config: CatenextConfigSchema.parse({
+          schema_version: 2,
+          project_id: "22222222-3333-4444-8555-666666666666",
+          repo_name: "test",
+          isolation: { mode: "inplace", max_parallel: 1, epic_branch: false },
+        }),
+      } as unknown as ServiceContext,
+      { graphRoots: [] },
+    );
+    expect(inplaceSerialCurrentHints).toContain(
+      "Inplace isolation: one coding task at a time on the current branch; no worktrees.",
     );
   } finally {
     if (prevRole === undefined) delete process.env.CATENEXT_MCP_ROLE;

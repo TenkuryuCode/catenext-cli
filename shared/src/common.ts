@@ -48,9 +48,10 @@ export const ISOLATION_MODES = ["epic", "task", "inplace"] as const;
 export const IsolationModeSchema = z.enum(ISOLATION_MODES);
 export type IsolationMode = z.infer<typeof IsolationModeSchema>;
 
-/** Mode bila `isolation` tidak ada di config (upgrade-safe; init baru menulis `epic`). */
+/** Mode bila `isolation` tidak ada di config (upgrade-safe; init baru menulis `inplace`). */
 export const LEGACY_ISOLATION_MODE: IsolationMode = "task";
 export const DEFAULT_ISOLATION_MAX_WORKTREES = 2;
+export const DEFAULT_ISOLATION_MAX_PARALLEL = 2;
 
 /** Max argv entries / chars per entry for configured commands (executed with shell:false). */
 export const CONFIG_ARGV_MAX_ITEMS = 64;
@@ -77,6 +78,10 @@ export const IsolationConfigSchema = z
     mode: IsolationModeSchema,
     /** Max concurrent managed epic worktrees. */
     max_worktrees: z.number().int().min(1).max(32).default(DEFAULT_ISOLATION_MAX_WORKTREES),
+    /** Max concurrent coding tasks with disjoint scope_files in inplace mode. */
+    max_parallel: z.number().int().min(1).max(8).default(DEFAULT_ISOLATION_MAX_PARALLEL),
+    /** Use a per-epic container branch in inplace mode. */
+    epic_branch: z.boolean().default(true),
   })
   .strict();
 export type IsolationConfig = z.infer<typeof IsolationConfigSchema>;

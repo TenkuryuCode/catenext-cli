@@ -1,6 +1,7 @@
 import {
   type CatenextConfig,
   CONFIG_SCHEMA_VERSION,
+  DEFAULT_ISOLATION_MAX_PARALLEL,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   type IsolationMode,
   type ProjectLayout,
@@ -8,7 +9,7 @@ import {
 import { isMap, isNode, parseDocument } from "yaml";
 import { parseConfig } from "../core/config.js";
 
-export const FRESH_INIT_ISOLATION_MODE = "epic" satisfies IsolationMode;
+export const FRESH_INIT_ISOLATION_MODE = "inplace" satisfies IsolationMode;
 
 type ConfigFields = Pick<
   CatenextConfig,
@@ -19,6 +20,8 @@ type ConfigFields = Pick<
 type IsolationConfigInput = {
   mode: IsolationMode;
   max_worktrees?: number;
+  max_parallel?: number;
+  epic_branch?: boolean;
 };
 
 const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
@@ -67,7 +70,11 @@ export function renderNewConfig(
       isolation:
         isolation ??
         (isolationMode === "inplace"
-          ? { mode: "inplace" }
+          ? {
+              mode: "inplace",
+              max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
+              epic_branch: true,
+            }
           : {
               mode: isolationMode,
               max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,

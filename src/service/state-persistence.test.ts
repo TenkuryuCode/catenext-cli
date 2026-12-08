@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LOCK_LEASE_MS } from "@catenext/shared";
+import { CatenextConfigSchema, LOCK_LEASE_MS } from "@catenext/shared";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
@@ -94,6 +94,53 @@ describe("LocalService state persistence", () => {
         "Parallel epic A",
         "Parallel epic B",
       ]);
+    },
+    slow(20_000),
+  );
+
+  it(
+    "persists parallel disjoint-scope inplace claims across independent processes up to max_parallel",
+    async () => {
+      const inplaceConfig = CatenextConfigSchema.parse({
+        ...ctx.config,
+        isolation: { mode: "inplace", max_parallel: 2, epic_branch: true },
+      });
+      const service = new LocalService(ctx.root, inplaceConfig);
+      const { epic } = await service.callTool("create_epic", { title: "Parallel inplace" });
+      const { created } = await service.callTool("create_tasks", {
+        epic_id: epic.id,
+        tasks: [
+          plan("a", { scope_files: ["src/a.ts"] }),
+          plan("b", { scope_files: ["src/b.ts"] }),
+          plan("c", { scope_files: ["src/c.ts"] }),
+        ],
+      });
+      const ids = new Map(created.map((row) => [row.ref, row.task_id]));
+      for (const id of ids.values()) {
+        await service.callTool("manage_task", { task_id: id, action: "approve_plan" });
+      }
+      const configJson = JSON.stringify(inplaceConfig);
+      const run = async (name: string, input: unknown) => {
+        const { stdout } = await exec(
+          process.execPath,
+          [workerBundle, ctx.root, configJson, name, JSON.stringify(input)],
+          { cwd: fileURLToPath(new URL("..", import.meta.url)) },
+        );
+        return JSON.parse(stdout);
+      };
+
+      const outcomes = await Promise.all([
+        run("claim_task", { task_id: ids.get("a") }),
+        run("claim_task", { task_id: ids.get("b") }),
+        run("claim_task", { task_id: ids.get("c") }),
+      ]);
+      expect(outcomes.filter((result) => result.ok)).toHaveLength(2);
+      expect(outcomes.filter((result) => !result.ok)).toEqual([{ ok: false, code: "repo_busy" }]);
+
+      const { out } = await run("get_project_board", {});
+      expect(
+        out.tasks.filter((task: { status: string }) => task.status === "IN_PROGRESS"),
+      ).toHaveLength(2);
     },
     slow(20_000),
   );

@@ -1,5 +1,11 @@
 import { existsSync } from "node:fs";
-import { BRIEF_LIMITS, briefText, resolveIsolationMode } from "@catenext/shared";
+import {
+  BRIEF_LIMITS,
+  briefText,
+  resolveInplaceEpicBranch,
+  resolveIsolationMode,
+  resolveMaxParallel,
+} from "@catenext/shared";
 import { generatorVersion } from "../agents/subagents.js";
 import { scrubText } from "../core/scrubber.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
@@ -307,11 +313,16 @@ export async function sessionBriefHints(
       ),
     );
   } else if (isolationMode === "inplace") {
-    hints.push(
-      briefText(
-        "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
-      ),
-    );
+    const maxParallel = resolveMaxParallel(ctx.config);
+    const epicBranch = resolveInplaceEpicBranch(ctx.config);
+    const capacity =
+      maxParallel > 1
+        ? `up to ${maxParallel} disjoint coding tasks in parallel`
+        : "one coding task at a time";
+    const branchText = epicBranch
+      ? "on a per-epic branch (same epic only)"
+      : "on the current branch";
+    hints.push(briefText(`Inplace isolation: ${capacity} ${branchText}; no worktrees.`));
   }
   if (ctx.caller === "agent" && process.env.CATENEXT_MCP_ROLE === "") {
     hints.push(

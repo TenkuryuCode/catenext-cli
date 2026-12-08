@@ -730,6 +730,19 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     related: ["state_busy", "epic_busy"],
   },
   {
+    key: "scope_overlap",
+    title: "scope_overlap",
+    category: "error",
+    summary: "Klaim paralel pada mode `inplace` bentrok karena `scope_files` tumpang tindih.",
+    explanation:
+      "Pada mode isolasi `inplace` paralel (`max_parallel > 1`), setiap coding task yang aktif bersamaan harus memiliki `scope_files` non-kosong yang saling terpisah (disjoint) agar tidak mengedit file atau direktori yang sama.",
+    steps: [
+      "Tunggu task aktif yang bentrok selesai (`catenext done`), atau persempit `scope_files` agar tidak tumpang tindih.",
+      "Gunakan `catenext worktree status --planned` untuk memeriksa potensi tumpang tindih sebelum delegasi.",
+    ],
+    related: ["repo_busy", "inplace_no_worktree", "isolation"],
+  },
+  {
     key: "state_busy",
     title: "state_busy",
     category: "error",

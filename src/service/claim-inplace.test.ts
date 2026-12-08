@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CatenextConfigSchema, LOCK_LEASE_MS } from "@catenext/shared";
+import { CatenextConfigSchema, epicIntegrationBranch, LOCK_LEASE_MS } from "@catenext/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalStore } from "../db/store.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
@@ -28,6 +28,8 @@ async function inplaceFixture(
     layout?: "polyrepo" | "monorepo";
     repoName?: string;
     stateFile?: string;
+    maxParallel?: number;
+    epicBranch?: boolean;
   } = {},
 ) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-claim-inplace-")));
@@ -56,7 +58,11 @@ async function inplaceFixture(
     project_id: randomUUID(),
     repo_name: options.repoName ?? "be",
     layout: options.layout ?? "polyrepo",
-    isolation: { mode: options.mode ?? "inplace" },
+    isolation: {
+      mode: options.mode ?? "inplace",
+      ...(options.maxParallel !== undefined ? { max_parallel: options.maxParallel } : {}),
+      ...(options.epicBranch !== undefined ? { epic_branch: options.epicBranch } : {}),
+    },
     ...(options.stateFile ? { state_file: options.stateFile } : {}),
   });
   await mkdir(join(root, ".catenext"));
@@ -67,10 +73,24 @@ async function inplaceFixture(
   await service.callTool("upsert_persona", { alias: "rev", role: "reviewer", repos: ["be"] });
   await service.callTool("upsert_persona", { alias: "rev2", role: "reviewer", repos: ["be"] });
   const { epic } = await service.callTool("create_epic", { title: "Inplace flow" });
-  async function newTask(ref: string, persona?: string, target_repo?: string) {
+  async function newTask(
+    ref: string,
+    persona?: string,
+    target_repo?: string,
+    extra?: { scope_files?: string[]; epic_id?: string },
+  ) {
     const { created } = await service.callTool("create_tasks", {
-      epic_id: epic.id,
-      tasks: [{ ref, title: ref, prompt_instruction: "Synthetic task", persona, target_repo }],
+      epic_id: extra?.epic_id ?? epic.id,
+      tasks: [
+        {
+          ref,
+          title: ref,
+          prompt_instruction: "Synthetic task",
+          persona,
+          target_repo,
+          ...(extra?.scope_files !== undefined ? { scope_files: extra.scope_files } : {}),
+        },
+      ],
     });
     const id = created[0]?.task_id;
     if (!id) throw new Error("Missing fixture task");
@@ -82,15 +102,16 @@ async function inplaceFixture(
 
 describe("inplace isolation mode", () => {
   it("runs sequential claims in root without worktrees and enforces repo_busy on second coding claim", async () => {
-    const { root, head, service, newTask, config } = await inplaceFixture();
+    const { root, head, service, newTask, config, epic } = await inplaceFixture();
     const first = await newTask("first", "be");
     const second = await newTask("second", "be");
+    const epicBranch = epicIntegrationBranch(epic.id);
 
     const c1 = await service.callTool("claim_task", { task_id: first, agent_alias: "be" });
     expect(c1.worktree).toBeUndefined();
     expect(c1.task.status).toBe("IN_PROGRESS");
     expect(git(root, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
-    expect(git(root, "branch", "--list").trim()).toBe("* main");
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
 
     const stored = await new LocalStore(service.stateFile).read(config.project_id, (project) =>
       project.tasks.find((t) => t.id === first),
@@ -108,9 +129,9 @@ describe("inplace isolation mode", () => {
       handoff_summary: {
         files_modified: ["src/index.ts"],
         key_decisions: [],
-        notes_for_next_agent: "Completed sequentially on main",
+        notes_for_next_agent: "Completed sequentially on epic branch",
         verification_command: "pnpm test: 1 passed, 0 failed",
-        git_branch: "main",
+        git_branch: epicBranch,
         last_commit_hash: head,
       },
     });
@@ -118,6 +139,7 @@ describe("inplace isolation mode", () => {
     const c2 = await service.callTool("claim_task", { task_id: second, agent_alias: "be" });
     expect(c2.worktree).toBeUndefined();
     expect(c2.task.status).toBe("IN_PROGRESS");
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
   });
 
   it("refuses worktree input and create_worktree in inplace mode (config and isolation override)", async () => {
@@ -339,5 +361,256 @@ describe("inplace isolation mode", () => {
     const feClaim = await feService.callTool("claim_task", { task_id: feTask, agent_alias: "fe" });
     expect(feClaim.worktree).toBeUndefined();
     expect(feClaim.task.status).toBe("IN_PROGRESS");
+  });
+
+  it("allows 2 disjoint-scope coding tasks in parallel on the same epic and rejects a 3rd above max_parallel", async () => {
+    const { service, newTask } = await inplaceFixture();
+    const t1 = await newTask("t1", "be", undefined, { scope_files: ["src/auth.ts"] });
+    const t2 = await newTask("t2", "be", undefined, { scope_files: ["src/billing.ts"] });
+    const t3 = await newTask("t3", "be", undefined, { scope_files: ["src/reports.ts"] });
+    const rev = await newTask("rev-parallel", "rev");
+
+    const c1 = await service.callTool("claim_task", { task_id: t1, agent_alias: "be" });
+    expect(c1.task.status).toBe("IN_PROGRESS");
+    expect(c1.warnings).toEqual([]);
+
+    // Read-only persona may run alongside coding tasks without consuming coding max_parallel quota.
+    const cRev = await service.callTool("claim_task", { task_id: rev, agent_alias: "rev" });
+    expect(cRev.task.status).toBe("IN_PROGRESS");
+
+    const c2 = await service.callTool("claim_task", { task_id: t2, agent_alias: "be" });
+    expect(c2.task.status).toBe("IN_PROGRESS");
+    expect(c2.warnings).toHaveLength(1);
+    expect(c2.warnings[0]).toContain("2/2");
+
+    // 3rd disjoint coding task exceeds default max_parallel=2.
+    await expect(
+      service.callTool("claim_task", { task_id: t3, agent_alias: "be" }),
+    ).rejects.toMatchObject({
+      code: "repo_busy",
+      details: { task_id: t1, max_parallel: 2, active_count: 2 },
+    });
+  });
+
+  it("rejects overlapping scope_files (exact match and directory prefix) while allowing sibling prefixes", async () => {
+    const { service, newTask } = await inplaceFixture({ maxParallel: 4 });
+    const tExactBase = await newTask("exact-base", "be", undefined, {
+      scope_files: ["src/api/users.ts"],
+    });
+    const tExactDup = await newTask("exact-dup", "be", undefined, {
+      scope_files: ["./src/api/users.ts"],
+    });
+    const tDir = await newTask("dir-scope", "be", undefined, { scope_files: ["web/"] });
+    const tNested = await newTask("nested-scope", "be", undefined, {
+      scope_files: ["./web/app.ts"],
+    });
+    const tSibling = await newTask("sibling-scope", "be", undefined, {
+      scope_files: ["web-admin/app.ts"],
+    });
+
+    await service.callTool("claim_task", { task_id: tExactBase, agent_alias: "be" });
+
+    // Exact match after POSIX normalization is rejected with scope_overlap.
+    await expect(
+      service.callTool("claim_task", { task_id: tExactDup, agent_alias: "be" }),
+    ).rejects.toMatchObject({
+      code: "scope_overlap",
+      details: { task_id: tExactBase, overlaps: ["src/api/users.ts"] },
+    });
+
+    // Disjoint directory scope succeeds.
+    await service.callTool("claim_task", { task_id: tDir, agent_alias: "be" });
+
+    // Nested file under active directory scope is rejected with scope_overlap.
+    await expect(
+      service.callTool("claim_task", { task_id: tNested, agent_alias: "be" }),
+    ).rejects.toMatchObject({
+      code: "scope_overlap",
+      details: { task_id: tDir, overlaps: ["web/app.ts"] },
+    });
+
+    // Sibling prefix (web vs web-admin/app.ts) is disjoint and allowed.
+    const cSibling = await service.callTool("claim_task", { task_id: tSibling, agent_alias: "be" });
+    expect(cSibling.task.status).toBe("IN_PROGRESS");
+  });
+
+  it("rejects parallel inplace claim when either incoming or active task lacks scope_files", async () => {
+    const { service, newTask } = await inplaceFixture();
+    const scoped = await newTask("scoped", "be", undefined, { scope_files: ["src/a.ts"] });
+    const unscoped = await newTask("unscoped", "be");
+
+    const cScoped = await service.callTool("claim_task", { task_id: scoped, agent_alias: "be" });
+    await expect(
+      service.callTool("claim_task", { task_id: unscoped, agent_alias: "be" }),
+    ).rejects.toMatchObject({ code: "repo_busy", details: { task_id: scoped } });
+
+    await service.callTool("release_task", { task_id: scoped, lease_id: cScoped.lease_id });
+
+    await service.callTool("claim_task", { task_id: unscoped, agent_alias: "be" });
+    await expect(
+      service.callTool("claim_task", { task_id: scoped, agent_alias: "be" }),
+    ).rejects.toMatchObject({ code: "repo_busy", details: { task_id: unscoped } });
+  });
+
+  it("enforces same-epic constraint when epic_branch is true and allows cross-epic disjoint claims when epic_branch is false", async () => {
+    // 1. Default epic_branch: true rejects cross-epic coding claim even with disjoint scope_files.
+    const strictCtx = await inplaceFixture({ epicBranch: true });
+    const { epic: otherEpic } = await strictCtx.service.callTool("create_epic", {
+      title: "Second epic",
+    });
+    const e1Task = await strictCtx.newTask("e1-task", "be", undefined, {
+      scope_files: ["src/epic1.ts"],
+    });
+    const e2Task = await strictCtx.newTask("e2-task", "be", undefined, {
+      scope_files: ["src/epic2.ts"],
+      epic_id: otherEpic.id,
+    });
+
+    await strictCtx.service.callTool("claim_task", { task_id: e1Task, agent_alias: "be" });
+    await expect(
+      strictCtx.service.callTool("claim_task", { task_id: e2Task, agent_alias: "be" }),
+    ).rejects.toMatchObject({ code: "repo_busy", details: { task_id: e1Task } });
+
+    // 2. epic_branch: false allows cross-epic coding claim when scope_files are disjoint.
+    const relaxedCtx = await inplaceFixture({ epicBranch: false });
+    const { epic: relaxedEpic2 } = await relaxedCtx.service.callTool("create_epic", {
+      title: "Second relaxed epic",
+    });
+    const r1 = await relaxedCtx.newTask("r1", "be", undefined, { scope_files: ["src/a.ts"] });
+    const r2 = await relaxedCtx.newTask("r2", "be", undefined, {
+      scope_files: ["src/b.ts"],
+      epic_id: relaxedEpic2.id,
+    });
+
+    await relaxedCtx.service.callTool("claim_task", { task_id: r1, agent_alias: "be" });
+    const c2 = await relaxedCtx.service.callTool("claim_task", { task_id: r2, agent_alias: "be" });
+    expect(c2.task.status).toBe("IN_PROGRESS");
+  });
+
+  it("auto-creates and checks out epic integration branch, allows parallel dirty claim on same epic, and preserves branch on cross-epic rejection", async () => {
+    const { root, service, newTask, epic } = await inplaceFixture();
+    const { epic: otherEpic } = await service.callTool("create_epic", { title: "Other epic" });
+    const t1 = await newTask("t1", "be", undefined, { scope_files: ["src/task1.ts"] });
+    const t2 = await newTask("t2", "be", undefined, { scope_files: ["src/task2.ts"] });
+    const otherTask = await newTask("other-epic-task", "be", undefined, {
+      scope_files: ["src/other.ts"],
+      epic_id: otherEpic.id,
+    });
+    const epicBranch = epicIntegrationBranch(epic.id);
+
+    expect(git(root, "branch", "--show-current").trim()).toBe("main");
+
+    // Task 1 creates and checks out catenext/epic/<id>/integration.
+    const c1 = await service.callTool("claim_task", { task_id: t1, agent_alias: "be" });
+    expect(c1.task.status).toBe("IN_PROGRESS");
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
+
+    // Simulate uncommitted local edits from task 1 (both untracked and tracked changes).
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(join(root, "src/task1.ts"), "export const task1 = 1;\n");
+    await writeFile(join(root, ".gitignore"), ".catenext/\n# local edit\n");
+
+    // Task 2 on the same epic with disjoint scope_files succeeds without re-checking out.
+    const c2 = await service.callTool("claim_task", { task_id: t2, agent_alias: "be" });
+    expect(c2.task.status).toBe("IN_PROGRESS");
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
+
+    // Task from another epic is rejected with repo_busy and does not switch or create its branch.
+    await expect(
+      service.callTool("claim_task", { task_id: otherTask, agent_alias: "be" }),
+    ).rejects.toMatchObject({ code: "repo_busy", details: { task_id: t1 } });
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
+    expect(git(root, "branch", "--list", epicIntegrationBranch(otherEpic.id)).trim()).toBe("");
+  });
+
+  it("rejects switching from a dirty main checkout with checkout_dirty and leaves branch and lease untouched", async () => {
+    const { root, service, newTask, epic } = await inplaceFixture();
+    const t1 = await newTask("dirty-claim", "be", undefined, { scope_files: ["src/a.ts"] });
+
+    // Dirty the root checkout on main before claiming.
+    await writeFile(join(root, "untracked.txt"), "dirty\n");
+
+    await expect(
+      service.callTool("claim_task", { task_id: t1, agent_alias: "be" }),
+    ).rejects.toMatchObject({ code: "checkout_dirty", details: { paths: ["untracked.txt"] } });
+
+    expect(git(root, "branch", "--show-current").trim()).toBe("main");
+    expect(git(root, "branch", "--list", epicIntegrationBranch(epic.id)).trim()).toBe("");
+    const board = await service.callTool("get_project_board", { task_id: t1 });
+    expect(board.tasks[0]?.status).toBe("TODO");
+  });
+
+  it("stays on active branch when epic_branch is false or when persona is read-only", async () => {
+    // 1. epic_branch: false never creates or switches to an epic branch.
+    const noBranchCtx = await inplaceFixture({ epicBranch: false });
+    const t1 = await noBranchCtx.newTask("no-branch", "be", undefined, {
+      scope_files: ["src/a.ts"],
+    });
+    const c1 = await noBranchCtx.service.callTool("claim_task", {
+      task_id: t1,
+      agent_alias: "be",
+    });
+    expect(c1.task.status).toBe("IN_PROGRESS");
+    expect(git(noBranchCtx.root, "branch", "--show-current").trim()).toBe("main");
+    expect(
+      git(noBranchCtx.root, "branch", "--list", epicIntegrationBranch(noBranchCtx.epic.id)).trim(),
+    ).toBe("");
+
+    // 2. Read-only persona claim does not switch branches even when epic_branch is true.
+    const roCtx = await inplaceFixture({ epicBranch: true });
+    const revTask = await roCtx.newTask("rev-only", "rev");
+    const cRev = await roCtx.service.callTool("claim_task", {
+      task_id: revTask,
+      agent_alias: "rev",
+    });
+    expect(cRev.task.status).toBe("IN_PROGRESS");
+    expect(git(roCtx.root, "branch", "--show-current").trim()).toBe("main");
+    expect(git(roCtx.root, "branch", "--list", epicIntegrationBranch(roCtx.epic.id)).trim()).toBe(
+      "",
+    );
+  });
+
+  it("checks out existing epic branch when returning from main and handles non-git root gracefully", async () => {
+    // 1. Existing epic branch is checked out cleanly when root is back on main.
+    const { root, service, newTask, epic } = await inplaceFixture();
+    const t1 = await newTask("first-pass", "be", undefined, { scope_files: ["src/a.ts"] });
+    const t2 = await newTask("second-pass", "be", undefined, { scope_files: ["src/b.ts"] });
+    const epicBranch = epicIntegrationBranch(epic.id);
+
+    const c1 = await service.callTool("claim_task", { task_id: t1, agent_alias: "be" });
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
+    await service.callTool("release_task", { task_id: t1, lease_id: c1.lease_id });
+
+    git(root, "checkout", "main");
+    expect(git(root, "branch", "--show-current").trim()).toBe("main");
+
+    const c2 = await service.callTool("claim_task", { task_id: t2, agent_alias: "be" });
+    expect(c2.task.status).toBe("IN_PROGRESS");
+    expect(git(root, "branch", "--show-current").trim()).toBe(epicBranch);
+
+    // 2. Non-Git directory gracefully skips branch checkout.
+    const nonGitDir = await realpath(await mkdtemp(join(tmpdir(), "catenext-nongit-inplace-")));
+    tempDirs.push(nonGitDir);
+    const nonGitConfig = CatenextConfigSchema.parse({
+      schema_version: 2,
+      project_id: randomUUID(),
+      repo_name: "be",
+      isolation: { mode: "inplace", epic_branch: true },
+    });
+    const nonGitService = new LocalService(nonGitDir, nonGitConfig);
+    await nonGitService.callTool("upsert_persona", { alias: "be", role: "backend", repos: ["be"] });
+    const { epic: ngEpic } = await nonGitService.callTool("create_epic", { title: "Non-git epic" });
+    const { created } = await nonGitService.callTool("create_tasks", {
+      epic_id: ngEpic.id,
+      tasks: [{ ref: "ng1", title: "ng1", prompt_instruction: "No git", persona: "be" }],
+    });
+    const ngId = created[0]?.task_id;
+    if (!ngId) throw new Error("Missing non-git task");
+    await nonGitService.callTool("manage_task", { task_id: ngId, action: "approve_plan" });
+    const ngClaim = await nonGitService.callTool("claim_task", {
+      task_id: ngId,
+      agent_alias: "be",
+    });
+    expect(ngClaim.task.status).toBe("IN_PROGRESS");
   });
 });

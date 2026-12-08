@@ -21,6 +21,19 @@ describe("InitAnswersSchema", () => {
     expect(InitAnswersSchema.parse({ ...answers, isolation: { mode: "epic" } }).isolation).toEqual({
       mode: "epic",
       max_worktrees: 2,
+      max_parallel: 2,
+      epic_branch: true,
+    });
+    expect(
+      InitAnswersSchema.parse({
+        ...answers,
+        isolation: { mode: "inplace", max_parallel: 3, epic_branch: false },
+      }).isolation,
+    ).toEqual({
+      mode: "inplace",
+      max_worktrees: 2,
+      max_parallel: 3,
+      epic_branch: false,
     });
     expect(InitAnswersSchema.parse({ ...answers, confirmed: false }).confirmed).toBe(false);
   });
@@ -37,6 +50,9 @@ describe("InitAnswersSchema", () => {
     { stack: Array(21).fill("Go") },
     { stack: ["x".repeat(201)] },
     { isolation: { mode: "task", max_worktrees: 0 } },
+    { isolation: { mode: "inplace", max_parallel: 0 } },
+    { isolation: { mode: "inplace", max_parallel: 9 } },
+    { isolation: { mode: "inplace", epic_branch: "yes" } },
     { isolation: { mode: "task", extra: true } },
     { commands: { deploy: ["make"] } },
     { commands: { test: "go test ./..." } },

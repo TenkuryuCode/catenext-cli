@@ -22,21 +22,29 @@ afterAll(() => h.teardownAll());
 
 describe("CLI stdio — worktree lifecycle & parallel claims", () => {
   it(
-    "previews epic isolation without writes and persists it with --yes",
+    "previews inplace isolation without writes and persists it with --yes",
     async () => {
       const args = ["init", "--platform", "claude-code"];
-      expect(h.cli([...args, "--dry-run"])).toContain("+isolation:\n+  mode: epic");
+      expect(h.cli([...args, "--dry-run"])).toContain("+isolation:\n+  mode: inplace");
       await expect(lstat(join(h.root, ".catenext"))).rejects.toMatchObject({ code: "ENOENT" });
       h.cli([...args, "--yes"]);
-      expect((await readConfig(h.root)).isolation).toEqual({ mode: "epic", max_worktrees: 2 });
+      expect((await readConfig(h.root)).isolation).toEqual({
+        mode: "inplace",
+        max_worktrees: 2,
+        max_parallel: 2,
+        epic_branch: true,
+      });
     },
     slow(60_000),
   );
 
   it(
-    "lets the service create exactly one epic checkout with config default",
+    "lets the service create exactly one epic checkout when configured for epic mode",
     async () => {
       const makeTask = await h.initWorktreeProject();
+      const configPath = join(h.root, ".catenext/config.yaml");
+      const fresh = await readFile(configPath, "utf8");
+      await writeFile(configPath, fresh.replace("mode: inplace", "mode: epic"));
       const taskId = await makeTask("Epic lane");
       const primarySha = h.git("rev-parse", "HEAD");
       const first = h.cliJson("claim_task", ["claim", taskId, "--create-worktree"]);
@@ -91,10 +99,7 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
       const taskId = await makeTask("Override lane");
       const configPath = join(h.root, ".catenext/config.yaml");
       const fresh = await readFile(configPath, "utf8");
-      await writeFile(
-        configPath,
-        fresh.replace(/isolation:\n {2}mode: epic\n {2}max_worktrees: 2\n/, ""),
-      );
+      await writeFile(configPath, fresh.replace(/isolation:\n(?: {2}[^\n]+\n)+/, ""));
       expect((await readConfig(h.root)).isolation).toBeUndefined();
       const claim = h.cliJson("claim_task", ["claim", taskId, "--isolation", "epic"]);
       expect(claim.worktree).toMatchObject({ kind: "epic", created: true });
@@ -110,10 +115,7 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
       // Exercise a config from before isolation was introduced.
       const configPath = join(h.root, ".catenext/config.yaml");
       const fresh = await readFile(configPath, "utf8");
-      await writeFile(
-        configPath,
-        fresh.replace(/isolation:\n {2}mode: epic\n {2}max_worktrees: 2\n/, ""),
-      );
+      await writeFile(configPath, fresh.replace(/isolation:\n(?: {2}[^\n]+\n)+/, ""));
       expect((await readConfig(h.root)).isolation).toBeUndefined();
       const activeId = await makeTask("active lane");
       const orphanId = await makeTask("orphan lane");
@@ -437,6 +439,8 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
       const fresh = await readFile(configPath, "utf8");
       await writeFile(configPath, fresh.replace("mode: epic", "mode: inplace"));
       expect((await readConfig(h.root)).isolation?.mode).toBe("inplace");
+      h.git("add", "-A");
+      h.git("commit", "-m", "chore: commit catenext init files");
 
       const listOut = h.cli(["worktree", "list"]);
       expect(listOut).toContain("Isolasi claim (default proyek): inplace");
@@ -444,7 +448,7 @@ describe("CLI stdio — worktree lifecycle & parallel claims", () => {
 
       expect(h.cliJson("session_brief", ["brief"]).hints).toEqual(
         expect.arrayContaining([
-          "Inplace isolation: one coding task per repo at a time on the current branch; no worktrees.",
+          "Inplace isolation: up to 2 disjoint coding tasks in parallel on a per-epic branch (same epic only); no worktrees.",
         ]),
       );
 

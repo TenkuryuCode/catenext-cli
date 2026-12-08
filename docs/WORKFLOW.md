@@ -1,4 +1,4 @@
-# Catenext Workflow: From Zero to Merged Code (v0.26.2)
+# Catenext Workflow: From Zero to Merged Code (v0.26.3)
 
 This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
 
@@ -21,7 +21,7 @@ Think of building a feature like renovating a house:
 
 ## 2. Step 0 — Set up your project (once per project)
 
-In `v0.26.2`, there are **two ways** to set up a project. Pick whichever feels easiest.
+In `v0.26.3`, there are **two ways** to set up a project. Pick whichever feels easiest.
 
 ### Option A: Terminal wizard (simplest)
 
@@ -38,7 +38,7 @@ The wizard walks you through:
 3. **Your AI app(s)** (`claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`).
 4. **Persona team** matching your repository (stack- and layout-aware personas with clean-code rules).
 5. **Repo facts & greenfield setup** — for existing repos, Catenext suggests detected stack, commands, and folder ownership (**never executing project commands during init**; type `use`, `skip`, or customize). For new/empty projects, `init` can run a requirements interview, suggest stacks with trade-offs (+ custom ADR), set an explicit `polyrepo`/`monorepo` layout, and plan clean-code/security baselines plus web, browser extension, or APK scaffold presets.
-6. **Isolation mode** (fresh projects default to `epic`; `task` and `inplace` are also supported).
+6. **Isolation mode** (fresh projects default to `inplace` with `max_parallel: 2` and `epic_branch: true`; `epic` and `task` are also supported).
 
 Before writing anything, Catenext shows every planned file and estimated token delta. After you confirm, it saves `.catenext/init-answers.yaml` (without overwriting an existing answers file).
 
@@ -75,7 +75,7 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.26.2`:
+Here is the full lifecycle of a feature in Catenext `v0.26.3`:
 
 ```text
 1. You ask for a feature in chat
@@ -134,7 +134,7 @@ Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `
 - **Automatic context on claim (`v0.25.1`):** `claim_task` auto-includes a priority-truncated `context_pack` (epic summary, `sync-board` excerpt, skills, and code-graph slice with fallback seeds) so specialists start with the right files immediately.
 - **In `epic` mode (default for fresh projects):** all tasks in one epic share **one managed epic worktree** sequentially. Your `main` branch is never dirtied mid-feature.
 - **Parallel epics:** if you run two unrelated epics at the same time, each epic gets its own isolated checkout (up to `isolation.max_worktrees`, default `2`).
-- **In `inplace` mode (`v0.26.1`):** coding tasks run sequentially on the current root branch without worktrees. One active coding lease per repo prevents concurrent claims; worktree flags are rejected.
+- **In `inplace` mode (`v0.26.3` default for fresh init):** coding tasks work in the root checkout without worktrees on a per-epic staging branch (`catenext/epic/<epic_id>/integration` when `epic_branch: true`), allowing up to `max_parallel` (default `2`) concurrent coding tasks in the same epic when their `scope_files` are non-empty and disjoint. Worktree flags are rejected, and out-of-scope changes emit non-blocking warnings on `catenext done`.
 
 #### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
 
@@ -165,7 +165,7 @@ Approving a task card (`1`) **never** automatically pushes, merges, tags, or pub
 | --- | --- |
 | **`epic`** (default for new projects) | One managed worktree per epic, reused sequentially across its tasks. Independent epics can use separate worktrees. |
 | **`task`** | Separate worktrees per task, allowing parallel tasks when their scopes do not overlap. |
-| **`inplace`** (`v0.26.1`) | Uses the current root checkout and branch without worktrees. Coding claims are sequential per repo. |
+| **`inplace`** (`v0.26.3` default) | Uses the root checkout without worktrees on a per-epic staging branch (`epic_branch: true`), supporting up to `max_parallel` (default `2`) disjoint-scope coding tasks per epic. |
 
 Existing projects keep their configured mode when upgraded. `init` and `sync` do not switch a project's isolation mode implicitly.
 
@@ -178,7 +178,7 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean & monitoring (`v0.26.2`)
+## 5. Keeping context lean & monitoring (`v0.26.3`)
 
 - **Auto micro-reindex & git hooks:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) and `session_brief` run fast incremental re-indexes; install `catenext index --install-hooks` (`post-commit`, `post-checkout`, `post-merge`, chaining existing hooks) to keep the graph fresh automatically.
 - **Board UX, read-only dashboard & error help:** inspect progress with `catenext board --status todo,needs_review --watch`, launch the read-only local web dashboard with `catenext ui`, or look up any error code or term with `catenext explain <topic>`.
@@ -207,7 +207,7 @@ No. Just chat normally with the orchestrator, or use your app's `quick-start` / 
 **3. What if a task changes while I'm reviewing an approval card?**
 Catenext checks the card's snapshot hash (`--if-snapshot`). If anything mutated meanwhile, approval fails safely with `snapshot_changed` so you can review the updated card before deciding.
 
-**4. Will upgrading to `v0.26.2` wipe my tasks or change my setup?**
+**4. Will upgrading to `v0.26.3` wipe my tasks or change my setup?**
 No. Your database (`.catenext/catenext.sqlite`) is preserved, and your existing isolation mode stays intact. See the [Upgrade Guide](UPGRADE.md) for the update steps and the new opt-in `inplace` mode.
 
 **5. When should I run `catenext context verify`?**
@@ -218,5 +218,5 @@ Right after setup or whenever you update `.catenext/init-answers.yaml` (commands
 ## Next reading
 
 - [Main README & quick start](../README.md)
-- [Upgrade Guide (through v0.26.2)](UPGRADE.md)
+- [Upgrade Guide (through v0.26.3)](UPGRADE.md)
 - [Technical Reference (CLI & MCP)](REFERENCE.md)

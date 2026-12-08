@@ -118,7 +118,7 @@ describe("buildInterviewSetup", () => {
 
     const isolation = buildInterviewSetup(root, "isolation");
     expect(isolation.step).toBe("isolation");
-    expect(isolation.recommended_ids).toEqual(["epic"]);
+    expect(isolation.recommended_ids).toEqual(["inplace"]);
     expect(isolation.options.map((o) => o.id)).toEqual(["epic", "task"]);
   });
 });
@@ -152,10 +152,10 @@ describe("parsePersonaSeed", () => {
 });
 
 describe("runInitInterview", () => {
-  it("defaults to epic without a TTY and leaves existing config isolation alone", async () => {
+  it("defaults to inplace without a TTY and leaves existing config isolation alone", async () => {
     expect(await runInitInterview(root, { isTTY: false })).toMatchObject({
       kind: "legacy",
-      isolationMode: "epic",
+      isolationMode: "inplace",
     });
     await mkdir(join(root, ".catenext"));
     await writeFile(join(root, ".catenext/config.yaml"), "schema_version: 1\n");
@@ -178,7 +178,7 @@ describe("runInitInterview", () => {
       platforms: ["opencode"],
       personaSeed: "matched",
       locale: "follow_user",
-      isolationMode: "epic",
+      isolationMode: "inplace",
       stack: ["node", "react", "hono"],
     });
 

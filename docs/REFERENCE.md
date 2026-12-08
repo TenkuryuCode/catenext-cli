@@ -149,7 +149,7 @@ After setup, restart your client and read `CATENEXT.md`, then `AGENTS.md`. Platf
 
 - **Epic mode** (fresh init default, including `--yes`; `--dry-run` only previews): one coding task per epic at a time, parallel across independent epics up to `isolation.max_worktrees` (default `2`). The service creates or reuses the managed checkout, switches to a task branch, and parks the checkout detached after handoff.
 - **Task mode** (legacy configs without `isolation`): separate checkouts and branches for parallel tasks; monorepos require a worktree. Extra checkouts can duplicate dependency disk usage. Re-init never switches modes; `--isolation epic|task|inplace` overrides a single claim only.
-- **Inplace mode** (`v0.26.1`, opt-in with `isolation.mode: inplace` or `--isolation inplace`): uses the root checkout and current branch without a worktree. Coding claims are serialized per repo, and worktree flags are rejected.
+- **Inplace mode** (`v0.26.3` default for fresh init; `isolation.mode: inplace` or `--isolation inplace`): uses the root checkout without worktrees, automatically checks out `catenext/epic/<epic_id>/integration` when `epic_branch: true` (default), and allows up to `max_parallel` (`1–8`, default `2`) concurrent coding claims in the same epic when all active tasks have non-empty, disjoint `scope_files`. Tasks without `scope_files` remain exclusive, worktree flags are rejected, and out-of-scope handoff changes emit non-blocking `warnings`.
 - Snapshot-gated human review approval integrates the exact handoff SHA into the epic integration branch, not `main`. With `cleanup.after: integrate`, automatic cleanup runs once all tasks are `DONE` and integrated and the detached checkout is clean and unleased (`ask`, `never`, or omitted never auto-remove). If `verify.integrate` is configured, it runs before deletion; the checkout is retained on verification failure, and the integration branch is always kept. Automatic cleanup removes integrated task/revision branches; manual prune deletes branches only with `--apply --delete-branch`. Subagents never merge into `main`.
 - Dependency setup (`setup`) and `verify.integrate` run with an allowlisted environment (`PATH`, locale/temp dirs, `CATENEXT_*`, and non-secret `NO_PROXY`, `no_proxy`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), stripping `GIT_*` and secret-shaped variables. `HTTP_PROXY` / `HTTPS_PROXY` are not inherited automatically because proxy URLs may contain credentials; configure non-secret proxy values via `cache.env` or external human-managed mechanisms.
 
@@ -324,7 +324,9 @@ project_name: my-project
 repo_name: my-repo
 layout: polyrepo          # polyrepo | monorepo
 isolation:
-  mode: epic              # epic | task | inplace; existing mode is preserved
+  mode: inplace           # inplace (default for fresh init) | epic | task; existing mode is preserved
+  max_parallel: 2         # 1–8 concurrent disjoint-scope coding tasks in inplace mode (default: 2)
+  epic_branch: true       # auto-checkout catenext/epic/<epic_id>/integration in inplace mode (default: true)
   max_worktrees: 2        # concurrent managed epic worktrees
 lease:
   ttl_minutes: 10         # default 10; allowed range 1–120
@@ -397,7 +399,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.2`.
+Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.3`.
 
 ---
 

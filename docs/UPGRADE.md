@@ -1,6 +1,6 @@
-# Upgrading Catenext to v0.26.2
+# Upgrading Catenext to v0.26.3
 
-This guide explains **what changed through `v0.26.2`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
+This guide explains **what changed through `v0.26.3`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
 
 ---
 
@@ -12,7 +12,7 @@ Run these steps in order:
 # 1. Update the global CLI
 npm install -g catenext@latest
 
-# 2. Check installed version (should show 0.26.2)
+# 2. Check installed version (should show 0.26.3)
 catenext --version
 
 # 3. Inside EACH initialized project, sync MCP config, instructions, and stubs
@@ -25,7 +25,7 @@ catenext verify --platform claude-code
 catenext doctor
 ```
 
-5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.2` MCP server binary.
+5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.3` MCP server binary.
 
 Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills, audit log) is **never overwritten or wiped** during an upgrade.
 
@@ -33,7 +33,18 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 ## What changed from earlier versions?
 
-### 1. From `0.26.1` → `0.26.2`
+### 1. From `0.26.2` → `0.26.3`
+
+| Area | What changed in `0.26.3` | Impact on existing projects |
+| --- | --- | --- |
+| **Parallel `inplace` claims** | `isolation.mode: inplace` now supports up to `isolation.max_parallel` (`1–8`, default `2`) concurrent coding tasks on the same epic (when `epic_branch: true`) when every active task declares non-empty, disjoint `scope_files`. Tasks without `scope_files` remain exclusive; overlaps reject with `scope_overlap`/`repo_busy`. | **Additive.** Existing `inplace` projects automatically gain parallel disjoint-scope support (or set `max_parallel: 1` to keep strict serial claims). |
+| **Per-epic staging branch (`epic_branch`)** | In `inplace` mode with `epic_branch: true` (default), the first coding claim checks out `catenext/epic/<epic_id>/integration` in the root checkout (rejecting with `checkout_dirty` if dirty while switching); parallel claims in the same epic stay on that branch. | **Configurable.** Set `isolation.epic_branch: false` if you prefer committing directly on the current root branch. |
+| **Out-of-scope handoff warnings** | `complete_handoff` / `catenext done` in `inplace` mode emits non-blocking `warnings?: string[]` when changed files fall outside `scope_files`. | **Non-blocking.** Handoffs still succeed (`NEEDS_REVIEW`). |
+| **Fresh init default** | Fresh `catenext init` now writes `isolation: { mode: inplace, max_parallel: 2, epic_branch: true }`. | **No forced mode change.** Existing `.catenext/config.yaml` files keep their configured mode; legacy configs without `isolation` remain `task`. |
+
+No schema migration is required for `0.26.3`.
+
+### 2. From `0.26.1` → `0.26.2`
 
 | Area | What changed in `0.26.2` | Impact on existing projects |
 | --- | --- | --- |
@@ -44,7 +55,7 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 No schema migration or config change is required for `0.26.2`.
 
-### 2. From `0.25.1` → `0.26.1`
+### 3. From `0.25.1` → `0.26.1`
 
 | Area | What changed in `0.26.1` | Impact on existing projects |
 | --- | --- | --- |
@@ -55,7 +66,7 @@ No schema migration or config change is required for `0.26.2`.
 
 The upgrade preserves the SQLite database and does not switch the isolation mode in `.catenext/config.yaml`.
 
-### 3. From `0.25.0` → `0.25.1`
+### 4. From `0.25.0` → `0.25.1`
 
 | Area | What changed in `0.25.1` | Impact on existing projects |
 | --- | --- | --- |

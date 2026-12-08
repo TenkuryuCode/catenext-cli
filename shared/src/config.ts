@@ -5,6 +5,7 @@ import {
   CONFIG_ARGV_MAX_ITEMS,
   type ConfigArgv,
   ConfigArgvSchema,
+  DEFAULT_ISOLATION_MAX_PARALLEL,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   DEFAULT_PLATFORMS,
   IdSchema,
@@ -31,6 +32,7 @@ export {
   CONFIG_ARGV_MAX_ITEMS,
   type ConfigArgv,
   ConfigArgvSchema,
+  DEFAULT_ISOLATION_MAX_PARALLEL,
   DEFAULT_ISOLATION_MAX_WORKTREES,
   DEFAULT_PLATFORMS,
   ISOLATION_MODES,
@@ -223,6 +225,16 @@ export type CatenextConfig = z.infer<typeof CatenextConfigSchema>;
 /** Effective isolation mode: absent config ⇒ legacy `task` (upgrade-safe). */
 export function resolveIsolationMode(config: Pick<CatenextConfig, "isolation">): IsolationMode {
   return config.isolation?.mode ?? LEGACY_ISOLATION_MODE;
+}
+
+/** Effective max parallel coding tasks for inplace isolation (default: 2). */
+export function resolveMaxParallel(config: Pick<CatenextConfig, "isolation">): number {
+  return config.isolation?.max_parallel ?? DEFAULT_ISOLATION_MAX_PARALLEL;
+}
+
+/** Whether inplace isolation uses a per-epic container branch (default: true). */
+export function resolveInplaceEpicBranch(config: Pick<CatenextConfig, "isolation">): boolean {
+  return config.isolation?.epic_branch ?? true;
 }
 
 /** Effective lease TTL in milliseconds (default: 10 minutes). */

@@ -376,6 +376,7 @@ const GIT_OP_MARKERS = [
 export async function assertCleanCheckout(
   path: string,
   expectedBranch: string | null,
+  options?: { ignorePath?: (p: string) => boolean },
 ): Promise<void> {
   const admin = await gitDir(path, "--absolute-git-dir");
   const ops: string[] = [];
@@ -404,14 +405,18 @@ export async function assertCleanCheckout(
     "--ignore-submodules=none",
   );
   if (status.length) {
-    const paths = status
+    const rawPaths = status
       .split("\0")
       .filter((entry) => entry.length > 3)
-      .map((entry) => entry.slice(3))
-      .slice(0, MAX_REPORTED_PATHS);
-    throw isolationError("checkout_dirty", "Checkout has uncommitted or untracked changes.", {
-      paths,
-    });
+      .map((entry) => entry.slice(3));
+    const paths = (
+      options?.ignorePath ? rawPaths.filter((p) => !options.ignorePath?.(p)) : rawPaths
+    ).slice(0, MAX_REPORTED_PATHS);
+    if (paths.length) {
+      throw isolationError("checkout_dirty", "Checkout has uncommitted or untracked changes.", {
+        paths,
+      });
+    }
   }
 }
 
@@ -792,6 +797,54 @@ export async function parkForEpicVerification(
 
 export async function epicHead(path: string, signal?: AbortSignal) {
   return (await gitRun(path, ["rev-parse", "--verify", "HEAD^{commit}"], { signal })).stdout.trim();
+}
+
+export interface EnsureInplaceEpicBranchResult {
+  branch: string;
+  head: string;
+  switched: boolean;
+}
+
+/**
+ * Ensure the root checkout is on `catenext/epic/<epic_id>/integration` for inplace mode.
+ * - Non-Git directories or unborn HEADs return `null` gracefully.
+ * - Already on the target branch: returns immediately without checkout or cleanliness check so
+ *   parallel tasks on the same epic can claim even while uncommitted changes exist.
+ * - On another branch (or detached HEAD): enforces clean checkout (`git_op_in_progress` /
+ *   `checkout_dirty`), then creates or checks out the epic integration branch.
+ */
+export async function ensureInplaceEpicBranch(
+  root: string,
+  epicId: string,
+): Promise<EnsureInplaceEpicBranchResult | null> {
+  const inside = await gitRun(root, ["rev-parse", "--is-inside-work-tree"], { allow: [128] });
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") return null;
+
+  const headResult = await gitRun(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+    allow: [1, 128],
+  });
+  const currentHead = headResult.stdout.trim();
+  if (headResult.code !== 0 || !SHA.test(currentHead)) return null;
+
+  const branch = epicIntegrationBranch(epicId);
+  await assertBranchName(root, branch, "integration branch");
+
+  const sym = await gitRun(root, ["symbolic-ref", "--quiet", "HEAD"], { allow: [1] });
+  const currentBranch = sym.code === 0 ? sym.stdout.trim().replace(/^refs\/heads\//, "") : null;
+  if (currentBranch === branch) {
+    return { branch, head: currentHead, switched: false };
+  }
+
+  await assertCleanCheckout(root, currentBranch, {
+    ignorePath: (p) => /^\.catenext\/.*\.sqlite(?:-wal|-shm|\.lock)?$/.test(p),
+  });
+  if (await refExists(root, branch)) {
+    await gitRun(root, ["checkout", branch]);
+  } else {
+    await gitRun(root, ["checkout", "-b", branch]);
+  }
+  const head = await commitOf(root, branch);
+  return { branch, head, switched: true };
 }
 
 export async function removeEpicCheckout(root: string, path: string) {

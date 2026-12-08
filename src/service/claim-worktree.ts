@@ -6,6 +6,7 @@ import {
   EPIC_BRANCH_PREFIX,
   MCP_TOOLS,
   type McpToolOutput,
+  resolveInplaceEpicBranch,
   resolveIsolationMode,
 } from "@catenext/shared";
 import { isMissingFile } from "../core/config.js";
@@ -16,6 +17,7 @@ import { loadProject } from "../db/project-codec.js";
 import { localCommit } from "../epic-run/git.js";
 import {
   EPIC_CREATION_GUARD,
+  ensureInplaceEpicBranch,
   epicReservationReason,
   lockEpicReservation,
   ownsEpicReservation,
@@ -41,6 +43,7 @@ import {
   type EpicClaimPlan,
   type PreparedEpicClaim,
   planEpicClaim,
+  planInplaceEpicBranch,
   sameEpicClaimPlan,
 } from "./claim.js";
 import { withClaimBaseWarning } from "./claim-base-check.js";
@@ -397,6 +400,17 @@ export async function claimWithWorktree(
   const mode = parsed.data.isolation ?? resolveIsolationMode(ctx.config);
   if (mode === "inplace") {
     assertInplaceNoWorktree(mode, parsed.data);
+    if (resolveInplaceEpicBranch(ctx.config)) {
+      const plan = await ctx.store.read(ctx.config.project_id, (project, db) =>
+        planInplaceEpicBranch(claimState(ctx, project, db), parsed.data),
+      );
+      if (plan) {
+        return run(parsed.data, async () => {
+          await beforeClaim?.();
+          await ensureInplaceEpicBranch(ctx.repoRoot, plan.epicId);
+        });
+      }
+    }
     return run(parsed.data, beforeClaim);
   }
   if (mode === "epic" || parsed.data.create_worktree) {

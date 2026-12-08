@@ -1,19 +1,24 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import { devNull } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import {
   type ApprovalCardOutcome,
   EPIC_BRANCH_PREFIX,
   epicIntegrationBranch,
   epicTaskBranch,
+  type HandoffSummary,
   type McpToolOutput,
   type Persona,
   type RuntimeContext,
   type TaskSummary,
 } from "@catenext/shared";
 import { type ApprovalAction, ApprovalSnapshotSchema } from "../core/approval-policy.js";
+import { resolveBin } from "../core/bin-resolve.js";
 import { isMissingFile } from "../core/config.js";
-import { isWithin, samePath } from "../core/paths.js";
+import { isWithin, samePath, toPosix } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { acceptedReview, assertRunHealthy, readRun } from "../epic-run/index.js";
 import { archiveDoneEpicsInProject, filterVisibleTasks } from "../retention/index.js";
@@ -627,4 +632,122 @@ export async function applyElicitationDecisionInWorkflow(
     status: "approved",
     new_status: task.status,
   };
+}
+
+const execFileAsync = promisify(execFile);
+const SAFE_COMMIT_SHA = /^[0-9a-f]{4,64}$/i;
+const MAX_SCOPE_WARNING_PREVIEW = 5;
+
+function normalizeScopePath(raw: string): string {
+  const posix = toPosix(raw.trim()).replace(/\/+/g, "/");
+  if (!posix) return "";
+  if (posix === "." || /^(\.\/)+$/.test(posix)) return ".";
+  const stripped = posix.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  return stripped === "." ? "." : stripped;
+}
+
+function isWithinScope(file: string, scopeFiles: readonly string[]): boolean {
+  return scopeFiles.some(
+    (scope) => scope === "." || file === scope || file.startsWith(`${scope}/`),
+  );
+}
+
+/** Return unique normalized paths from `changedFiles` that fall outside `scopeFiles` (exact or directory prefix). */
+export function findOutOfScopeFiles(
+  changedFiles: readonly string[],
+  scopeFiles: readonly string[],
+): string[] {
+  const normalizedScopes = [
+    ...new Set(scopeFiles.map(normalizeScopePath).filter((entry) => entry.length > 0)),
+  ];
+  if (normalizedScopes.length === 0) return [];
+  const outOfScope = new Set<string>();
+  for (const raw of changedFiles) {
+    const clean = normalizeScopePath(raw);
+    if (!clean) continue;
+    if (!isWithinScope(clean, normalizedScopes)) outOfScope.add(clean);
+  }
+  return [...outOfScope];
+}
+
+function isInternalCatenextPath(raw: string): boolean {
+  const clean = normalizeScopePath(raw);
+  return clean === ".catenext" || clean.startsWith(".catenext/");
+}
+
+function parsePorcelainStatusPaths(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => line.length >= 4)
+    .map((line) => {
+      const entry = line.slice(3).trim();
+      const renamed = entry.includes(" -> ") ? (entry.split(" -> ").pop() ?? entry) : entry;
+      return renamed.replace(/^"(.*)"$/, "$1");
+    })
+    .filter((entry) => entry.length > 0 && !isInternalCatenextPath(entry));
+}
+
+async function runReadOnlyGit(repoRoot: string, args: readonly string[]): Promise<string | null> {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+  );
+  const bin = resolveBin("git", { cwd: repoRoot, env, exclude: [repoRoot] });
+  if (!bin) return null;
+  try {
+    const { stdout } = await execFileAsync(
+      bin,
+      [
+        "--no-optional-locks",
+        "--no-replace-objects",
+        "-c",
+        `core.hooksPath=${devNull}`,
+        "-c",
+        "core.quotepath=false",
+        ...args,
+      ],
+      { cwd: repoRoot, env, encoding: "utf8", timeout: 2500, maxBuffer: 1024 * 1024 },
+    );
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+/** Non-blocking scope warning check for `inplace` handoffs against non-empty `scope_files`. */
+export async function collectInplaceHandoffScopeWarnings(
+  repoRoot: string,
+  scopeFiles: readonly string[] | undefined,
+  handoff: Pick<HandoffSummary, "files_modified" | "last_commit_hash">,
+): Promise<string[]> {
+  if (!scopeFiles || scopeFiles.length === 0) return [];
+  const candidates: string[] = [...handoff.files_modified];
+  const porcelain = await runReadOnlyGit(repoRoot, ["status", "--porcelain", "-uall"]);
+  if (porcelain) {
+    candidates.push(...parsePorcelainStatusPaths(porcelain));
+  }
+  if (SAFE_COMMIT_SHA.test(handoff.last_commit_hash)) {
+    const commitFiles = await runReadOnlyGit(repoRoot, [
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      handoff.last_commit_hash,
+    ]);
+    if (commitFiles) {
+      candidates.push(
+        ...commitFiles
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && !isInternalCatenextPath(line)),
+      );
+    }
+  }
+  const outOfScope = findOutOfScopeFiles(candidates, scopeFiles);
+  if (outOfScope.length === 0) return [];
+  const preview = outOfScope.slice(0, MAX_SCOPE_WARNING_PREVIEW).join(", ");
+  const more =
+    outOfScope.length > MAX_SCOPE_WARNING_PREVIEW
+      ? ` (+${outOfScope.length - MAX_SCOPE_WARNING_PREVIEW} more)`
+      : "";
+  return [`Changed file(s) outside scope_files: ${preview}${more}`];
 }

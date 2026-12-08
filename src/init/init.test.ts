@@ -86,13 +86,15 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
   ]);
   expect(await readdir(root)).toEqual(["package.json"]);
   expect(renderDiff(changes)).toContain("+repo_name: repo-spaces");
-  expect(renderDiff(changes)).toContain("+isolation:\n+  mode: epic\n+  max_worktrees: 2");
+  expect(renderDiff(changes)).toContain(
+    "+isolation:\n+  mode: inplace\n+  max_parallel: 2\n+  epic_branch: true",
+  );
   await applyInit(root, changes);
   const config = await readConfig(root);
   expect(config).toMatchObject({
     repo_name: "repo-spaces",
     project_name: REPO_DIR,
-    isolation: { mode: "epic", max_worktrees: 2 },
+    isolation: { mode: "inplace", max_worktrees: 2, max_parallel: 2, epic_branch: true },
     stack: ["node", "hono"],
     platforms: DEFAULT_PLATFORMS,
   });
@@ -130,9 +132,19 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
 it("honors the fresh isolation choice, but never switches or adds isolation on re-init", async () => {
   const init = { root, platforms: ["cursor"] as const, mcpCommand: CMD };
   await applyInit(root, await planInit({ ...init, isolationMode: "task" }));
-  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+  expect((await readConfig(root)).isolation).toEqual({
+    mode: "task",
+    max_worktrees: 2,
+    max_parallel: 2,
+    epic_branch: true,
+  });
   await applyInit(root, await planInit({ ...init, isolationMode: "epic", repoName: "updated" }));
-  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+  expect((await readConfig(root)).isolation).toEqual({
+    mode: "task",
+    max_worktrees: 2,
+    max_parallel: 2,
+    epic_branch: true,
+  });
 
   // Simulate a config from before isolation was introduced.
   const source = await readFile(join(root, CONFIG_PATH), "utf8");
@@ -611,7 +623,7 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
     platforms: ["cursor"],
     stack: ["go"],
     persona_seed: "minimal",
-    isolation: { mode: "task", max_worktrees: 2 },
+    isolation: { mode: "task", max_worktrees: 2, max_parallel: 2, epic_branch: true },
     confirmed: true,
   });
   const ttyConfig = await readConfig(root);
@@ -757,7 +769,12 @@ it("validates --answers/--reconfigure flags, preserves existing init-answers.yam
   expect(JSON.parse(runCli(root, ["brief", "--json"]).stdout)).toMatchObject({ locale: "id" });
 
   runCli(root, ["init", "--answers", answersPath, "--reconfigure", "isolation", "--yes", "--json"]);
-  expect((await readConfig(root)).isolation).toEqual({ mode: "task", max_worktrees: 2 });
+  expect((await readConfig(root)).isolation).toEqual({
+    mode: "task",
+    max_worktrees: 2,
+    max_parallel: 2,
+    epic_branch: true,
+  });
 
   const curated = "# curated\nschema_version: 1\n";
   await write(INIT_ANSWERS_PATH, curated);
