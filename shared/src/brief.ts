@@ -360,6 +360,10 @@ export const SessionBriefOutput = z.object({
   read_first: z.literal("CATENEXT.md").default("CATENEXT.md"),
   /** Session locale preference from session_prefs (when configured). */
   locale: z.string().optional(),
+  /** Active repository root path served by this MCP session (for workspace mismatch detection). */
+  repo_root: z.string().min(1).optional(),
+  /** Active repository name served by this MCP session (for workspace mismatch detection). */
+  repo_name: z.string().min(1).optional(),
   /** Optional host IDE/CLI runtime context detected from --platform or MCP clientInfo. */
   runtime: RuntimeContextSchema.optional(),
   /** Optional concise next-step hints for the orchestrator. */

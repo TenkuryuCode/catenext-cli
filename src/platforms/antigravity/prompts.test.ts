@@ -334,6 +334,17 @@ describe("antigravity persona stubs (deduplication, active isolation, token budg
       expect(balanced).toContain(SUBAGENT_MARKER);
       expect(lean).toContain(SUBAGENT_MARKER);
       expect(lean).toContain("subagent: true");
+      expect(lean).toContain("inheritMcp: true");
+      if (persona.alias === "be") {
+        expect(lean).toContain(
+          "tools: [read_file, write_file, edit_file, run_command, send_message]",
+        );
+        expect(lean).toContain("commandExecutionPolicy: auto");
+        expect(lean).not.toContain("disallowedTools:");
+      } else {
+        expect(lean).toContain("disallowedTools: [write_file, edit_file, run_command]");
+        expect(lean).not.toContain("commandExecutionPolicy:");
+      }
       expect(estimateTokens(lean)).toBeLessThan(estimateTokens(balanced));
       expect(renderSubagent(persona, leanCtx, "antigravity")).toBe(lean);
     }

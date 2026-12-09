@@ -10,11 +10,20 @@ import { CONFIG_PATH, readConfig, stateFilePath } from "../core/config.js";
 import { loadProject } from "../db/project-codec.js";
 import { LocalStore } from "../db/store.js";
 import { PROJECT_REQUIREMENTS_PATH } from "../init/answers.js";
+import {
+  buildFirstTaskPrompt,
+  buildInterviewSetup,
+  buildWorkflowPresetSetup,
+  parseWorkflowPreset,
+  resolveWorkflowPreset,
+  WORKFLOW_PRESETS,
+} from "../init/interview-setup.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { slow } from "../test-helpers/slow.js";
 import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
 import { createStyler } from "../ui/index.js";
 import {
+  applyWorkflowPresetToConfigYaml,
   formatStartSummary,
   planStartSteps,
   registerStartCommand,
@@ -133,6 +142,153 @@ describe("registerStartCommand", () => {
     expect(seen.flat()).not.toContain("--yes");
     expect(seen[0]).toEqual(["init", "--dry-run"]);
     expect(lines.join("\n")).toContain("catenext start --yes");
+  });
+
+  it("rejects an unknown --preset value", async () => {
+    const program = new Command().exitOverride();
+    registerStartCommand(program, { isTTY: false });
+    const prevErr = console.error;
+    console.error = () => {};
+    try {
+      await program.parseAsync(["node", "catenext", "start", "--preset", "unknown-preset"]);
+    } finally {
+      console.error = prevErr;
+    }
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("applies --preset to config.yaml after init and prints First Task Prompt", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-start-preset-")));
+    const prevCwd = process.cwd();
+    const lines: string[] = [];
+    const log = console.log;
+    try {
+      process.chdir(dir);
+      const { mkdir } = await import("node:fs/promises");
+      await mkdir(join(dir, ".catenext"), { recursive: true });
+      await writeFile(
+        join(dir, CONFIG_PATH),
+        [
+          "# keep comment",
+          "schema_version: 2",
+          "project_id: 11111111-1111-4111-8111-111111111111",
+          "repo_name: demo",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const program = new Command().exitOverride();
+      registerStartCommand(program, {
+        isTTY: false,
+        runner: async () => 0,
+      });
+      console.log = (line?: unknown) => lines.push(String(line ?? ""));
+      await program.parseAsync(["node", "catenext", "start", "--preset", "solo", "--yes"]);
+
+      const cfg = await readConfig(dir);
+      expect(cfg.isolation?.mode).toBe("inplace");
+      expect(cfg.isolation?.max_parallel).toBe(1);
+      expect(cfg.mcp?.profile).toBe("minimal");
+      expect(cfg.approval?.mode).toBe("terminal");
+
+      const rawYaml = await readFile(join(dir, CONFIG_PATH), "utf8");
+      expect(rawYaml).toContain("# keep comment");
+
+      const out = lines.join("\n");
+      expect(out).toContain("Solo / Beginner");
+      expect(out).toContain("First Task Prompt");
+      expect(out).toContain("session_brief");
+      expect(out).toContain("APPROVAL NEEDED (1/2/3)");
+    } finally {
+      console.log = log;
+      process.chdir(prevCwd);
+      await rmTemp(dir);
+    }
+  });
+});
+
+describe("workflow presets & First Task Prompt", () => {
+  it("maps solo, team, and strict presets cleanly to isolation, mcp.profile, and persona_seed", () => {
+    expect(WORKFLOW_PRESETS).toEqual(["solo", "team", "strict"]);
+
+    const solo = resolveWorkflowPreset("solo");
+    expect(solo.isolation.mode).toBe("inplace");
+    expect(solo.mcp.profile).toBe("minimal");
+    expect(solo.persona_seed).toBe("minimal");
+
+    const team = resolveWorkflowPreset("team");
+    expect(team.isolation.mode).toBe("epic");
+    expect(team.mcp.profile).toBe("standard");
+    expect(team.persona_seed).toBe("matched");
+
+    const strict = resolveWorkflowPreset("strict");
+    expect(strict.isolation.mode).toBe("task");
+    expect(strict.mcp.profile).toBe("full");
+    expect(strict.persona_seed).toBe("all");
+  });
+
+  it("parses preset aliases and builds preset interview setup cards", () => {
+    expect(parseWorkflowPreset("solo")).toBe("solo");
+    expect(parseWorkflowPreset("Beginner")).toBe("solo");
+    expect(parseWorkflowPreset("1")).toBe("solo");
+    expect(parseWorkflowPreset("team")).toBe("team");
+    expect(parseWorkflowPreset("balanced")).toBe("team");
+    expect(parseWorkflowPreset("2")).toBe("team");
+    expect(parseWorkflowPreset("strict")).toBe("strict");
+    expect(parseWorkflowPreset("3")).toBe("strict");
+    expect(parseWorkflowPreset("invalid")).toBeUndefined();
+
+    const card = buildWorkflowPresetSetup();
+    expect(card.step).toBe("preset");
+    expect(card.recommended_ids).toEqual(["solo"]);
+    expect(card.options.map((o) => o.id)).toEqual(["solo", "team", "strict"]);
+
+    const viaDispatch = buildInterviewSetup(process.cwd(), "preset");
+    expect(viaDispatch).toEqual(card);
+  });
+
+  it("applies all 3 presets to config YAML validly and renders First Task Prompt", () => {
+    const baseYaml = [
+      "# human config",
+      "schema_version: 2",
+      "project_id: 22222222-2222-4222-8222-222222222222",
+      "repo_name: app",
+    ].join("\n");
+
+    for (const presetId of WORKFLOW_PRESETS) {
+      const updated = applyWorkflowPresetToConfigYaml(baseYaml, presetId);
+      expect(updated).toContain("# human config");
+      const preset = resolveWorkflowPreset(presetId);
+      expect(updated).toContain(`mode: ${preset.isolation.mode}`);
+      expect(updated).toContain(`profile: ${preset.mcp.profile}`);
+      expect(updated).toContain("mode: terminal");
+    }
+
+    const prompt = buildFirstTaskPrompt({ repoName: "my-app", preset: "team", idea: "Auth API" });
+    expect(prompt).toContain("CATENEXT.md");
+    expect(prompt).toContain("AGENTS.md");
+    expect(prompt).toContain("session_brief");
+    expect(prompt).toContain("my-app");
+    expect(prompt).toContain("Auth API");
+    expect(prompt).toContain("Team / Balanced");
+
+    const okSummary = formatStartSummary(
+      [{ id: "init", label: "init", status: "ok", exitCode: 0 }],
+      "apply",
+      plain,
+      { preset: "strict", repoName: "my-app" },
+    ).join("\n");
+    expect(okSummary).toContain("Strict");
+    expect(okSummary).toContain("First Task Prompt");
+
+    const drySummary = formatStartSummary(
+      [{ id: "init", label: "init", status: "ok", exitCode: 0 }],
+      "dry-run",
+      plain,
+      { preset: "solo", repoName: "my-app" },
+    ).join("\n");
+    expect(drySummary).toContain("--preset solo --yes");
+    expect(drySummary).not.toContain("First Task Prompt");
   });
 });
 

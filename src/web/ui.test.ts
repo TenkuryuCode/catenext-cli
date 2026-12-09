@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import {
   runUi,
   startUiServer,
 } from "./index.js";
+import { formatConfigValidationHints } from "./server.js";
 
 const NOW = Date.parse("2026-01-01T09:00:00.000Z");
 const EPIC_1 = "11111111-1111-4111-8111-111111111111";
@@ -235,6 +236,11 @@ describe("buildUiSnapshot & renderDashboardHtml", () => {
     expect(html).toContain("Arsip");
     expect(html).toContain("Tim &amp; Persona");
     expect(html).toContain("Log Aktivitas");
+    expect(html).toContain("Pengaturan &amp; Health");
+    expect(html).toContain("/api/settings");
+    expect(html).toContain("Pratinjau Perubahan");
+    expect(html).toContain("Simpan ke config.yaml");
+    expect(html).toContain("CatenextConfigSchema");
     expect(html).toContain("/api/documents/");
     expect(html).toContain("Pending Approvals");
     expect(html).toContain("1 / 2 / 3");
@@ -641,6 +647,195 @@ describe("HTTP server (read-only enforcement & endpoints)", () => {
     } finally {
       await running.close();
     }
+  });
+
+  it("serves GET /api/settings, validates preview/save via CatenextConfigSchema with hints, and enforces CSRF", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "catenext-ui-settings-test-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, ".catenext"), { recursive: true });
+    const config = makeConfig(PROJECT_ID);
+    writeFileSync(
+      join(dir, ".catenext/config.yaml"),
+      [
+        "# human-owned config comment",
+        "schema_version: 2",
+        `project_id: ${PROJECT_ID}`,
+        "repo_name: cli",
+        "isolation:",
+        "  mode: inplace",
+        "  max_parallel: 2",
+        "  epic_branch: true",
+        "",
+      ].join("\n"),
+    );
+
+    const running = await startUiServer({
+      root: dir,
+      config,
+      host: "127.0.0.1",
+      port: 0,
+    });
+
+    try {
+      // GET /api/settings returns effective mcp/isolation/approval, 3 presets, and health
+      const getRes = await fetch(`${running.url}/api/settings`);
+      expect(getRes.status).toBe(200);
+      const getJson = (await getRes.json()) as {
+        ok: boolean;
+        settings: {
+          mcp: { profile: string; root_strategy: string; compact: string };
+          isolation: { mode: string; max_parallel: number };
+          approval: { mode: string };
+        };
+        presets: Array<{ id: string }>;
+        health: { config_exists: boolean; config_valid: boolean; status: string };
+      };
+      expect(getJson.ok).toBe(true);
+      expect(getJson.settings.mcp.profile).toBe("standard");
+      expect(getJson.settings.isolation.mode).toBe("inplace");
+      expect(getJson.settings.approval.mode).toBe("terminal");
+      expect(getJson.presets.map((p) => p.id)).toEqual(["solo", "team", "strict"]);
+      expect(getJson.health.config_exists).toBe(true);
+      expect(getJson.health.config_valid).toBe(true);
+
+      // 403 without CSRF token or with non-loopback origin
+      const noTokenRes = await fetch(`${running.url}/api/settings/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approval: { mode: "chat" } }),
+      });
+      expect(noTokenRes.status).toBe(403);
+
+      const badOriginRes = await fetch(`${running.url}/api/settings/save`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Catenext-Token": running.csrfToken,
+          Origin: "https://evil.example",
+        },
+        body: JSON.stringify({ approval: { mode: "chat" } }),
+      });
+      expect(badOriginRes.status).toBe(403);
+
+      // Invalid settings return 400 with plain-language hints and never write to disk
+      const invalidRes = await fetch(`${running.url}/api/settings/preview`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Catenext-Token": running.csrfToken,
+        },
+        body: JSON.stringify({
+          mcp: { profile: "ultra", include_tools: ["Bad-Tool"] },
+          isolation: { mode: "inplace", max_parallel: 99 },
+          approval: { mode: "auto" },
+        }),
+      });
+      expect(invalidRes.status).toBe(400);
+      const invalidJson = (await invalidRes.json()) as {
+        valid: boolean;
+        errors: Array<{ path: string; hint: string }>;
+      };
+      expect(invalidJson.valid).toBe(false);
+      expect(
+        invalidJson.errors.some((e) => e.path === "mcp.profile" && e.hint.includes("code-intel")),
+      ).toBe(true);
+      expect(
+        invalidJson.errors.some(
+          (e) => e.path.startsWith("mcp.include_tools") && e.hint.includes("snake_case"),
+        ),
+      ).toBe(true);
+      expect(
+        invalidJson.errors.some(
+          (e) => e.path === "isolation.max_parallel" && e.hint.includes("1 sampai 8"),
+        ),
+      ).toBe(true);
+      expect(
+        invalidJson.errors.some((e) => e.path === "approval.mode" && e.hint.includes("terminal")),
+      ).toBe(true);
+
+      // Valid preview returns diff without modifying config.yaml on disk
+      const beforeDisk = readFileSync(join(dir, ".catenext/config.yaml"), "utf8");
+      const validPayload = {
+        mcp: {
+          profile: "minimal",
+          root_strategy: "auto",
+          compact: "auto",
+          include_tools: ["session_brief"],
+          exclude_tools: ["session_brief"],
+        },
+        isolation: {
+          mode: "epic",
+          max_worktrees: 3,
+          max_parallel: 2,
+          epic_branch: true,
+        },
+        approval: {
+          mode: "chat",
+        },
+      };
+      const previewRes = await fetch(`${running.url}/api/settings/preview`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Catenext-Token": running.csrfToken,
+        },
+        body: JSON.stringify(validPayload),
+      });
+      expect(previewRes.status).toBe(200);
+      const previewJson = (await previewRes.json()) as {
+        valid: boolean;
+        changed: boolean;
+        diff: string;
+        warnings: string[];
+      };
+      expect(previewJson.valid).toBe(true);
+      expect(previewJson.changed).toBe(true);
+      expect(previewJson.diff).toContain("profile: minimal");
+      expect(previewJson.warnings.some((w) => w.includes("session_brief"))).toBe(true);
+      expect(readFileSync(join(dir, ".catenext/config.yaml"), "utf8")).toBe(beforeDisk);
+
+      // Save writes validated config preserving comments
+      const saveRes = await fetch(`${running.url}/api/settings/save`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Catenext-Token": running.csrfToken,
+        },
+        body: JSON.stringify(validPayload),
+      });
+      expect(saveRes.status).toBe(200);
+      const savedDisk = readFileSync(join(dir, ".catenext/config.yaml"), "utf8");
+      expect(savedDisk).toContain("# human-owned config comment");
+      expect(savedDisk).toContain("profile: minimal");
+      expect(savedDisk).toContain("mode: epic");
+      expect(savedDisk).toContain("mode: chat");
+
+      // Subsequent GET /api/settings reflects saved config
+      const afterRes = await fetch(`${running.url}/api/settings`);
+      const afterJson = (await afterRes.json()) as {
+        settings: {
+          mcp: { profile: string };
+          isolation: { mode: string };
+          approval: { mode: string };
+        };
+      };
+      expect(afterJson.settings.mcp.profile).toBe("minimal");
+      expect(afterJson.settings.isolation.mode).toBe("epic");
+      expect(afterJson.settings.approval.mode).toBe("chat");
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("formats actionable plain-language hints for common config validation errors", () => {
+    const hints = formatConfigValidationHints([
+      { path: ["mcp", "root_strategy"], message: "Invalid enum" },
+      { path: ["isolation", "mode"], message: "Invalid enum" },
+      { path: ["mcp"], message: "Unrecognized key(s)", code: "unrecognized_keys" },
+    ]);
+    expect(hints[0]?.hint).toContain("client_roots");
+    expect(hints[1]?.hint).toContain("inplace");
+    expect(hints[2]?.hint).toContain("key tidak dikenal");
   });
 });
 

@@ -43,7 +43,10 @@ export interface AntigravityGlobalAgentFrontmatter {
   model?: string;
   subagent?: boolean;
   mainAgent?: boolean;
+  tools?: string[];
   disallowedTools?: string[];
+  inheritMcp?: boolean;
+  commandExecutionPolicy?: string;
 }
 
 export interface DiscoveredAntigravityGlobalAgent {
@@ -89,7 +92,7 @@ function trimNonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function parseDisallowedTools(value: unknown): string[] | undefined {
+function parseToolList(value: unknown): string[] | undefined {
   if (Array.isArray(value)) {
     const items = value
       .map((item) => trimNonEmptyString(item))
@@ -131,8 +134,13 @@ export function parseAntigravityFrontmatter(content: string): AntigravityGlobalA
   if (model) out.model = model;
   if (typeof record.subagent === "boolean") out.subagent = record.subagent;
   if (typeof record.mainAgent === "boolean") out.mainAgent = record.mainAgent;
-  const disallowedTools = parseDisallowedTools(record.disallowedTools);
+  const tools = parseToolList(record.tools);
+  if (tools) out.tools = tools;
+  const disallowedTools = parseToolList(record.disallowedTools);
   if (disallowedTools) out.disallowedTools = disallowedTools;
+  if (typeof record.inheritMcp === "boolean") out.inheritMcp = record.inheritMcp;
+  const commandExecutionPolicy = trimNonEmptyString(record.commandExecutionPolicy);
+  if (commandExecutionPolicy) out.commandExecutionPolicy = commandExecutionPolicy;
   return out;
 }
 

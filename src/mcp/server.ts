@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PlatformId, RuntimeContext } from "@catenext/shared";
+import type { McpConfig, PlatformId, RuntimeContext } from "@catenext/shared";
 import { SUBAGENT_DIRS } from "../agents/subagents.js";
 import {
   buildMcpToolCatalog,
@@ -7,12 +7,14 @@ import {
   toolsForRole,
   toolsListPageBudget,
 } from "./catalog.js";
-import { getPrompt, listPrompts } from "./handlers/prompts.js";
+import { completePrompt, getPrompt, listPrompts } from "./handlers/prompts.js";
 import {
   type ClientCapabilities,
   createJsonRpcResponder,
   extractClientCapabilities,
   hasElicitationCapability,
+  hasRootsCapability,
+  hasRootsListChangedCapability,
   isMcpLogLevel,
   isPlainObject,
   isRequestId,
@@ -23,6 +25,7 @@ import {
   JSONRPC_PARSE_ERROR,
   type McpLogLevel,
   negotiateProtocolVersion,
+  parseRootsListResult,
   shouldEmitLogLevel,
 } from "./handlers/protocol.js";
 import {
@@ -34,12 +37,22 @@ import {
   unsubscribeResource,
 } from "./handlers/resources.js";
 import { createToolInvoker, handleToolsCall } from "./handlers/tools.js";
-import type { HandlerResult, ServerOptions } from "./handlers/types.js";
+import type {
+  ServerOptions as BaseServerOptions,
+  HandlerResult,
+  ServerContext,
+} from "./handlers/types.js";
 import { JSONRPC_VERSION, type JsonRpcId, type McpTransport } from "./stdio.js";
+
+export interface ServerOptions extends BaseServerOptions {
+  /** Optional MCP config from `.catenext/config.yaml` (`mcp:`) for tool filtering and pagination. */
+  mcpConfig?: McpConfig;
+}
 
 export type {
   CallToolResult,
   GetPromptResult,
+  McpCompletionResult,
   McpPrompt,
   McpPromptArgument,
   McpPromptMessage,
@@ -48,7 +61,6 @@ export type {
   McpToolMetric,
   ResourceLinkContent,
   ServerContext,
-  ServerOptions,
   ToolResultContent,
 } from "./handlers/types.js";
 
@@ -96,6 +108,7 @@ const CLIENT_INFO_CONTROL_CHARS_RE =
 
 export const MAX_PENDING_SERVER_REQUESTS = 32;
 export const DEFAULT_SERVER_REQUEST_TIMEOUT_MS = 300_000;
+export const DEFAULT_ROOTS_REQUEST_TIMEOUT_MS = 5_000;
 
 export class ServerRequestError extends Error {
   readonly code:
@@ -147,16 +160,21 @@ interface PendingServerRequest {
 
 export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer {
   const log = opts.log ?? ((m: string) => process.stderr.write(`[catenext] ${m}\n`));
-  const tools = buildMcpToolCatalog(opts.role, opts.allowCrud);
+  const tools = buildMcpToolCatalog(opts.role, opts.allowCrud, opts.mcpConfig);
   const allowedTools = new Set<string>(tools.map((tool) => tool.name));
-  const toolsPageBudget = toolsListPageBudget(opts.role);
+  const toolsPageBudget = toolsListPageBudget(opts.role, process.env, opts.mcpConfig);
+  const rootsEnabled = opts.mcpConfig?.root_strategy !== "fixed";
   const requestTimeoutMs = opts.elicitationTimeoutMs ?? DEFAULT_SERVER_REQUEST_TIMEOUT_MS;
+  const rootsTimeoutMs = opts.rootsTimeoutMs ?? DEFAULT_ROOTS_REQUEST_TIMEOUT_MS;
   let activeTransport: McpTransport | undefined;
   let supportsResourceLinks = false;
   let supportsStructuredContent = false;
   let minLogLevel: McpLogLevel | null = null;
   let clientInfo: { name?: string; version?: string } | undefined;
   let clientCapabilities: ClientCapabilities | undefined;
+  let clientRoots: string[] | undefined;
+  let rootsRefreshPromise: Promise<void> | undefined;
+  let rootsRefreshSeq = 0;
   let nextServerRequestSeq = 0;
   const subscribedUris = new Set<string>();
   const pendingServerRequests = new Map<JsonRpcId, PendingServerRequest>();
@@ -178,6 +196,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
   const requestFromClient = (
     method: string,
     params?: Record<string, unknown>,
+    timeoutMs: number = requestTimeoutMs,
   ): Promise<unknown> => {
     const transport = activeTransport;
     if (!transport) {
@@ -198,10 +217,10 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
         reject(
           new ServerRequestError(
             "elicitation_timeout",
-            `Client did not respond to ${method} within ${requestTimeoutMs}ms.`,
+            `Client did not respond to ${method} within ${timeoutMs}ms.`,
           ),
         );
-      }, requestTimeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       pendingServerRequests.set(reqId, { transport, resolve, reject, timer });
       void sendRequest(transport, reqId, method, params).catch((err) => {
@@ -219,6 +238,30 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
         );
       });
     });
+  };
+
+  const refreshClientRoots = (transport: McpTransport): Promise<void> => {
+    const seq = ++rootsRefreshSeq;
+    const task = requestFromClient("roots/list", undefined, rootsTimeoutMs)
+      .then((raw) => {
+        if (activeTransport !== transport || seq !== rootsRefreshSeq) return;
+        clientRoots = parseRootsListResult(raw);
+        opts.onRootsChanged?.(clientRoots);
+      })
+      .catch((err) => {
+        if (activeTransport !== transport || seq !== rootsRefreshSeq) return;
+        log(`roots/list failed: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        if (rootsRefreshPromise === task) rootsRefreshPromise = undefined;
+      });
+    rootsRefreshPromise = task;
+    return task;
+  };
+
+  const resolveContext = async (): Promise<ServerContext> => {
+    if (rootsRefreshPromise) await rootsRefreshPromise;
+    return opts.context(clientRoots);
   };
 
   const emitLog = async (
@@ -258,7 +301,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
   };
 
   const invokeTool = createToolInvoker({
-    context: opts.context,
+    context: resolveContext,
     log,
     supportsResourceLinks: () => supportsResourceLinks,
     supportsStructuredContent: () => supportsStructuredContent,
@@ -330,7 +373,17 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     }
 
     // Only a valid envelope without an ID is a notification. Never reply to it.
-    if (id === null) return;
+    if (id === null) {
+      if (
+        rootsEnabled &&
+        method === "notifications/roots/list_changed" &&
+        (hasRootsListChangedCapability(clientCapabilities) ||
+          hasRootsCapability(clientCapabilities))
+      ) {
+        void refreshClientRoots(transport);
+      }
+      return;
+    }
     try {
       switch (method) {
         case "initialize": {
@@ -356,11 +409,15 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
               tools: {},
               resources: { subscribe: true },
               prompts: {},
+              completions: {},
               logging: {},
             },
             serverInfo: { name: "catenext", version: opts.version },
             instructions: SERVER_INSTRUCTIONS,
           });
+          if (rootsEnabled && hasRootsCapability(clientCapabilities)) {
+            void refreshClientRoots(transport);
+          }
           return;
         }
         case "ping":
@@ -379,6 +436,7 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
             maxBytes: toolsPageBudget,
             role: opts.role,
             allowCrud: opts.allowCrud,
+            mcpConfig: opts.mcpConfig,
           });
           if (!paged.ok) {
             await sendError(transport, id, JSONRPC_INVALID_PARAMS, "Invalid tools/list cursor.");
@@ -388,13 +446,13 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           return;
         }
         case "resources/list":
-          await sendHandlerResult(transport, id, await listResources(opts.context));
+          await sendHandlerResult(transport, id, await listResources(resolveContext));
           return;
         case "resources/templates/list":
           await sendHandlerResult(transport, id, listResourceTemplates());
           return;
         case "resources/read":
-          await sendHandlerResult(transport, id, await readResource(opts.context, params));
+          await sendHandlerResult(transport, id, await readResource(resolveContext, params));
           return;
         case "resources/subscribe": {
           const outcome = subscribeResource(subscribedUris, params);
@@ -421,10 +479,13 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           return;
         }
         case "prompts/list":
-          await sendHandlerResult(transport, id, listPrompts());
+          await sendHandlerResult(transport, id, await listPrompts(resolveContext));
           return;
         case "prompts/get":
-          await sendHandlerResult(transport, id, getPrompt(params));
+          await sendHandlerResult(transport, id, await getPrompt(params, resolveContext));
+          return;
+        case "completion/complete":
+          await sendHandlerResult(transport, id, await completePrompt(resolveContext, params));
           return;
         case "tools/call": {
           const outcome = await handleToolsCall({ allowedTools, invokeTool, params });
@@ -478,6 +539,9 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
       minLogLevel = null;
       clientInfo = undefined;
       clientCapabilities = undefined;
+      clientRoots = undefined;
+      rootsRefreshPromise = undefined;
+      rootsRefreshSeq += 1;
       subscribedUris.clear();
       transport.onparseerror = () => {
         void sendError(transport, null, JSONRPC_PARSE_ERROR, "Parse error.");
@@ -502,6 +566,9 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
     async close(): Promise<void> {
       const current = activeTransport;
       activeTransport = undefined;
+      clientRoots = undefined;
+      rootsRefreshPromise = undefined;
+      rootsRefreshSeq += 1;
       rejectAllPending("MCP server closed.");
       if (current) await current.close();
     },

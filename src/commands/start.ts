@@ -11,8 +11,15 @@ import {
   type PlatformId,
 } from "@catenext/shared";
 import type { Command } from "commander";
+import { parseDocument } from "yaml";
 import { planSubagents } from "../agents/subagents.js";
-import { CONFIG_PATH, ConfigError, readConfig, stateFilePath } from "../core/config.js";
+import {
+  CONFIG_PATH,
+  ConfigError,
+  parseConfig,
+  readConfig,
+  stateFilePath,
+} from "../core/config.js";
 import type { LocalTask } from "../core/state.js";
 import { LocalStore } from "../db/store.js";
 import { insertTaskEvents, type NewTaskEvent } from "../db/task-events.js";
@@ -21,7 +28,15 @@ import { buildBaselineScaffoldPlan } from "../init/clean-code-baseline.js";
 import { updateConfig } from "../init/config-file.js";
 import { applyInit, planInit, slugifyRepoName } from "../init/index.js";
 import { runBootstrapInterview } from "../init/interview.js";
-import { extractStackTags, recordStackChoiceAdr } from "../init/interview-setup.js";
+import {
+  buildFirstTaskPrompt,
+  extractStackTags,
+  parseWorkflowPreset,
+  recordStackChoiceAdr,
+  resolveWorkflowPreset,
+  WORKFLOW_PRESETS,
+  type WorkflowPresetId,
+} from "../init/interview-setup.js";
 import { applyFileEdits } from "../init/maintenance.js";
 import { generateStackPersonas } from "../init/seed.js";
 import { planFeatureRoadmap } from "../service/epic.js";
@@ -182,13 +197,81 @@ export async function runStartSteps(
   return results;
 }
 
-/** Indonesian summary lines, one per step, plus next steps. */
+/**
+ * Apply a workflow preset (`solo` | `team` | `strict`) to `.catenext/config.yaml` text,
+ * preserving YAML comments and validating via `parseConfig` (`CatenextConfigSchema`).
+ */
+export function applyWorkflowPresetToConfigYaml(
+  source: string,
+  presetId: WorkflowPresetId,
+): string {
+  const preset = resolveWorkflowPreset(presetId);
+  const parsed = parseConfig(source);
+  const changes: Parameters<typeof updateConfig>[1] = {
+    isolation: {
+      mode: preset.isolation.mode,
+      ...(preset.isolation.mode === "inplace"
+        ? {
+            max_parallel: preset.isolation.max_parallel,
+            epic_branch: preset.isolation.epic_branch,
+          }
+        : {
+            max_worktrees: preset.isolation.max_worktrees,
+          }),
+    },
+    mcp: {
+      ...parsed.mcp,
+      profile: preset.mcp.profile,
+      root_strategy: preset.mcp.root_strategy,
+      compact: preset.mcp.compact,
+    },
+    ...(parsed.project_context
+      ? {
+          project_context: {
+            ...parsed.project_context,
+            persona_seed: preset.persona_seed,
+            work_style: preset.work_style,
+          },
+        }
+      : {}),
+  };
+  const updated = updateConfig(source, changes);
+  const doc = parseDocument(updated);
+  doc.setIn(["approval", "mode"], preset.approval.mode);
+  const out = doc.toString();
+  parseConfig(out);
+  return source.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out;
+}
+
+/** Apply a workflow preset to `.catenext/config.yaml` on disk if it exists. */
+export async function applyWorkflowPresetToConfigFile(
+  root: string,
+  presetId: WorkflowPresetId,
+): Promise<boolean> {
+  const configPath = join(root, CONFIG_PATH);
+  if (!existsSync(configPath)) return false;
+  const before = await readFile(configPath, "utf8");
+  const after = applyWorkflowPresetToConfigYaml(before, presetId);
+  if (after !== before) {
+    await writeFile(configPath, after, "utf8");
+  }
+  return true;
+}
+
+/** Indonesian summary lines, one per step, plus next steps and First Task Prompt. */
 export function formatStartSummary(
   results: readonly StartStepResult[],
   mode: "apply" | "dry-run",
   styler: Styler = createStyler(),
+  opts: { preset?: WorkflowPresetId; repoName?: string } = {},
 ): string[] {
   const lines = [styler.bold("Ringkasan catenext start")];
+  if (opts.preset) {
+    const p = resolveWorkflowPreset(opts.preset);
+    lines.push(
+      `  Preset: ${styler.cyan(p.label)} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
+    );
+  }
   for (const r of results) {
     const badge =
       r.status === "ok"
@@ -210,9 +293,10 @@ export function formatStartSummary(
   lines.push(styler.bold("Langkah Berikut"));
   const failed = results.find((r) => r.status === "failed");
   if (mode === "dry-run") {
+    const presetFlag = opts.preset ? ` --preset ${opts.preset}` : "";
     lines.push("  (dry-run) Tidak ada yang ditulis.");
     lines.push(
-      `  1. Jalankan ${styler.cyan("catenext start --yes")} untuk menerapkan semua langkah.`,
+      `  1. Jalankan ${styler.cyan(`catenext start${presetFlag} --yes`)} untuk menerapkan semua langkah.`,
     );
     lines.push(
       `  2. Atau jalankan per langkah: ${styler.cyan("catenext init --yes")}, lalu ${styler.cyan("catenext sync --yes")}.`,
@@ -224,8 +308,17 @@ export function formatStartSummary(
   } else {
     lines.push(`  1. Mulai ulang klien MCP agar server ${styler.cyan('"catenext"')} dimuat.`);
     lines.push(
-      `  2. Jalankan ${styler.cyan("catenext brief")} untuk melihat konteks proyek & mulai orkestrasi.`,
+      `  2. Jalankan ${styler.cyan("catenext brief")} atau buka dashboard lokal lewat ${styler.cyan("catenext ui")}.`,
     );
+    lines.push("");
+    lines.push(styler.bold("First Task Prompt (siap salin ke chat AI IDE/CLI)"));
+    const prompt = buildFirstTaskPrompt({
+      repoName: opts.repoName,
+      preset: opts.preset,
+    });
+    for (const promptLine of prompt.split("\n")) {
+      lines.push(`  ${promptLine}`);
+    }
   }
   return lines;
 }
@@ -267,6 +360,8 @@ function formatBootstrapSummary(
   report: {
     mode: "apply" | "dry-run";
     replayed: boolean;
+    preset?: WorkflowPresetId;
+    first_task_prompt?: string;
     requirements: { targets: readonly string[]; experience: string; team_size: string };
     stack_choices: ReadonlyArray<{ target: string; stack: string; source: string }>;
     layout_plan: { layout: string; folder_map: ReadonlyArray<{ glob: string; persona: string }> };
@@ -278,10 +373,17 @@ function formatBootstrapSummary(
   styler: Styler,
 ): string[] {
   const badge = checkBadge(true, styler);
+  const presetLine = report.preset
+    ? (() => {
+        const p = resolveWorkflowPreset(report.preset);
+        return `  ${badge} Preset: ${p.label} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`;
+      })()
+    : null;
   const lines = [
     styler.bold(
       `Ringkasan catenext start --bootstrap (${report.mode}${report.replayed ? ", replay" : ""})`,
     ),
+    ...(presetLine ? [presetLine] : []),
     `  ${badge} [1/6] Kebutuhan: targets=[${report.requirements.targets.join(", ")}], experience=${report.requirements.experience}, team=${report.requirements.team_size}`,
     `  ${badge} [2/6] Stack ADR: ${report.stack_choices.map((c) => `${c.target}=${c.stack} (${c.source})`).join("; ")}${report.adr_path ? ` -> ${report.adr_path}` : ""}`,
     `  ${badge} [3/6] Layout: ${report.layout_plan.layout} (folder_map=${report.layout_plan.folder_map.length})`,
@@ -303,6 +405,13 @@ function formatBootstrapSummary(
       `  1. Tinjau dan setujui task DRAFT via ${styler.cyan("catenext brief")} dan ${styler.cyan("catenext task approve <id>")}.`,
     );
     lines.push("  2. Belum ada file scaffold proyek yang ditulis sebelum approval manusia.");
+    if (report.first_task_prompt) {
+      lines.push("");
+      lines.push(styler.bold("First Task Prompt (siap salin ke chat AI IDE/CLI)"));
+      for (const promptLine of report.first_task_prompt.split("\n")) {
+        lines.push(`  ${promptLine}`);
+      }
+    }
   }
   return lines;
 }
@@ -314,6 +423,7 @@ async function runBootstrapStart(
     yes?: boolean;
     answers?: string;
     idea?: string;
+    preset?: WorkflowPresetId;
     json?: boolean;
   } & PlatformOptions,
   deps: StartDeps,
@@ -322,6 +432,7 @@ async function runBootstrapStart(
   const log = (line = "") => {
     if (!opts.json) console.log(line);
   };
+  const presetDef = opts.preset ? resolveWorkflowPreset(opts.preset) : undefined;
   const mode = resolveStartMode({
     dryRun: opts.dryRun,
     yes: opts.yes,
@@ -368,18 +479,31 @@ async function runBootstrapStart(
     existingGitignore,
   });
 
+  const repoName = slugifyRepoName(root.split(/[/\\]/).pop() || "repo");
+  const firstTaskPrompt = buildFirstTaskPrompt({
+    repoName,
+    preset: opts.preset,
+    idea: interview.featureIdea,
+  });
   const previewConfig: CatenextConfig = {
     schema_version: CONFIG_SCHEMA_VERSION,
     project_id: randomUUID(),
-    repo_name: slugifyRepoName(root.split(/[/\\]/).pop() || "repo"),
+    repo_name: repoName,
     layout: interview.layout,
     stack: stackTags,
     platforms: interview.platforms,
+    ...(presetDef
+      ? {
+          isolation: presetDef.isolation,
+          mcp: presetDef.mcp,
+          approval: presetDef.approval,
+        }
+      : {}),
     project_context: {
       schema_version: INIT_ANSWERS_SCHEMA_VERSION,
-      work_style: "balanced",
+      work_style: presetDef?.work_style ?? "balanced",
       platforms: interview.platforms,
-      persona_seed: "matched",
+      persona_seed: presetDef?.persona_seed ?? "matched",
       stack: stackTags,
       commands: {},
       folder_map: layoutPlan.layout === "monorepo" ? layoutPlan.folder_map : [],
@@ -400,6 +524,8 @@ async function runBootstrapStart(
     mode: mode === "dry-run" ? ("dry-run" as const) : ("apply" as const),
     applied: false,
     replayed: interview.replayed,
+    ...(opts.preset ? { preset: opts.preset } : {}),
+    first_task_prompt: firstTaskPrompt,
     scaffolds_written: false as const,
     requirements: interview.requirements,
     stack_choices: interview.stackDecision.choices,
@@ -454,9 +580,9 @@ async function runBootstrapStart(
   const initAnswers: InitAnswers = {
     schema_version: INIT_ANSWERS_SCHEMA_VERSION,
     locale: "follow_user",
-    work_style: "balanced",
+    work_style: presetDef?.work_style ?? "balanced",
     platforms: interview.platforms,
-    persona_seed: "matched",
+    persona_seed: presetDef?.persona_seed ?? "matched",
     stack: stackTags,
     commands: {},
     folder_map: layoutPlan.layout === "monorepo" ? layoutPlan.folder_map : [],
@@ -467,6 +593,7 @@ async function runBootstrapStart(
   const initChanges = await planInit({
     root,
     answers: initAnswers,
+    isolationMode: presetDef?.isolation.mode,
     platforms: interview.platforms,
     stack: stackTags,
     mcpCommand: defaultMcpCommand(),
@@ -475,7 +602,10 @@ async function runBootstrapStart(
 
   const configPath = join(root, CONFIG_PATH);
   const configYaml = await readFile(configPath, "utf8");
-  const updatedYaml = updateConfig(configYaml, { layout: layoutPlan.layout });
+  let updatedYaml = updateConfig(configYaml, { layout: layoutPlan.layout });
+  if (opts.preset) {
+    updatedYaml = applyWorkflowPresetToConfigYaml(updatedYaml, opts.preset);
+  }
   if (updatedYaml !== configYaml) {
     await writeFile(configPath, updatedYaml, "utf8");
   }
@@ -485,7 +615,7 @@ async function runBootstrapStart(
   await service.ensureSeed({
     platforms: interview.platforms,
     locale: "follow_user",
-    personaSeed: "matched",
+    personaSeed: presetDef?.persona_seed ?? "matched",
     stack: stackTags,
   });
 
@@ -583,6 +713,10 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
     )
     .option(...PLATFORM_OPT)
     .option(
+      "--preset <preset>",
+      `Preset alur kerja pemula (${WORKFLOW_PRESETS.join(" | ")}): memetakan isolation, mcp.profile, dan persona_seed`,
+    )
+    .option(
       "--bootstrap",
       "Alur setup proyek dari nol: interview -> stack ADR -> layout -> persona -> baseline DRAFT -> roadmap DRAFT",
     )
@@ -599,11 +733,12 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
     .option("--json", "Keluaran JSON terstruktur (khusus --bootstrap)")
     .addHelpText(
       "after",
-      "\nTanpa --yes: di terminal interaktif tampil pratinjau lalu konfirmasi [y/N]; tanpa terminal interaktif hanya dry-run (tidak ada yang ditulis).\nDengan --bootstrap: orkestrasi penuh dari nol tanpa menulis file scaffold proyek sebelum approval.\nAman diulang: langkah yang sudah selaras tidak mengubah apa pun.",
+      "\nPreset pemula: --preset solo (Solo/Beginner), --preset team (Team/Balanced), --preset strict (Strict).\nTanpa --yes: di terminal interaktif tampil pratinjau lalu konfirmasi [y/N]; tanpa terminal interaktif hanya dry-run (tidak ada yang ditulis).\nDengan --bootstrap: orkestrasi penuh dari nol tanpa menulis file scaffold proyek sebelum approval.\nAman diulang: langkah yang sudah selaras tidak mengubah apa pun.",
     )
     .action(
       (
         opts: {
+          preset?: string;
           bootstrap?: boolean;
           answers?: string;
           idea?: string;
@@ -615,8 +750,17 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
         friendly(async () => {
           const root = process.cwd();
           const styler = createStyler();
+          let preset: WorkflowPresetId | undefined;
+          if (opts.preset !== undefined) {
+            preset = parseWorkflowPreset(opts.preset);
+            if (!preset) {
+              throw new ConfigError(
+                `Preset tidak dikenal: "${opts.preset}". Pilih salah satu: solo (Solo/Beginner), team (Team/Balanced), atau strict (Strict).`,
+              );
+            }
+          }
           if (opts.bootstrap) {
-            await runBootstrapStart(root, opts, deps, styler);
+            await runBootstrapStart(root, { ...opts, preset }, deps, styler);
             return;
           }
           if (opts.answers || opts.idea) {
@@ -625,8 +769,9 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
             );
           }
           const log = (line = "") => console.log(line);
-          const run = deps.runner ?? defaultStepRunner(root);
+          const baseRun = deps.runner ?? defaultStepRunner(root);
           const configured = () => existsSync(join(root, CONFIG_PATH));
+          const repoName = slugifyRepoName(root.split(/[/\\]/).pop() || "repo");
           const mode = resolveStartMode({
             dryRun: opts.dryRun,
             yes: opts.yes,
@@ -644,25 +789,40 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
               configured: configured(),
               platforms: opts.platform,
             });
-            const results = await runStartSteps(preview, run, log, styler);
+            const results = await runStartSteps(preview, baseRun, log, styler);
             if (mode === "dry-run") {
-              for (const line of formatStartSummary(results, "dry-run", styler)) log(line);
+              for (const line of formatStartSummary(results, "dry-run", styler, {
+                preset,
+                repoName,
+              }))
+                log(line);
               if (results.some((r) => r.status === "failed")) process.exitCode = 1;
               return;
             }
-            if (!(await confirm("Jalankan init, sync, index, doctor, verify sekarang? [y/N] "))) {
+            const askConfirm = deps.confirm ?? confirm;
+            if (
+              !(await askConfirm("Jalankan init, sync, index, doctor, verify sekarang? [y/N] "))
+            ) {
               process.exitCode = 1;
               log("Dibatalkan. Tidak ada yang ditulis.");
               return;
             }
           }
+          const applyRun: StepRunner = async (args) => {
+            const code = await baseRun(args);
+            if (code === 0 && args[0] === "init" && preset) {
+              await applyWorkflowPresetToConfigFile(root, preset);
+            }
+            return code;
+          };
           const steps = planStartSteps({
             apply: true,
             configured: configured(),
             platforms: opts.platform,
           });
-          const results = await runStartSteps(steps, run, log, styler);
-          for (const line of formatStartSummary(results, "apply", styler)) log(line);
+          const results = await runStartSteps(steps, applyRun, log, styler);
+          for (const line of formatStartSummary(results, "apply", styler, { preset, repoName }))
+            log(line);
           if (results.some((r) => r.status === "failed")) process.exitCode = 1;
         }),
     );

@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { CatenextConfigSchema, MCP_CRUD_TOOLS, type McpToolName } from "@catenext/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ListRootsRequestSchema,
+  LoggingMessageNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { stateFilePath } from "../../core/config.js";
 import { LocalStore } from "../../db/store.js";
@@ -19,6 +23,11 @@ import {
   type ServerContext,
 } from "../server.js";
 import type { McpTransport } from "../stdio.js";
+import {
+  hasRootsCapability,
+  hasRootsListChangedCapability,
+  parseRootsListResult,
+} from "./protocol.js";
 import { createMcpTestHarness, jsonOf, TASK, textOf } from "./test-helpers.js";
 
 /** Follow MCP `tools/list` cursors until absent so role catalogs are read in full. */
@@ -471,22 +480,34 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       await Promise.all([inferredServer.connect(t1), client1.connect(b1)]);
       try {
         const briefRes = await client1.callTool({ name: "session_brief", arguments: {} });
-        const briefJson = jsonOf<{ runtime?: unknown }>(briefRes);
+        const briefJson = jsonOf<{
+          runtime?: unknown;
+          repo_root?: string;
+          repo_name?: string;
+        }>(briefRes);
         expect(briefJson.runtime).toEqual({
           platform: "antigravity",
           client_name: "antigravity",
           client_version: "0.4.2",
           subagent_dir: join(".agents", "agents"),
         });
+        expect(briefJson.repo_root).toBe(repoDir);
+        expect(briefJson.repo_name).toBe("runtime-repo");
 
         const ctxRes = await client1.callTool({ name: "get_project_context", arguments: {} });
-        const ctxJson = jsonOf<{ runtime?: unknown }>(ctxRes);
+        const ctxJson = jsonOf<{
+          runtime?: unknown;
+          repo_root?: string;
+          repo_name?: string;
+        }>(ctxRes);
         expect(ctxJson.runtime).toEqual({
           platform: "antigravity",
           client_name: "antigravity",
           client_version: "0.4.2",
           subagent_dir: join(".agents", "agents"),
         });
+        expect(ctxJson.repo_root).toBe(repoDir);
+        expect(ctxJson.repo_name).toBe("runtime-repo");
       } finally {
         await client1.close();
         await inferredServer.close();
@@ -562,5 +583,221 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     } finally {
       await rmTemp(repoDir);
     }
+  });
+
+  it("detects MCP client roots capabilities and parses roots/list file URIs safely", () => {
+    expect(hasRootsCapability(undefined)).toBe(false);
+    expect(hasRootsCapability({})).toBe(false);
+    expect(hasRootsCapability({ roots: true as unknown as Record<string, unknown> })).toBe(false);
+    expect(hasRootsCapability({ roots: {} })).toBe(true);
+    expect(hasRootsCapability({ roots: { listChanged: false } })).toBe(true);
+    expect(hasRootsCapability({ roots: { listChanged: true } })).toBe(true);
+
+    expect(hasRootsListChangedCapability(undefined)).toBe(false);
+    expect(hasRootsListChangedCapability({})).toBe(false);
+    expect(hasRootsListChangedCapability({ roots: {} })).toBe(false);
+    expect(hasRootsListChangedCapability({ roots: { listChanged: false } })).toBe(false);
+    expect(hasRootsListChangedCapability({ roots: { listChanged: true } })).toBe(true);
+
+    const dirA = resolve(tmpdir(), "catenext roots a");
+    const dirB = resolve(tmpdir(), "catenext-roots-b");
+    expect(
+      parseRootsListResult({
+        roots: [
+          { uri: pathToFileURL(dirA).href, name: "A" },
+          { uri: pathToFileURL(dirA).href, name: "A-dup" },
+          { uri: "https://example.com/not-local" },
+          { uri: "not-a-valid-uri" },
+          { uri: "file:///bad\0path" },
+          { uri: pathToFileURL(dirB).href },
+        ],
+      }),
+    ).toEqual([dirA, dirB]);
+    expect(parseRootsListResult(null)).toEqual([]);
+    expect(parseRootsListResult({ roots: "invalid" })).toEqual([]);
+  });
+
+  it("queries roots/list after initialize and refreshes on notifications/roots/list_changed", async () => {
+    const repoA = await mkdtemp(join(tmpdir(), "catenext-roots-a-"));
+    const repoB = await mkdtemp(join(tmpdir(), "catenext-roots-b-"));
+    try {
+      const configA = CatenextConfigSchema.parse({
+        schema_version: 1,
+        project_id: randomUUID(),
+        repo_name: "repo-alpha",
+        stack: ["typescript"],
+      });
+      const configB = CatenextConfigSchema.parse({
+        schema_version: 1,
+        project_id: randomUUID(),
+        repo_name: "repo-beta",
+        stack: ["typescript"],
+      });
+      const serviceA = new LocalService(repoA, configA, "agent");
+      const serviceB = new LocalService(repoB, configB, "agent");
+
+      let activeRoots = [{ uri: pathToFileURL(repoA).href, name: "alpha" }];
+      const rootsSeen: Array<readonly string[]> = [];
+
+      const server = createCatenextMcpServer({
+        version: "test",
+        role: "orchestrator",
+        onRootsChanged: (roots) => {
+          rootsSeen.push(roots);
+        },
+        context: async (clientRoots) => {
+          const first = clientRoots?.[0];
+          if (first === resolve(repoA)) return { ok: true, service: serviceA, root: repoA };
+          if (first === resolve(repoB)) return { ok: true, service: serviceB, root: repoB };
+          return { ok: false, error: `unexpected roots: ${JSON.stringify(clientRoots)}` };
+        },
+      });
+
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client(
+        { name: "antigravity", version: "1.0.0" },
+        { capabilities: { roots: { listChanged: true } } },
+      );
+      client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: activeRoots }));
+      const transport: McpTransport = {
+        async start() {
+          a.onmessage = transport.onmessage;
+          a.onclose = transport.onclose;
+          await a.start();
+        },
+        close: () => a.close(),
+        send: (msg) => a.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+      };
+
+      await Promise.all([server.connect(transport), client.connect(b)]);
+      try {
+        const briefA = jsonOf<{ repo_root?: string; repo_name?: string }>(
+          await client.callTool({ name: "session_brief", arguments: {} }),
+        );
+        expect(briefA.repo_root).toBe(repoA);
+        expect(briefA.repo_name).toBe("repo-alpha");
+
+        const ctxA = jsonOf<{ repo_root?: string; repo_name?: string }>(
+          await client.callTool({ name: "get_project_context", arguments: {} }),
+        );
+        expect(ctxA.repo_root).toBe(repoA);
+        expect(ctxA.repo_name).toBe("repo-alpha");
+
+        // Switch client workspace root and notify server.
+        activeRoots = [{ uri: pathToFileURL(repoB).href, name: "beta" }];
+        await client.sendRootsListChanged();
+
+        // Wait briefly for the notification to trigger roots/list before calling the tool.
+        const deadline = Date.now() + 2000;
+        while (rootsSeen.length < 2 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+
+        const briefB = jsonOf<{ repo_root?: string; repo_name?: string }>(
+          await client.callTool({ name: "session_brief", arguments: {} }),
+        );
+        expect(briefB.repo_root).toBe(repoB);
+        expect(briefB.repo_name).toBe("repo-beta");
+
+        const ctxB = jsonOf<{ repo_root?: string; repo_name?: string }>(
+          await client.callTool({ name: "get_project_context", arguments: {} }),
+        );
+        expect(ctxB.repo_root).toBe(repoB);
+        expect(ctxB.repo_name).toBe("repo-beta");
+        expect(rootsSeen).toEqual([[resolve(repoA)], [resolve(repoB)]]);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    } finally {
+      await rmTemp(repoA);
+      await rmTemp(repoB);
+    }
+  });
+
+  it("does not query roots/list when client lacks roots capability and handles roots/list errors gracefully", async () => {
+    const logs: string[] = [];
+    let observedRoots: readonly string[] | undefined = ["sentinel"];
+    const sent: unknown[] = [];
+
+    const server = createCatenextMcpServer({
+      version: "test",
+      log: (m) => logs.push(m),
+      rootsTimeoutMs: 50,
+      context: async (clientRoots) => {
+        observedRoots = clientRoots;
+        return {
+          ok: true,
+          root: "/tmp",
+          service: {
+            async callTool() {
+              return { ready: 0 };
+            },
+          } as Extract<ServerContext, { ok: true }>["service"],
+        };
+      },
+    });
+    const transport: McpTransport = {
+      async start() {},
+      async close() {},
+      async send(msg) {
+        sent.push(msg);
+      },
+    };
+    await server.connect(transport);
+    const waitFor = async (predicate: () => boolean, label: string): Promise<void> => {
+      const deadline = Date.now() + 2000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    };
+    const replyFor = (id: number) =>
+      waitFor(() => sent.some((m) => (m as { id?: unknown }).id === id), `id ${id}`);
+
+    // Case 1: initialize without roots capability -> no roots/list request sent
+    transport.onmessage?.({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: {} },
+    });
+    await replyFor(1);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent.some((m) => (m as { method?: string }).method === "roots/list")).toBe(false);
+
+    transport.onmessage?.({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "session_brief", arguments: {} },
+    });
+    await replyFor(2);
+    expect(observedRoots).toBeUndefined();
+
+    // Case 2: initialize with roots capability, but client never answers -> times out gracefully
+    transport.onmessage?.({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: { roots: {} } },
+    });
+    await replyFor(3);
+    await waitFor(
+      () => sent.some((m) => (m as { method?: string }).method === "roots/list"),
+      "roots/list request",
+    );
+
+    transport.onmessage?.({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "session_brief", arguments: {} },
+    });
+    await replyFor(4);
+    expect(observedRoots).toBeUndefined();
+    expect(logs.some((line) => line.includes("roots/list failed"))).toBe(true);
+
+    await server.close();
   });
 });

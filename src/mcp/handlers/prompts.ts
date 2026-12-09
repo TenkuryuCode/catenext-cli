@@ -1,7 +1,64 @@
-import { IdSchema } from "@catenext/shared";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { IdSchema, SlugSchema } from "@catenext/shared";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
 import { sanitizeDisplayText } from "../../core/approval-policy.js";
+import { isMissingFile } from "../../core/config.js";
+import { scrubText } from "../../core/scrubber.js";
 import { isPlainObject, JSONRPC_INVALID_PARAMS } from "./protocol.js";
-import type { GetPromptResult, HandlerResult, McpPrompt, McpPromptArgument } from "./types.js";
+import type {
+  GetPromptResult,
+  HandlerResult,
+  McpCompletionResult,
+  McpPrompt,
+  McpPromptArgument,
+  ServerContext,
+} from "./types.js";
+
+/** Relative directory for custom repository prompt templates. */
+export const CUSTOM_PROMPTS_DIR = join(".catenext", "prompts");
+/** Hard per-file byte limit for custom prompt markdown files (16 KiB). */
+export const MAX_CUSTOM_PROMPT_BYTES = 16_384;
+/** Maximum number of custom prompts exposed per repository. */
+export const MAX_CUSTOM_PROMPTS = 64;
+/** Maximum number of `.md` files scanned in `.catenext/prompts`. */
+export const MAX_CUSTOM_PROMPT_FILES_SCANNED = 128;
+/** Maximum number of declared arguments per custom prompt. */
+export const MAX_CUSTOM_PROMPT_ARGUMENTS = 16;
+/** Maximum completion suggestions returned per `completion/complete` response (MCP spec). */
+export const MAX_COMPLETION_VALUES = 100;
+
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const PLACEHOLDER_RE = /\{\{\s*([a-z0-9]+(?:[-_][a-z0-9]+)*)\s*\}\}/g;
+
+const CustomPromptArgumentSchema = z.object({
+  name: SlugSchema.max(48),
+  description: z.string().trim().min(1).max(240).optional(),
+  required: z.boolean().optional(),
+});
+
+const CustomPromptFrontmatterSchema = z.object({
+  name: SlugSchema,
+  title: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().min(1).max(300).optional(),
+  arguments: z
+    .array(CustomPromptArgumentSchema)
+    .max(MAX_CUSTOM_PROMPT_ARGUMENTS)
+    .refine(
+      (items) => new Set(items.map((item) => item.name)).size === items.length,
+      "Duplicate argument names are not allowed.",
+    )
+    .optional(),
+});
+
+interface CustomPromptSpec {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments: McpPromptArgument[];
+  body: string;
+}
 
 interface PromptSpec {
   name: string;
@@ -302,23 +359,169 @@ const PROMPT_SPECS: PromptSpec[] = [
 
 const PROMPT_BY_NAME = new Map<string, PromptSpec>(PROMPT_SPECS.map((spec) => [spec.name, spec]));
 
-/** List all reusable Catenext workflow prompts. */
-export function listPrompts(): HandlerResult<{ prompts: McpPrompt[] }> {
+function parseCustomPromptSource(raw: string): CustomPromptSpec | null {
+  if (Buffer.byteLength(raw, "utf8") > MAX_CUSTOM_PROMPT_BYTES) return null;
+  const match = FRONTMATTER_RE.exec(raw);
+  if (!match) return null;
+
+  let parsedYaml: unknown;
+  try {
+    parsedYaml = parseYaml(match[1] ?? "");
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsedYaml)) return null;
+
+  const fm = CustomPromptFrontmatterSchema.safeParse(parsedYaml);
+  if (!fm.success) return null;
+  if (PROMPT_BY_NAME.has(fm.data.name)) return null;
+
+  const body = scrubText((match[2] ?? "").trim());
+  if (body.length === 0) return null;
+
+  const title = fm.data.title ? scrubText(fm.data.title) : undefined;
+  const description = fm.data.description ? scrubText(fm.data.description) : undefined;
+  const args: McpPromptArgument[] = (fm.data.arguments ?? []).map((arg) => ({
+    name: arg.name,
+    ...(arg.description ? { description: scrubText(arg.description) } : {}),
+    ...(arg.required !== undefined ? { required: arg.required } : {}),
+  }));
+
+  return {
+    name: fm.data.name,
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    arguments: args,
+    body,
+  };
+}
+
+function renderCustomPrompt(spec: CustomPromptSpec, args: Record<string, string>): GetPromptResult {
+  const declared = new Set(spec.arguments.map((arg) => arg.name));
+  const interpolated = spec.body.replace(PLACEHOLDER_RE, (full, key: string) => {
+    if (Object.hasOwn(args, key)) return args[key] ?? "";
+    if (declared.has(key)) return "";
+    return full;
+  });
+  const text = scrubText(interpolated);
+  return {
+    description: spec.description ?? spec.title ?? spec.name,
+    messages: [
+      {
+        role: "user",
+        content: {
+          type: "text",
+          text,
+        },
+      },
+    ],
+  };
+}
+
+async function promptDirectoryExists(root: string): Promise<boolean> {
+  try {
+    for (const rel of [".catenext", CUSTOM_PROMPTS_DIR]) {
+      const stat = await lstat(join(root, rel));
+      if (!stat.isDirectory()) return false;
+    }
+    return true;
+  } catch (error) {
+    if (isMissingFile(error)) return false;
+    return false;
+  }
+}
+
+/**
+ * Discover valid custom markdown prompts from `<root>/.catenext/prompts/*.md`.
+ * Enforces symlink safety, per-file byte cap, count cap, strict slug validation,
+ * secret scrubbing, and non-overriding built-in protection.
+ */
+export async function discoverCustomPrompts(root: string): Promise<CustomPromptSpec[]> {
+  if (!(await promptDirectoryExists(root))) return [];
+  let entries: string[];
+  try {
+    entries = await readdir(join(root, CUSTOM_PROMPTS_DIR));
+  } catch {
+    return [];
+  }
+
+  const mdFiles = entries
+    .filter(
+      (file) =>
+        file.endsWith(".md") && !file.includes("/") && !file.includes("\\") && !file.includes("\0"),
+    )
+    .sort()
+    .slice(0, MAX_CUSTOM_PROMPT_FILES_SCANNED);
+
+  const prompts: CustomPromptSpec[] = [];
+  const seenNames = new Set<string>();
+
+  for (const file of mdFiles) {
+    if (prompts.length >= MAX_CUSTOM_PROMPTS) break;
+    const filePath = join(root, CUSTOM_PROMPTS_DIR, file);
+    try {
+      const stat = await lstat(filePath);
+      if (!stat.isFile() || stat.size > MAX_CUSTOM_PROMPT_BYTES) continue;
+      const raw = await readFile(filePath, "utf8");
+      const parsed = parseCustomPromptSource(raw);
+      if (!parsed) continue;
+      if (PROMPT_BY_NAME.has(parsed.name) || seenNames.has(parsed.name)) continue;
+      seenNames.add(parsed.name);
+      prompts.push(parsed);
+    } catch {
+      /* Skip unreadable or malformed custom prompt files safely. */
+    }
+  }
+
+  return prompts;
+}
+
+async function resolveCustomPrompts(
+  context?: () => Promise<ServerContext>,
+): Promise<CustomPromptSpec[]> {
+  if (!context) return [];
+  try {
+    const ctx = await context();
+    if (!ctx.ok || !ctx.root) return [];
+    return await discoverCustomPrompts(ctx.root);
+  } catch {
+    return [];
+  }
+}
+
+/** List all built-in and custom repo Catenext workflow prompts. */
+export async function listPrompts(
+  context?: () => Promise<ServerContext>,
+): Promise<HandlerResult<{ prompts: McpPrompt[] }>> {
+  const builtinPrompts: McpPrompt[] = PROMPT_SPECS.map(
+    ({ name, title, description, arguments: args }) => ({
+      name,
+      title,
+      description,
+      arguments: args,
+    }),
+  );
+  const customPrompts: McpPrompt[] = (await resolveCustomPrompts(context)).map(
+    ({ name, title, description, arguments: args }) => ({
+      name,
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(args.length > 0 ? { arguments: args } : {}),
+    }),
+  );
   return {
     ok: true,
     result: {
-      prompts: PROMPT_SPECS.map(({ name, title, description, arguments: args }) => ({
-        name,
-        title,
-        description,
-        arguments: args,
-      })),
+      prompts: [...builtinPrompts, ...customPrompts],
     },
   };
 }
 
-/** Validate params and render a parameterized Catenext workflow prompt. */
-export function getPrompt(params: unknown): HandlerResult<GetPromptResult> {
+/** Validate params and render a parameterized built-in or custom Catenext workflow prompt. */
+export async function getPrompt(
+  params: unknown,
+  context?: () => Promise<ServerContext>,
+): Promise<HandlerResult<GetPromptResult>> {
   if (!isPlainObject(params) || typeof params.name !== "string" || params.name.length === 0) {
     return {
       ok: false,
@@ -327,8 +530,14 @@ export function getPrompt(params: unknown): HandlerResult<GetPromptResult> {
     };
   }
 
-  const def = PROMPT_BY_NAME.get(params.name);
-  if (!def) {
+  const builtin = PROMPT_BY_NAME.get(params.name);
+  let custom: CustomPromptSpec | undefined;
+  if (!builtin) {
+    const customs = await resolveCustomPrompts(context);
+    custom = customs.find((item) => item.name === params.name);
+  }
+
+  if (!builtin && !custom) {
     return {
       ok: false,
       code: JSONRPC_INVALID_PARAMS,
@@ -360,6 +569,178 @@ export function getPrompt(params: unknown): HandlerResult<GetPromptResult> {
 
   return {
     ok: true,
-    result: renderPrompt(def, args),
+    result: builtin
+      ? renderPrompt(builtin, args)
+      : renderCustomPrompt(custom as CustomPromptSpec, args),
   };
+}
+
+function buildCompletionResult(matches: readonly string[]): HandlerResult<McpCompletionResult> {
+  const unique = [...new Set(matches)];
+  const total = unique.length;
+  const values = unique.slice(0, MAX_COMPLETION_VALUES);
+  return {
+    ok: true,
+    result: {
+      completion: {
+        values,
+        total,
+        hasMore: total > values.length,
+      },
+    },
+  };
+}
+
+function filterSingleValues(candidates: readonly string[], rawValue: string): string[] {
+  const needle = rawValue.trim().toLowerCase();
+  return candidates.filter((candidate) => candidate.toLowerCase().startsWith(needle));
+}
+
+function filterCsvValues(candidates: readonly string[], rawValue: string): string[] {
+  const lastComma = rawValue.lastIndexOf(",");
+  if (lastComma === -1) {
+    return filterSingleValues(candidates, rawValue);
+  }
+  const leading = rawValue.slice(0, lastComma + 1);
+  const selected = new Set(
+    rawValue
+      .slice(0, lastComma)
+      .split(",")
+      .map((part) => part.trim().toLowerCase())
+      .filter((part) => part.length > 0),
+  );
+  const token = rawValue
+    .slice(lastComma + 1)
+    .trim()
+    .toLowerCase();
+  return candidates
+    .filter((candidate) => {
+      const lower = candidate.toLowerCase();
+      return !selected.has(lower) && lower.startsWith(token);
+    })
+    .map((candidate) => `${leading}${candidate}`);
+}
+
+/** Handle MCP `completion/complete` for prompt and resource template arguments. */
+export async function completePrompt(
+  context: () => Promise<ServerContext>,
+  params: unknown,
+): Promise<HandlerResult<McpCompletionResult>> {
+  if (!isPlainObject(params) || !isPlainObject(params.ref) || !isPlainObject(params.argument)) {
+    return {
+      ok: false,
+      code: JSONRPC_INVALID_PARAMS,
+      message: "Invalid completion/complete params: expected ref and argument objects.",
+    };
+  }
+
+  const refType = params.ref.type;
+  const refPromptName =
+    refType === "ref/prompt" && typeof params.ref.name === "string" ? params.ref.name.trim() : "";
+  const refResourceUri =
+    refType === "ref/resource" && typeof params.ref.uri === "string" ? params.ref.uri.trim() : "";
+  if (
+    (refType !== "ref/prompt" || refPromptName.length === 0) &&
+    (refType !== "ref/resource" || refResourceUri.length === 0)
+  ) {
+    return {
+      ok: false,
+      code: JSONRPC_INVALID_PARAMS,
+      message: "Invalid completion/complete params: ref must be ref/prompt or ref/resource.",
+    };
+  }
+
+  if (
+    typeof params.argument.name !== "string" ||
+    params.argument.name.trim().length === 0 ||
+    typeof params.argument.value !== "string"
+  ) {
+    return {
+      ok: false,
+      code: JSONRPC_INVALID_PARAMS,
+      message: "Invalid completion/complete params: argument must have string name and value.",
+    };
+  }
+
+  const argName = params.argument.name.trim();
+  const rawValue = params.argument.value;
+
+  if (
+    argName !== "epic_id" &&
+    argName !== "task_id" &&
+    argName !== "personas" &&
+    argName !== "persona" &&
+    argName !== "slugs" &&
+    argName !== "slug"
+  ) {
+    return buildCompletionResult([]);
+  }
+
+  let ctx: ServerContext;
+  try {
+    ctx = await context();
+  } catch {
+    return buildCompletionResult([]);
+  }
+  if (!ctx.ok) {
+    return buildCompletionResult([]);
+  }
+
+  try {
+    if (argName === "epic_id") {
+      const raw: unknown = await ctx.service.callTool("list_epics", {});
+      const epics = isPlainObject(raw) && Array.isArray(raw.epics) ? raw.epics : [];
+      const ids = epics.flatMap((e) =>
+        isPlainObject(e) && typeof e.id === "string" ? [e.id] : [],
+      );
+      return buildCompletionResult(filterSingleValues(ids, rawValue));
+    }
+
+    if (argName === "task_id") {
+      const raw: unknown = await ctx.service.callTool("get_project_board", {
+        compact: true,
+        limit: 100,
+      });
+      const tasks = isPlainObject(raw) && Array.isArray(raw.tasks) ? raw.tasks : [];
+      const items = tasks.flatMap((t) =>
+        isPlainObject(t) && typeof t.id === "string"
+          ? [{ id: t.id, status: typeof t.status === "string" ? t.status : undefined }]
+          : [],
+      );
+      const ordered =
+        refPromptName === "rc-review"
+          ? [
+              ...items.filter((t) => t.status === "NEEDS_REVIEW"),
+              ...items.filter((t) => t.status !== "NEEDS_REVIEW"),
+            ]
+          : items;
+      const ids = ordered.map((t) => t.id);
+      return buildCompletionResult(filterSingleValues(ids, rawValue));
+    }
+
+    if (argName === "personas" || argName === "persona") {
+      const raw: unknown = await ctx.service.callTool("list_personas", {});
+      const personas = isPlainObject(raw) && Array.isArray(raw.personas) ? raw.personas : [];
+      const aliases = personas.flatMap((p) =>
+        isPlainObject(p) && typeof p.alias === "string" ? [p.alias] : [],
+      );
+      return buildCompletionResult(
+        argName === "personas"
+          ? filterCsvValues(aliases, rawValue)
+          : filterSingleValues(aliases, rawValue),
+      );
+    }
+
+    // slug / slugs
+    const raw: unknown = await ctx.service.callTool("get_project_context", {});
+    const docs = isPlainObject(raw) && Array.isArray(raw.documents) ? raw.documents : [];
+    const slugs = docs.flatMap((d) =>
+      isPlainObject(d) && typeof d.slug === "string" ? [d.slug] : [],
+    );
+    return buildCompletionResult(
+      argName === "slugs" ? filterCsvValues(slugs, rawValue) : filterSingleValues(slugs, rawValue),
+    );
+  } catch {
+    return buildCompletionResult([]);
+  }
 }

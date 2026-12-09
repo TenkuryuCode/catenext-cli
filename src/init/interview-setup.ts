@@ -1,8 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type ApprovalMode,
+  type CatenextConfig,
+  DEFAULT_ISOLATION_MAX_WORKTREES,
   DEFAULT_PLATFORMS,
   type InitAnswers,
+  type McpCompactMode,
+  type McpProfile,
+  type McpRootStrategy,
   type PlatformId,
   PlatformIdSchema,
   type ProjectLayout,
@@ -338,6 +344,160 @@ export function parseAntigravityGlobalChoice(raw: string): AntigravityGlobalChoi
   return undefined;
 }
 
+export const WORKFLOW_PRESETS = ["solo", "team", "strict"] as const;
+export type WorkflowPresetId = (typeof WORKFLOW_PRESETS)[number];
+export const WorkflowPresetSchema = z.enum(WORKFLOW_PRESETS);
+
+export type WorkflowPresetDefinition = {
+  id: WorkflowPresetId;
+  label: string;
+  description: string;
+  recommended: boolean;
+  isolation: NonNullable<CatenextConfig["isolation"]>;
+  mcp: {
+    profile: McpProfile;
+    root_strategy: McpRootStrategy;
+    compact: McpCompactMode;
+  };
+  persona_seed: InitAnswers["persona_seed"];
+  work_style: InitAnswers["work_style"];
+  approval: {
+    mode: ApprovalMode;
+  };
+};
+
+export const WORKFLOW_PRESET_MAP: Record<WorkflowPresetId, WorkflowPresetDefinition> = {
+  solo: {
+    id: "solo",
+    label: "Solo / Beginner",
+    description:
+      "Alur cepat untuk developer solo/pemula: kerja langsung di checkout (inplace), daftar tool MCP ringkas (minimal), dan persona starter minimal.",
+    recommended: true,
+    isolation: {
+      mode: "inplace",
+      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      max_parallel: 1,
+      epic_branch: true,
+    },
+    mcp: {
+      profile: "minimal",
+      root_strategy: "auto",
+      compact: "auto",
+    },
+    persona_seed: "minimal",
+    work_style: "lean",
+    approval: { mode: "terminal" },
+  },
+  team: {
+    id: "team",
+    label: "Team / Balanced",
+    description:
+      "Seimbang untuk tim kecil/menengah: 1 managed worktree per epic, profil MCP standard, dan persona disesuaikan dengan stack repo.",
+    recommended: false,
+    isolation: {
+      mode: "epic",
+      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      max_parallel: 2,
+      epic_branch: true,
+    },
+    mcp: {
+      profile: "standard",
+      root_strategy: "auto",
+      compact: "auto",
+    },
+    persona_seed: "matched",
+    work_style: "balanced",
+    approval: { mode: "terminal" },
+  },
+  strict: {
+    id: "strict",
+    label: "Strict",
+    description:
+      "Tata kelola ketat & paralel penuh: worktree terpisah per task, profil MCP full (root fixed), semua persona, dan verifikasi menyeluruh.",
+    recommended: false,
+    isolation: {
+      mode: "task",
+      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
+      max_parallel: 2,
+      epic_branch: true,
+    },
+    mcp: {
+      profile: "full",
+      root_strategy: "fixed",
+      compact: "off",
+    },
+    persona_seed: "all",
+    work_style: "thorough",
+    approval: { mode: "terminal" },
+  },
+};
+
+export function resolveWorkflowPreset(id: WorkflowPresetId): WorkflowPresetDefinition {
+  return WORKFLOW_PRESET_MAP[id];
+}
+
+export function parseWorkflowPreset(raw: string): WorkflowPresetId | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === "solo" ||
+    normalized === "beginner" ||
+    normalized === "solo/beginner" ||
+    normalized === "solo-beginner" ||
+    normalized === "1"
+  ) {
+    return "solo";
+  }
+  if (
+    normalized === "team" ||
+    normalized === "balanced" ||
+    normalized === "team/balanced" ||
+    normalized === "team-balanced" ||
+    normalized === "2"
+  ) {
+    return "team";
+  }
+  if (normalized === "strict" || normalized === "thorough" || normalized === "3") {
+    return "strict";
+  }
+  return undefined;
+}
+
+/** Compact option card for beginner-friendly workflow presets (`solo`, `team`, `strict`). */
+export function buildWorkflowPresetSetup(): InterviewSetupResult {
+  const presets = WORKFLOW_PRESETS.map((id) => WORKFLOW_PRESET_MAP[id]);
+  return {
+    step: "preset",
+    locale_hint: "follow_user",
+    recommended_ids: ["solo"],
+    ask: "Pilih preset alur kerja Catenext (solo / team / strict):",
+    hint: "Preset memetakan isolation, mcp.profile, dan persona_seed sekaligus; semua nilai tetap bisa diubah nanti di .catenext/config.yaml atau tab Pengaturan di `catenext ui`.",
+    options: presets.map((p) => ({
+      id: p.id,
+      label: `${p.label} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
+      recommended: p.recommended,
+      why: p.description,
+    })),
+  };
+}
+
+/** Build a ready-to-paste First Task Prompt for AI IDE/CLI chat after setup completes. */
+export function buildFirstTaskPrompt(opts: {
+  repoName?: string;
+  preset?: WorkflowPresetId;
+  idea?: string;
+}): string {
+  const repoLabel = opts.repoName ? ` repo "${opts.repoName}"` : " repo ini";
+  const presetNote = opts.preset
+    ? ` (preset ${WORKFLOW_PRESET_MAP[opts.preset].label}: isolation=${WORKFLOW_PRESET_MAP[opts.preset].isolation.mode}, mcp.profile=${WORKFLOW_PRESET_MAP[opts.preset].mcp.profile})`
+    : "";
+  const goalText = opts.idea?.trim() || "[jelaskan fitur atau perbaikan pertama Anda di sini]";
+  return [
+    `Baca CATENEXT.md dan AGENTS.md, lalu panggil session_brief untuk memuat konteks${repoLabel}${presetNote}.`,
+    `Bantu saya menyusun epic & task DRAFT pertama untuk: ${goalText}.`,
+    `Tampilkan kartu APPROVAL NEEDED (1/2/3) dan tunggu persetujuan eksplisit saya sebelum mengubah task dari DRAFT ke TODO.`,
+  ].join("\n");
+}
+
 /** Compact option cards for orchestrator / CLI interview. Never essays. */
 export function buildInterviewSetup(
   root: string,
@@ -347,6 +507,7 @@ export function buildInterviewSetup(
     | "locale"
     | "isolation"
     | "work_style"
+    | "preset"
     | "antigravity_global"
     | "claude_global"
     | "opencode_global" = "platform",
@@ -356,6 +517,9 @@ export function buildInterviewSetup(
   const globalAgents = resolveInterviewGlobalAgents(opts);
   const claudeGlobal = resolveInterviewClaudeGlobal(opts);
   const opencodeGlobal = resolveInterviewOpenCodeGlobal(opts);
+  if (step === "preset") {
+    return buildWorkflowPresetSetup();
+  }
   if (step === "antigravity_global") {
     return buildAntigravityGlobalSetup(opts);
   }

@@ -107,7 +107,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     const ctx = { stack: ["ts"], personas: [architect] };
 
     const anti = renderSubagent(architect, ctx, "antigravity");
-    expect(anti).toContain("disallowedTools: [write_file, edit_file]");
+    expect(anti).toContain("disallowedTools: [write_file, edit_file, run_command]");
     expect(anti).toContain("Tool capabilities: read/verify only");
     expect(anti).not.toContain("Implement, test, commit");
     expect(anti).not.toContain("--create-worktree");
@@ -134,7 +134,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
       scope: "project" as const,
     };
     expect(renderSubagent(aliasArchitect, ctx, "antigravity")).toContain(
-      "disallowedTools: [write_file, edit_file]",
+      "disallowedTools: [write_file, edit_file, run_command]",
     );
     expect(renderSubagent(aliasArchitect, ctx, "opencode")).toContain("  edit: deny");
     expect(renderSubagent(aliasArchitect, ctx, "vscode")).toContain(
@@ -188,7 +188,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
 
     for (const persona of readVerifyPersonas) {
       const anti = renderSubagent(persona, ctx, "antigravity");
-      expect(anti).toContain("disallowedTools: [write_file, edit_file]");
+      expect(anti).toContain("disallowedTools: [write_file, edit_file, run_command]");
       expect(anti).toContain("Tool capabilities: read/verify only");
       expect(anti).not.toContain("--create-worktree");
 
@@ -261,7 +261,7 @@ describe("non-claude stub output is frozen", () => {
   // Frozen after adding epic isolation & Fase 1 GRAPH_HINTS/code_map orchestrator guidance; budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
     cursor: "1e85734f18091417a098c0c09ca1a0f7db2b5e382d808cb00c2def79e702e7ee",
-    antigravity: "9a56173d3b2b98f07dde69d00c97c7ebc452e1066c4b588d875f969632795df9",
+    antigravity: "56ef083604d530b9be799033cffeed863c51ca75b8048f26d6347ae6456add38",
     opencode: "7b34eeb823d059579124c24d278b4b16fdd6c477fd048c1ef740ecc8fa4cad97",
     codex: "18c75227b7b48bfa00cee812ec3c3d482b2e114de78ca58e9f15c070be61401e",
     vscode: "dacc5a0996fa9e5b278d1dc2d71cfc8a7abb64065d4477c6ba5f0e151e4dfef7",

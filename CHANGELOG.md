@@ -9,6 +9,17 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.26.5] - 2026-12-09
+
+### Ditambahkan
+- **Dynamic MCP `roots/list` & multi-root LRU cache:** server MCP kini membaca kapabilitas `roots` client (`hasRootsCapability` / `hasRootsListChangedCapability`), meminta `roots/list` setelah `initialize` serta memperbarui otomatis saat `notifications/roots/list_changed`, mengganti single cached context di `run.ts` dengan bounded LRU cache (maks 4 root) ber-checkpoint SQLite WAL saat eviction/shutdown, mendukung `--root auto` dengan perilaku fail-closed bila root kosong/ambigu, dan menampilkan `repo_root` serta `repo_name` eksplisit di `session_brief` dan `get_project_context` (tetap backward-compatible dengan `--root <path>` tetap).
+- **Konfigurasi `mcp:` fleksibel & dynamic tool filtering:** menambah skema strict opsional `McpConfigSchema` (`profile`: `minimal|standard|full|code-intel`, `root_strategy`: `fixed|client_roots|auto`, toggle `modules` untuk `graph`/`docs`/`review`/`worktree`/`personas`/`skills`, `include_tools`/`exclude_tools`, dan `compact`: `auto|always|off`) pada `.catenext/config.yaml`, memfilter katalog tool & `cursorScope` sesuai konfigurasi tanpa pernah melonggarkan batas role maupun invariant bahwa MCP tidak bisa approve task.
+- **Custom repo prompts (`.catenext/prompts/*.md`) & `completion/complete`:** `prompts/list` dan `prompts/get` kini menemukan prompt markdown kustom di `.catenext/prompts/*.md` dengan validasi YAML frontmatter + `SlugSchema`, proteksi symlink, batas ukuran 16 KiB/file, secret scrubbing (`scrubText`), dan perlindungan agar built-in prompt tidak bisa ditimpa; server juga mengiklankan kapabilitas `completions` dan melayani `completion/complete` untuk argumen `epic_id`, `task_id`, `personas`/`persona`, dan `slugs`/`slug`.
+- **Beginner presets di `catenext start` & tab Pengaturan/Health di `catenext ui`:** menambah 3 workflow preset (`solo`, `team`, `strict`) via `--preset` pada `catenext start` dan `interview-setup.ts` + mencetak *First Task Prompt* siap-tempel setelah setup; menambah tab **Pengaturan & Health** di `catenext ui` (`GET /api/settings`, `POST /api/settings/preview`, `POST /api/settings/save` dengan CSRF & loopback Origin guard, preview diff YAML sebelum simpan, validasi `CatenextConfigSchema`, dan hint berbahasa sederhana).
+
+### Diperbaiki
+- **Frontmatter subagent coding Antigravity:** `buildAntigravityFrontmatter` kini mendeklarasikan secara eksplisit `tools: [read_file, write_file, edit_file, run_command, send_message]`, `inheritMcp: true`, dan `commandExecutionPolicy: auto` untuk persona coding agar tidak jatuh ke mode read-only di Antigravity, sementara persona *read/verify* (`architect`, `reviewer`, `scribe`, `docs`) tetap terkunci dengan `disallowedTools: [write_file, edit_file, run_command]` dan `inheritMcp: true`; parser `global-discovery.ts`, `verify.ts`, dan katalog `explain` (`invalid_config`) ikut diperbarui.
+
 ## [0.26.4] - 2026-12-09
 
 ### Ditambahkan

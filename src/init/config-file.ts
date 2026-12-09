@@ -15,7 +15,7 @@ type ConfigFields = Pick<
   CatenextConfig,
   "project_id" | "project_name" | "repo_name" | "stack" | "platforms" | "project_context" | "verify"
 > &
-  Partial<Pick<CatenextConfig, "layout">>;
+  Partial<Pick<CatenextConfig, "layout" | "mcp">>;
 
 type IsolationConfigInput = {
   mode: IsolationMode;
@@ -44,6 +44,21 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
       "#   model: nomic-embed-text # opsional\n" +
       "#   dimensions: 768         # opsional\n" +
       "#   endpoint: http://127.0.0.1:11434",
+  },
+  {
+    key: "mcp",
+    block:
+      "# mcp:                      # opsional: profil tool MCP, root strategy, modul, dan filter\n" +
+      "#   profile: standard       # minimal | standard | full | code-intel\n" +
+      "#   root_strategy: auto     # fixed | client_roots | auto\n" +
+      "#   compact: auto           # auto | always | off\n" +
+      "#   modules:                # opsional: matikan/nyalakan grup tool tertentu\n" +
+      "#     graph: true\n" +
+      "#     docs: true\n" +
+      "#     review: true\n" +
+      "#     worktree: true\n" +
+      "#     personas: true\n" +
+      "#     skills: true",
   },
   {
     key: "overrides",

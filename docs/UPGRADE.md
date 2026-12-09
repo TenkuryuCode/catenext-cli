@@ -1,6 +1,6 @@
-# Upgrading Catenext to v0.26.4
+# Upgrading Catenext to v0.26.5
 
-This guide explains **what changed through `v0.26.4`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
+This guide explains **what changed through `v0.26.5`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
 
 ---
 
@@ -12,7 +12,7 @@ Run these steps in order:
 # 1. Update the global CLI
 npm install -g catenext@latest
 
-# 2. Check installed version (should show 0.26.4)
+# 2. Check installed version (should show 0.26.5)
 catenext --version
 
 # 3. Inside EACH initialized project, sync MCP config, instructions, and stubs
@@ -25,7 +25,7 @@ catenext verify --platform claude-code
 catenext doctor
 ```
 
-5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.4` MCP server binary.
+5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.5` MCP server binary.
 
 Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills, audit log) is **never overwritten or wiped** during an upgrade.
 
@@ -33,7 +33,18 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 ## What changed from earlier versions?
 
-### 1. From `0.26.3` → `0.26.4`
+### 1. From `0.26.4` → `0.26.5`
+
+| Area | What changed in `0.26.5` | Impact on existing projects |
+| --- | --- | --- |
+| **Dynamic MCP `roots/list` & `--root auto`** | MCP server queries `roots/list` after `initialize` and on `notifications/roots/list_changed`, caches up to 4 roots with SQLite WAL checkpointing, supports fail-closed `--root auto`, and surfaces `repo_root`/`repo_name` in `session_brief` & `get_project_context`. | **Backward-compatible.** Existing fixed `--root <path>` configs keep working unchanged. |
+| **Flexible `mcp:` config & custom prompts** | Optional `mcp:` block in `.catenext/config.yaml` (`profile`, `root_strategy`, `modules`, `include_tools`/`exclude_tools`, `compact`), custom `.catenext/prompts/*.md` discovery with secret scrubbing, and `completion/complete` autocompletion. | **Opt-in only.** Configs without `mcp:` keep default tool catalogs; role & human-approval invariants cannot be bypassed. |
+| **Beginner presets & `catenext ui` Settings** | Added `solo`/`team`/`strict` presets to `catenext start --preset` + ready-to-paste *First Task Prompt*, and a CSRF-guarded **Settings & Health** tab in `catenext ui` with preview-before-save diffs. | **Additive.** Existing projects can use `catenext ui` immediately. |
+| **Antigravity coding subagent frontmatter** | Coding stubs now explicitly declare `tools`, `inheritMcp: true`, and `commandExecutionPolicy: auto` so they do not fall back to read-only; read/verify stubs remain locked with `disallowedTools: [write_file, edit_file, run_command]`. | **Antigravity users:** run `catenext sync --platform antigravity --fix --yes` to refresh `.agents/agents/*.md`. |
+
+No schema migration is required for `0.26.5`.
+
+### 2. From `0.26.3` → `0.26.4`
 
 | Area | What changed in `0.26.4` | Impact on existing projects |
 | --- | --- | --- |
@@ -43,7 +54,7 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 No schema migration is required for `0.26.4`.
 
-### 2. From `0.26.2` → `0.26.3`
+### 3. From `0.26.2` → `0.26.3`
 
 | Area | What changed in `0.26.3` | Impact on existing projects |
 | --- | --- | --- |
@@ -54,7 +65,7 @@ No schema migration is required for `0.26.4`.
 
 No schema migration is required for `0.26.3`.
 
-### 3. From `0.26.1` → `0.26.2`
+### 4. From `0.26.1` → `0.26.2`
 
 | Area | What changed in `0.26.2` | Impact on existing projects |
 | --- | --- | --- |
@@ -65,7 +76,7 @@ No schema migration is required for `0.26.3`.
 
 No schema migration or config change is required for `0.26.2`.
 
-### 4. From `0.25.1` → `0.26.1`
+### 5. From `0.25.1` → `0.26.1`
 
 | Area | What changed in `0.26.1` | Impact on existing projects |
 | --- | --- | --- |

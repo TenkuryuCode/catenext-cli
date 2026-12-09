@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PersonaItem } from "../types.js";
 import {
+  ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY,
+  ANTIGRAVITY_CODING_TOOLS,
   ANTIGRAVITY_ENTRY_FILE,
   ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR,
   ANTIGRAVITY_GLOBAL_AGENTS_REL_DIR,
@@ -22,6 +24,7 @@ import {
   ANTIGRAVITY_WORKSPACE_SKILLS_DISPLAY_DIR,
   antigravityAdapter,
   buildAntigravityFrontmatter,
+  parseAntigravityFrontmatter,
   resolveAntigravityGlobalAgentsDir,
   resolveAntigravityGlobalPaths,
   resolveAntigravityGlobalSkillsDir,
@@ -90,7 +93,16 @@ describe("antigravity paths", () => {
 });
 
 describe("antigravity frontmatter", () => {
-  it("renders coding persona frontmatter with default inherit model and subagent flags", () => {
+  it("renders coding persona frontmatter with write/shell/MCP tools and subagent flags", () => {
+    expect(ANTIGRAVITY_CODING_TOOLS).toEqual([
+      "read_file",
+      "write_file",
+      "edit_file",
+      "run_command",
+      "send_message",
+    ]);
+    expect(ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY).toBe("auto");
+
     expect(buildAntigravityFrontmatter("be", "Backend persona", codingPersona)).toEqual([
       "---",
       "name: be",
@@ -98,6 +110,9 @@ describe("antigravity frontmatter", () => {
       "model: inherit",
       "subagent: true",
       "mainAgent: false",
+      "tools: [read_file, write_file, edit_file, run_command, send_message]",
+      "inheritMcp: true",
+      "commandExecutionPolicy: auto",
       "---",
     ]);
   });
@@ -120,8 +135,12 @@ describe("antigravity frontmatter", () => {
     );
   });
 
-  it("adds disallowedTools for read-verify personas", () => {
-    expect(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS).toEqual(["write_file", "edit_file"]);
+  it("keeps read-verify personas read-only without write_file/edit_file/run_command", () => {
+    expect(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS).toEqual([
+      "write_file",
+      "edit_file",
+      "run_command",
+    ]);
 
     const readVerifyPersonas: PersonaItem[] = [
       { alias: "arch", role: "architect", rules: [], repos: [], scope: "project" },
@@ -130,19 +149,108 @@ describe("antigravity frontmatter", () => {
       { alias: "docs", role: "writer", rules: [], repos: [], scope: "project" },
     ];
     for (const persona of readVerifyPersonas) {
-      expect(buildAntigravityFrontmatter(persona.alias, "Read/verify", persona)).toContain(
-        "disallowedTools: [write_file, edit_file]",
-      );
+      const lines = buildAntigravityFrontmatter(persona.alias, "Read/verify", persona);
+      expect(lines).toContain("inheritMcp: true");
+      expect(lines).toContain("disallowedTools: [write_file, edit_file, run_command]");
+      expect(lines.some((line) => line.startsWith("tools:"))).toBe(false);
+      expect(lines.some((line) => line.startsWith("commandExecutionPolicy:"))).toBe(false);
     }
   });
 
-  it("omits subagent, mainAgent, and disallowedTools for orchestrator", () => {
+  it("preserves explicit globalConfig overrides while enforcing read-verify write/shell guardrails", () => {
+    const parsed = parseAntigravityFrontmatter(
+      [
+        "---",
+        "name: be",
+        "model: gemini-2.5-pro",
+        "tools: [read_file, edit_file, run_command]",
+        "inheritMcp: false",
+        "commandExecutionPolicy: sandbox",
+        "disallowedTools: [manage_task]",
+        "---",
+      ].join("\n"),
+    );
+    expect(parsed).toEqual({
+      name: "be",
+      model: "gemini-2.5-pro",
+      tools: ["read_file", "edit_file", "run_command"],
+      inheritMcp: false,
+      commandExecutionPolicy: "sandbox",
+      disallowedTools: ["manage_task"],
+    });
+
+    expect(buildAntigravityFrontmatter("be", "Backend persona", codingPersona, parsed)).toEqual([
+      "---",
+      "name: be",
+      "description: Backend persona",
+      "model: gemini-2.5-pro",
+      "subagent: true",
+      "mainAgent: false",
+      "tools: [read_file, edit_file, run_command]",
+      "inheritMcp: false",
+      "commandExecutionPolicy: sandbox",
+      "disallowedTools: [manage_task]",
+      "---",
+    ]);
+
+    // When globalConfig only adds disallowedTools on a coding persona, filter them out of default tools.
+    const restrictedBe = buildAntigravityFrontmatter("be", "Backend persona", codingPersona, {
+      disallowedTools: ["run_command"],
+    });
+    expect(restrictedBe).toContain("tools: [read_file, write_file, edit_file, send_message]");
+    expect(restrictedBe).toContain("disallowedTools: [run_command]");
+
+    // Read-verify persona strips forbidden write/shell tools even if globalConfig lists them.
+    const reviewer: PersonaItem = {
+      alias: "reviewer",
+      role: "reviewer",
+      rules: [],
+      repos: [],
+      scope: "project",
+    };
+    const revLines = buildAntigravityFrontmatter("reviewer", "Reviewer", reviewer, {
+      tools: ["read_file", "write_file", "edit_file", "run_command", "send_message"],
+      inheritMcp: false,
+      commandExecutionPolicy: "off",
+      disallowedTools: ["manage_task"],
+    });
+    expect(revLines).toContain("tools: [read_file, send_message]");
+    expect(revLines).toContain("inheritMcp: false");
+    expect(revLines).toContain('commandExecutionPolicy: "off"');
+    expect(revLines).toContain(
+      "disallowedTools: [write_file, edit_file, run_command, manage_task]",
+    );
+  });
+
+  it("omits subagent, mainAgent, and tool fields for orchestrator unless overridden by globalConfig", () => {
     const lines = buildAntigravityFrontmatter("orchestrator", "Catenext orchestrator");
     expect(lines).toEqual([
       "---",
       "name: orchestrator",
       "description: Catenext orchestrator",
       "model: inherit",
+      "---",
+    ]);
+
+    const overridden = buildAntigravityFrontmatter(
+      "orchestrator",
+      "Catenext orchestrator",
+      undefined,
+      {
+        model: "gemini-2.5-pro",
+        tools: ["read_file", "send_message"],
+        inheritMcp: true,
+        commandExecutionPolicy: "sandbox",
+      },
+    );
+    expect(overridden).toEqual([
+      "---",
+      "name: orchestrator",
+      "description: Catenext orchestrator",
+      "model: gemini-2.5-pro",
+      "tools: [read_file, send_message]",
+      "inheritMcp: true",
+      "commandExecutionPolicy: sandbox",
       "---",
     ]);
   });

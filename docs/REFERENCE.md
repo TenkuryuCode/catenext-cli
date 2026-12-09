@@ -399,7 +399,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. For Antigravity, pass `--global`, `--global-agents`, or `--global-skills` to optionally sync shared global agents and skills (preview with `--dry-run`). During `init`, Catenext also checks existing global agents for Antigravity/Gemini, Claude Code, and OpenCode first and recommends reusing them or creating new ones. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.4`.
+Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. For Antigravity, pass `--global`, `--global-agents`, or `--global-skills` to optionally sync shared global agents and skills (preview with `--dry-run`). During `init`, Catenext also checks existing global agents for Antigravity/Gemini, Claude Code, and OpenCode first and recommends reusing them or creating new ones. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.5`.
 
 ---
 

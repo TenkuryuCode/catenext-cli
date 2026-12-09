@@ -8,7 +8,10 @@ import { samePath } from "../../core/paths.js";
 import { type Finding, finding } from "../../doctor/format.js";
 import { readRepoFile } from "../../init/repo-files.js";
 import type { CheckLine } from "../../verify/format.js";
-import { ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS } from "./frontmatter.js";
+import {
+  ANTIGRAVITY_CODING_REQUIRED_TOOLS,
+  ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS,
+} from "./frontmatter.js";
 import { isManagedGlobalAgent, isManagedGlobalSkill } from "./global-sync.js";
 import {
   ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR,
@@ -84,11 +87,10 @@ function frontmatterField(block: string, key: string): string | undefined {
   return line ? (line[1] ?? "").trim().replace(/^['"]|['"]$/g, "") : undefined;
 }
 
-/** Parse `disallowedTools` list from YAML frontmatter (inline array or comma-separated). */
-export function parseAntigravityDisallowedTools(content: string): string[] | null {
+function parseAntigravityToolListField(content: string, key: string): string[] | null {
   const block = frontmatterBlock(content);
   if (block === null) return null;
-  const line = /^disallowedTools:[ \t]*(.*)$/m.exec(block);
+  const line = new RegExp(`^${key}:[ \\t]*(.*)$`, "m").exec(block);
   if (!line) return null;
   const raw = (line[1] ?? "").trim();
   if (!raw) return [];
@@ -97,6 +99,16 @@ export function parseAntigravityDisallowedTools(content: string): string[] | nul
     .split(",")
     .map((item) => item.trim().replace(/^['"]|['"]$/g, ""))
     .filter(Boolean);
+}
+
+/** Parse `tools` list from YAML frontmatter (inline array or comma-separated). */
+export function parseAntigravityTools(content: string): string[] | null {
+  return parseAntigravityToolListField(content, "tools");
+}
+
+/** Parse `disallowedTools` list from YAML frontmatter (inline array or comma-separated). */
+export function parseAntigravityDisallowedTools(content: string): string[] | null {
+  return parseAntigravityToolListField(content, "disallowedTools");
 }
 
 /** Validate Antigravity frontmatter fields for one orchestrator or persona stub. */
@@ -117,19 +129,45 @@ export function validateAntigravityStubFrontmatter(
     if (frontmatterField(block, "subagent") !== "true") issues.push("subagent: true");
     if (frontmatterField(block, "mainAgent") !== "false") issues.push("mainAgent: false");
 
+    const inheritMcp = frontmatterField(block, "inheritMcp");
+    if (inheritMcp !== "true" && inheritMcp !== "false") issues.push("inheritMcp");
+
     const role = opts.role ?? opts.alias;
     if (isReadVerifyPersona({ alias: opts.alias, role })) {
-      const tools = parseAntigravityDisallowedTools(content);
-      if (!tools) {
+      const disallowed = parseAntigravityDisallowedTools(content);
+      if (!disallowed) {
         issues.push(
           `disallowedTools (${ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS.join(", ")}) tidak ada`,
         );
       } else {
-        const toolSet = new Set(tools);
+        const toolSet = new Set(disallowed);
         const missing = ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS.filter((t) => !toolSet.has(t));
         if (missing.length > 0) {
           issues.push(`disallowedTools kurang ${missing.join(", ")}`);
         }
+      }
+
+      const allowedTools = parseAntigravityTools(content);
+      if (allowedTools) {
+        const forbiddenSet = new Set<string>(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS);
+        const forbidden = allowedTools.filter((t) => forbiddenSet.has(t));
+        if (forbidden.length > 0) {
+          issues.push(`tools tidak boleh memuat ${forbidden.join(", ")}`);
+        }
+      }
+    } else {
+      const tools = parseAntigravityTools(content);
+      if (!tools) {
+        issues.push(`tools (${ANTIGRAVITY_CODING_REQUIRED_TOOLS.join(", ")}) tidak ada`);
+      } else {
+        const toolSet = new Set(tools);
+        const missing = ANTIGRAVITY_CODING_REQUIRED_TOOLS.filter((t) => !toolSet.has(t));
+        if (missing.length > 0) {
+          issues.push(`tools kurang ${missing.join(", ")}`);
+        }
+      }
+      if (!frontmatterField(block, "commandExecutionPolicy")) {
+        issues.push("commandExecutionPolicy");
       }
     }
   }

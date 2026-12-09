@@ -184,6 +184,63 @@ export const LeaseConfigSchema = z
 
 export type LeaseConfig = z.infer<typeof LeaseConfigSchema>;
 
+export const MCP_PROFILES = ["minimal", "standard", "full", "code-intel"] as const;
+export const McpProfileSchema = z.enum(MCP_PROFILES);
+export type McpProfile = z.infer<typeof McpProfileSchema>;
+export const DEFAULT_MCP_PROFILE: McpProfile = "standard";
+
+export const MCP_ROOT_STRATEGIES = ["fixed", "client_roots", "auto"] as const;
+export const McpRootStrategySchema = z.enum(MCP_ROOT_STRATEGIES);
+export type McpRootStrategy = z.infer<typeof McpRootStrategySchema>;
+export const DEFAULT_MCP_ROOT_STRATEGY: McpRootStrategy = "auto";
+
+export const MCP_COMPACT_MODES = ["auto", "always", "off"] as const;
+export const McpCompactModeSchema = z.enum(MCP_COMPACT_MODES);
+export type McpCompactMode = z.infer<typeof McpCompactModeSchema>;
+export const DEFAULT_MCP_COMPACT_MODE: McpCompactMode = "auto";
+
+export const MCP_MODULE_NAMES = [
+  "graph",
+  "docs",
+  "review",
+  "worktree",
+  "personas",
+  "skills",
+] as const;
+export type McpModuleName = (typeof MCP_MODULE_NAMES)[number];
+
+export const McpModulesConfigSchema = z
+  .object({
+    graph: z.boolean().optional(),
+    docs: z.boolean().optional(),
+    review: z.boolean().optional(),
+    worktree: z.boolean().optional(),
+    personas: z.boolean().optional(),
+    skills: z.boolean().optional(),
+  })
+  .strict();
+
+export type McpModulesConfig = z.infer<typeof McpModulesConfigSchema>;
+
+const McpToolFilterNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9_]*$/, { message: "tool name must be lowercase snake_case" });
+
+export const McpConfigSchema = z
+  .object({
+    profile: McpProfileSchema.optional(),
+    root_strategy: McpRootStrategySchema.optional(),
+    modules: McpModulesConfigSchema.optional(),
+    include_tools: z.array(McpToolFilterNameSchema).max(64).optional(),
+    exclude_tools: z.array(McpToolFilterNameSchema).max(64).optional(),
+    compact: McpCompactModeSchema.optional(),
+  })
+  .strict();
+
+export type McpConfig = z.infer<typeof McpConfigSchema>;
+
 /**
  * Isi .catenext/config.yaml. File ini milik manusia: tidak ada tool MCP yang boleh
  * menulisnya. State orkestrator disimpan secara lokal di .catenext/catenext.sqlite.
@@ -210,6 +267,8 @@ export const CatenextConfigSchema = z.object({
   cache: CacheConfigSchema.optional(),
   verify: VerifyConfigSchema.optional(),
   cleanup: CleanupConfigSchema.optional(),
+  /** Optional MCP server profile, root strategy, module toggles, and tool filters. */
+  mcp: McpConfigSchema.optional(),
   overrides: z
     .object({
       default_agent_alias: AgentAliasSchema.optional(),
@@ -240,6 +299,21 @@ export function resolveInplaceEpicBranch(config: Pick<CatenextConfig, "isolation
 /** Effective lease TTL in milliseconds (default: 10 minutes). */
 export function resolveLeaseMs(config: Pick<CatenextConfig, "lease">): number {
   return (config.lease?.ttl_minutes ?? DEFAULT_LEASE_TTL_MINUTES) * 60 * 1000;
+}
+
+/** Effective MCP profile (default: `standard`). */
+export function resolveMcpProfile(config: Pick<CatenextConfig, "mcp">): McpProfile {
+  return config.mcp?.profile ?? DEFAULT_MCP_PROFILE;
+}
+
+/** Effective MCP root resolution strategy (default: `auto`). */
+export function resolveMcpRootStrategy(config: Pick<CatenextConfig, "mcp">): McpRootStrategy {
+  return config.mcp?.root_strategy ?? DEFAULT_MCP_ROOT_STRATEGY;
+}
+
+/** Effective MCP tools/list compact pagination mode (default: `auto`). */
+export function resolveMcpCompactMode(config: Pick<CatenextConfig, "mcp">): McpCompactMode {
+  return config.mcp?.compact ?? DEFAULT_MCP_COMPACT_MODE;
 }
 
 export type ConfigCompatibility =

@@ -88,6 +88,9 @@ export function parseMcpLauncher(
   return { command: program, args: [...args] };
 }
 
+export const MCP_AUTO_ROOT = "auto";
+export type McpRootStrategy = "fixed" | "auto";
+
 export function scopedEntry(
   root: string,
   adapter: ClientAdapter,
@@ -97,6 +100,8 @@ export function scopedEntry(
   hostPlatform: NodeJS.Platform = process.platform,
   /** True when `base` is an existing user entry being kept: shims are tolerated (doctor warns). */
   keepExistingLauncher = false,
+  /** Root strategy: `fixed` pins repo/workspace token (default); `auto` uses MCP client roots. */
+  rootStrategy: McpRootStrategy = "fixed",
 ): McpServerEntry {
   const result = stdioEntry(base.command, base.args);
   if (!result || [result.command, ...result.args].some((value) => value.includes("\0"))) {
@@ -116,6 +121,8 @@ export function scopedEntry(
   if (args[0] && hasVersionedSegment(args[0])) {
     args[0] = stableScriptPath(args[0]);
   }
+  const rootArg =
+    rootStrategy === "auto" ? MCP_AUTO_ROOT : (adapter.workspaceToken ?? resolve(root));
   return {
     command,
     args: [
@@ -125,7 +132,7 @@ export function scopedEntry(
       role,
       ...(platform ? ["--platform", platform] : []),
       "--root",
-      adapter.workspaceToken ?? resolve(root),
+      rootArg,
     ],
   };
 }
@@ -139,7 +146,9 @@ export function entryMatchesRoot(
   const target = entry.args.at(-1);
   return (
     !!target &&
-    (target === adapter.workspaceToken || (isAbsolute(target) && samePath(target, root)))
+    (target === MCP_AUTO_ROOT ||
+      target === adapter.workspaceToken ||
+      (isAbsolute(target) && samePath(target, root)))
   );
 }
 

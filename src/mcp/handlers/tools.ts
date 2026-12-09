@@ -111,11 +111,16 @@ async function runTool(
   if (
     (name === "session_brief" || name === "get_project_context") &&
     service instanceof LocalService &&
-    isPlainObject(result) &&
-    (result as Record<string, unknown>).runtime === undefined
+    isPlainObject(result)
   ) {
-    const runtime = getRuntime?.();
-    if (runtime) return { ...result, runtime };
+    const enriched: Record<string, unknown> = { ...result };
+    if (enriched.repo_root === undefined) enriched.repo_root = root;
+    if (enriched.repo_name === undefined) enriched.repo_name = service.getConfig().repo_name;
+    if (enriched.runtime === undefined) {
+      const runtime = getRuntime?.();
+      if (runtime) enriched.runtime = runtime;
+    }
+    return enriched;
   }
   return result;
 }

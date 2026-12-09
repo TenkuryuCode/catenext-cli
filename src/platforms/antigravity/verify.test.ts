@@ -21,6 +21,7 @@ import {
   inspectAntigravityStubDrift,
   inspectAntigravityStubFrontmatter,
   parseAntigravityDisallowedTools,
+  parseAntigravityTools,
   validateAntigravityStubFrontmatter,
   verifyAntigravity,
 } from "./verify.js";
@@ -51,12 +52,23 @@ afterEach(async () => {
 });
 
 describe("Antigravity frontmatter & stub validation", () => {
-  it("parses disallowedTools from inline array or comma-separated YAML", () => {
+  it("parses tools and disallowedTools from inline array or comma-separated YAML", () => {
+    expect(
+      parseAntigravityTools(
+        "---\nname: be\ntools: [read_file, write_file, edit_file, run_command]\n---\n",
+      ),
+    ).toEqual(["read_file", "write_file", "edit_file", "run_command"]);
+    expect(parseAntigravityTools("---\nname: be\ntools: read_file, run_command\n---\n")).toEqual([
+      "read_file",
+      "run_command",
+    ]);
+    expect(parseAntigravityTools("---\nname: be\n---\n")).toBeNull();
+
     expect(
       parseAntigravityDisallowedTools(
-        "---\nname: reviewer\ndisallowedTools: [write_file, edit_file]\n---\n",
+        "---\nname: reviewer\ndisallowedTools: [write_file, edit_file, run_command]\n---\n",
       ),
-    ).toEqual(["write_file", "edit_file"]);
+    ).toEqual(["write_file", "edit_file", "run_command"]);
     expect(
       parseAntigravityDisallowedTools(
         "---\nname: reviewer\ndisallowedTools: write_file, edit_file\n---\n",
@@ -166,13 +178,16 @@ describe("Antigravity frontmatter & stub validation", () => {
     expect(check?.hint).toContain("be.md: name");
     expect(check?.hint).toContain("be.md: subagent: true");
     expect(check?.hint).toContain("be.md: mainAgent: false");
-    expect(check?.hint).toContain("reviewer.md: disallowedTools kurang edit_file");
+    expect(check?.hint).toContain("be.md: inheritMcp");
+    expect(check?.hint).toContain("be.md: tools (write_file, edit_file, run_command) tidak ada");
+    expect(check?.hint).toContain("be.md: commandExecutionPolicy");
+    expect(check?.hint).toContain("reviewer.md: disallowedTools kurang edit_file, run_command");
     expect(check?.hint).toContain(
-      "architect.md: disallowedTools (write_file, edit_file) tidak ada",
+      "architect.md: disallowedTools (write_file, edit_file, run_command) tidak ada",
     );
   });
 
-  it("validates single stub frontmatter directly", () => {
+  it("validates single stub frontmatter directly including coding tool access and read-verify guardrails", () => {
     const issues = validateAntigravityStubFrontmatter(
       ".agents/agents/be.md",
       "---\nname: be\n---\n",
@@ -187,6 +202,49 @@ describe("Antigravity frontmatter & stub validation", () => {
       ".agents/agents/be.md: model",
       ".agents/agents/be.md: subagent: true",
       ".agents/agents/be.md: mainAgent: false",
+      ".agents/agents/be.md: inheritMcp",
+      ".agents/agents/be.md: tools (write_file, edit_file, run_command) tidak ada",
+      ".agents/agents/be.md: commandExecutionPolicy",
+    ]);
+
+    const partialCoding = validateAntigravityStubFrontmatter(
+      ".agents/agents/be.md",
+      [
+        "---",
+        "name: be",
+        "description: Backend",
+        "model: inherit",
+        "subagent: true",
+        "mainAgent: false",
+        "tools: [read_file]",
+        "inheritMcp: true",
+        "commandExecutionPolicy: auto",
+        "---",
+      ].join("\n"),
+      { alias: "be", role: "backend", isOrchestrator: false },
+    );
+    expect(partialCoding).toEqual([
+      ".agents/agents/be.md: tools kurang write_file, edit_file, run_command",
+    ]);
+
+    const forbiddenReadVerify = validateAntigravityStubFrontmatter(
+      ".agents/agents/reviewer.md",
+      [
+        "---",
+        "name: reviewer",
+        "description: Reviewer",
+        "model: inherit",
+        "subagent: true",
+        "mainAgent: false",
+        "tools: [read_file, run_command]",
+        "inheritMcp: true",
+        "disallowedTools: [write_file, edit_file, run_command]",
+        "---",
+      ].join("\n"),
+      { alias: "reviewer", role: "reviewer", isOrchestrator: false },
+    );
+    expect(forbiddenReadVerify).toEqual([
+      ".agents/agents/reviewer.md: tools tidak boleh memuat run_command",
     ]);
   });
 });

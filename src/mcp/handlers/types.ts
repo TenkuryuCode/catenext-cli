@@ -28,7 +28,7 @@ export type ReadyContext = Extract<ServerContext, { ok: true }>;
 export interface ServerOptions {
   version: string;
   /** Muat konteks saat tool pertama dipanggil, agar server bisa memberi pesan bila belum init. */
-  context: () => Promise<ServerContext>;
+  context: (clientRoots?: readonly string[]) => Promise<ServerContext>;
   log?: (message: string) => void;
   /** Filter tool MCP berdasarkan peran: orchestrator atau worker (default: semua tool). */
   role?: McpRole;
@@ -40,6 +40,10 @@ export interface ServerOptions {
   onToolMetric?: (metric: McpToolMetric) => void;
   /** Override 300s server-to-client elicitation request timeout (ms, primarily for tests). */
   elicitationTimeoutMs?: number;
+  /** Override 5s server-to-client `roots/list` request timeout (ms, primarily for tests). */
+  rootsTimeoutMs?: number;
+  /** Optional notification hook invoked when client MCP roots are refreshed. */
+  onRootsChanged?: (roots: readonly string[]) => void;
 }
 
 export interface ResourceLinkContent {
@@ -96,6 +100,14 @@ export interface McpPromptMessage {
 export interface GetPromptResult {
   description?: string;
   messages: McpPromptMessage[];
+}
+
+export interface McpCompletionResult {
+  completion: {
+    values: string[];
+    total?: number;
+    hasMore?: boolean;
+  };
 }
 
 export type HandlerResult<T> =

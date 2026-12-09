@@ -93,6 +93,10 @@ export const GetProjectContextOutput = z.object({
   workspace_roots: z.array(WorkspaceRootSchema).max(20).optional(),
   /** Session locale preference from session_prefs (when configured). */
   locale: z.string().optional(),
+  /** Active repository root path served by this MCP session (for workspace mismatch detection). */
+  repo_root: z.string().min(1).optional(),
+  /** Active repository name served by this MCP session (for workspace mismatch detection). */
+  repo_name: RepoNameSchema.optional(),
   /** Optional host IDE/CLI runtime context detected from --platform or MCP clientInfo. */
   runtime: RuntimeContextSchema.optional(),
 });

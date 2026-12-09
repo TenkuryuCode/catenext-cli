@@ -1,9 +1,12 @@
 import {
+  CatenextConfigSchema,
   estimateTokens,
   isMcpCrudTool,
   MCP_CRUD_TOOLS,
   MCP_TOOL_NAMES,
   MCP_TOOLS,
+  type McpConfig,
+  McpConfigSchema,
 } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -12,6 +15,7 @@ import {
   compactJsonSchema,
   decodeToolsCursor,
   encodeToolsCursor,
+  MCP_MODULE_TOOLS,
   MCP_ROLES,
   mcpCompactEnabled,
   mcpCrudEnabled,
@@ -20,6 +24,7 @@ import {
   TOOL_ANNOTATIONS,
   TOOL_DESCRIPTIONS,
   TOOLS_LIST_PAGE_BUDGET,
+  toolsCursorScope,
   toolsForRole,
   toolsListPageBudget,
   zodToCompactJsonSchema,
@@ -377,5 +382,226 @@ describe("tools/list cursor pagination", () => {
     expect(
       decodeToolsCursor(encodeToolsCursor("all+crud", 1), "all", tools.length),
     ).toBeUndefined();
+  });
+});
+
+describe("McpConfigSchema & dynamic tool filtering", () => {
+  it("validates strict McpConfigSchema and stays backward-compatible when omitted", () => {
+    const baseCfg = CatenextConfigSchema.parse({
+      schema_version: 2,
+      project_id: "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+      repo_name: "demo",
+    });
+    expect(baseCfg.mcp).toBeUndefined();
+
+    const validMcp = McpConfigSchema.parse({
+      profile: "code-intel",
+      root_strategy: "client_roots",
+      compact: "always",
+      modules: {
+        graph: true,
+        docs: true,
+        review: false,
+        worktree: false,
+        personas: false,
+        skills: true,
+      },
+      include_tools: ["session_brief"],
+      exclude_tools: ["find_files"],
+    });
+    expect(validMcp.profile).toBe("code-intel");
+    expect(validMcp.root_strategy).toBe("client_roots");
+    expect(validMcp.compact).toBe("always");
+
+    // Strict rejection of unknown keys and invalid enum/tool values
+    expect(McpConfigSchema.safeParse({ unknown_key: true }).success).toBe(false);
+    expect(McpConfigSchema.safeParse({ modules: { unknown_mod: true } }).success).toBe(false);
+    expect(McpConfigSchema.safeParse({ profile: "invalid" }).success).toBe(false);
+    expect(McpConfigSchema.safeParse({ root_strategy: "invalid" }).success).toBe(false);
+    expect(McpConfigSchema.safeParse({ compact: "never" }).success).toBe(false);
+    expect(McpConfigSchema.safeParse({ include_tools: ["Bad-Tool!"] }).success).toBe(false);
+  });
+
+  it("filters ROLE_TOOLS by profile, modules, include_tools, and exclude_tools", () => {
+    const minimalOrch = toolsForRole("orchestrator", false, { profile: "minimal" });
+    expect(minimalOrch).toContain("session_brief");
+    expect(minimalOrch).toContain("create_tasks");
+    expect(minimalOrch).toContain("manage_task");
+    for (const tool of MCP_MODULE_TOOLS.graph) expect(minimalOrch).not.toContain(tool);
+    for (const tool of MCP_MODULE_TOOLS.personas) expect(minimalOrch).not.toContain(tool);
+
+    // Re-enabling a module on top of minimal profile restores only role-allowed tools in that module
+    const minimalPlusGraph = toolsForRole("orchestrator", false, {
+      profile: "minimal",
+      modules: { graph: true },
+    });
+    for (const tool of MCP_MODULE_TOOLS.graph) expect(minimalPlusGraph).toContain(tool);
+
+    // Disabling modules on standard profile removes those module tools
+    const noGraphOrReview = toolsForRole("orchestrator", false, {
+      profile: "standard",
+      modules: { graph: false, review: false, worktree: false },
+    });
+    for (const tool of MCP_MODULE_TOOLS.graph) expect(noGraphOrReview).not.toContain(tool);
+    expect(noGraphOrReview).not.toContain("review_pull_request");
+    expect(noGraphOrReview).not.toContain("worktree_status");
+    expect(noGraphOrReview).toContain("session_brief");
+
+    // code-intel profile focuses on graph + read-only context
+    const codeIntelWorker = toolsForRole("worker", false, { profile: "code-intel" });
+    for (const tool of MCP_MODULE_TOOLS.graph) expect(codeIntelWorker).toContain(tool);
+    expect(codeIntelWorker).toContain("get_project_context");
+    expect(codeIntelWorker).toContain("get_document");
+    expect(codeIntelWorker).not.toContain("claim_task");
+    expect(codeIntelWorker).not.toContain("complete_handoff");
+
+    // include_tools adds role-allowed tools; exclude_tools always wins
+    const fineTuned = toolsForRole("worker", false, {
+      profile: "code-intel",
+      include_tools: ["claim_task", "find_files"],
+      exclude_tools: ["find_files"],
+    });
+    expect(fineTuned).toContain("claim_task");
+    expect(fineTuned).not.toContain("find_files");
+  });
+
+  it("strictly preserves role boundaries and never exposes approval or unauthorized CRUD tools", () => {
+    const hostileConfig: McpConfig = {
+      profile: "full",
+      modules: {
+        graph: true,
+        docs: true,
+        review: true,
+        worktree: true,
+        personas: true,
+        skills: true,
+      },
+      include_tools: [
+        "approve",
+        "approve_task",
+        "approve_plan",
+        "manage_task",
+        "create_tasks",
+        "request_approval",
+        "update_task",
+        "cancel_task",
+        "claim_task",
+        "save_document",
+      ],
+    };
+
+    // Worker cannot gain orchestrator, CRUD, or approval tools
+    const workerTools = toolsForRole("worker", true, hostileConfig);
+    expect(workerTools).toEqual([...ROLE_TOOLS.worker]);
+    expect(workerTools).not.toContain("manage_task");
+    expect(workerTools).not.toContain("create_tasks");
+    expect(workerTools).not.toContain("request_approval");
+    expect(workerTools).not.toContain("update_task");
+    expect(workerTools).not.toContain("cancel_task");
+    expect(workerTools).not.toContain("approve_task");
+
+    // Reviewer cannot gain worker/orchestrator mutation, CRUD, or approval tools
+    const reviewerTools = toolsForRole("reviewer", true, hostileConfig);
+    expect(reviewerTools).toEqual([...ROLE_TOOLS.reviewer]);
+    expect(reviewerTools).not.toContain("claim_task");
+    expect(reviewerTools).not.toContain("save_document");
+    expect(reviewerTools).not.toContain("manage_task");
+    expect(reviewerTools).not.toContain("cancel_task");
+
+    // Orchestrator without allowCrud cannot gain CRUD or approval tools
+    const orchNoCrud = toolsForRole("orchestrator", false, hostileConfig);
+    expect(orchNoCrud).toEqual([...ROLE_TOOLS.orchestrator]);
+    for (const crud of MCP_CRUD_TOOLS) expect(orchNoCrud).not.toContain(crud);
+    expect(orchNoCrud).not.toContain("approve_task");
+
+    // manage_task schema in catalog STILL strips human approve actions even with hostile mcpConfig
+    const manageTask = buildMcpToolCatalog("orchestrator", false, hostileConfig).find(
+      (t) => t.name === "manage_task",
+    );
+    expect(manageTask).toBeDefined();
+    const schemaJson = JSON.stringify(manageTask?.inputSchema);
+    expect(schemaJson).not.toContain("approve_plan");
+    expect(schemaJson).not.toMatch(/"approve"/);
+  });
+
+  it("supports compact modes (auto, always, off) and binds pagination cursorScope to mcp config", () => {
+    expect(toolsListPageBudget(undefined, {}, { compact: "always" })).toBe(
+      TOOLS_LIST_PAGE_BUDGET.orchestrator,
+    );
+    expect(toolsListPageBudget("worker", {}, { compact: "always" })).toBe(
+      TOOLS_LIST_PAGE_BUDGET.worker,
+    );
+    expect(toolsListPageBudget("orchestrator", {}, { compact: "off" })).toBeUndefined();
+    expect(toolsListPageBudget("orchestrator", {}, { compact: "auto" })).toBe(
+      TOOLS_LIST_PAGE_BUDGET.orchestrator,
+    );
+    expect(
+      toolsListPageBudget("orchestrator", { CATENEXT_MCP_COMPACT: "0" }, { compact: "always" }),
+    ).toBeUndefined();
+
+    // Unfiltered or non-tool-filtering config preserves legacy cursor scope
+    expect(toolsCursorScope("worker", false)).toBe("worker");
+    expect(toolsCursorScope("worker", false, { compact: "always", root_strategy: "fixed" })).toBe(
+      "worker",
+    );
+
+    // Filtered config gets a deterministic scope hash; equivalent configs share scope
+    const cfgA: McpConfig = {
+      profile: "standard",
+      modules: { graph: false, docs: true },
+      exclude_tools: ["epic_run", "worktree_status"],
+    };
+    const cfgAEquivalent: McpConfig = {
+      profile: "standard",
+      modules: { docs: true, graph: false },
+      exclude_tools: ["worktree_status", "epic_run", "epic_run"],
+    };
+    const cfgB: McpConfig = {
+      profile: "standard",
+      modules: { graph: true, docs: false },
+    };
+    expect(toolsCursorScope("orchestrator", false, cfgA)).toBe(
+      toolsCursorScope("orchestrator", false, cfgAEquivalent),
+    );
+    expect(toolsCursorScope("orchestrator", false, cfgA)).not.toBe("orchestrator");
+    expect(toolsCursorScope("orchestrator", false, cfgA)).not.toBe(
+      toolsCursorScope("orchestrator", false, cfgB),
+    );
+
+    const catalogA = buildMcpToolCatalog("orchestrator", false, cfgA);
+    const firstPage = paginateToolsList(catalogA, {
+      maxBytes: 2048,
+      role: "orchestrator",
+      mcpConfig: cfgA,
+    });
+    expect(firstPage.ok).toBe(true);
+    if (!firstPage.ok || !firstPage.page.nextCursor) {
+      throw new Error("expected paginated nextCursor");
+    }
+
+    // Cursor works for same config, fails for unfiltered or different config
+    expect(
+      paginateToolsList(catalogA, {
+        cursor: firstPage.page.nextCursor,
+        maxBytes: 2048,
+        role: "orchestrator",
+        mcpConfig: cfgAEquivalent,
+      }).ok,
+    ).toBe(true);
+    expect(
+      paginateToolsList(catalogA, {
+        cursor: firstPage.page.nextCursor,
+        maxBytes: 2048,
+        role: "orchestrator",
+      }).ok,
+    ).toBe(false);
+    expect(
+      paginateToolsList(buildMcpToolCatalog("orchestrator", false, cfgB), {
+        cursor: firstPage.page.nextCursor,
+        maxBytes: 2048,
+        role: "orchestrator",
+        mcpConfig: cfgB,
+      }).ok,
+    ).toBe(false);
   });
 });

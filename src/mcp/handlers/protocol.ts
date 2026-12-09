@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   JSONRPC_VERSION,
   type JsonRpcErrorResponse,
@@ -72,6 +74,9 @@ export interface ClientCapabilities {
     form?: { applyDefaults?: boolean };
     url?: Record<string, unknown>;
   };
+  roots?: {
+    listChanged?: boolean;
+  };
   [key: string]: unknown;
 }
 
@@ -82,6 +87,47 @@ export function extractClientCapabilities(params: unknown): ClientCapabilities |
 
 export function hasElicitationCapability(capabilities: ClientCapabilities | undefined): boolean {
   return Boolean(capabilities && isPlainObject(capabilities.elicitation));
+}
+
+export function hasRootsCapability(capabilities: ClientCapabilities | undefined): boolean {
+  return Boolean(capabilities && isPlainObject(capabilities.roots));
+}
+
+export function hasRootsListChangedCapability(
+  capabilities: ClientCapabilities | undefined,
+): boolean {
+  return Boolean(
+    capabilities && isPlainObject(capabilities.roots) && capabilities.roots.listChanged === true,
+  );
+}
+
+/**
+ * Parse an MCP `roots/list` response into deduplicated local filesystem paths.
+ * Only valid `file://` URIs without NUL bytes are accepted; invalid or non-file entries are skipped.
+ */
+export function parseRootsListResult(raw: unknown): string[] {
+  if (!isPlainObject(raw) || !Array.isArray(raw.roots)) return [];
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const item of raw.roots) {
+    if (!isPlainObject(item) || typeof item.uri !== "string") continue;
+    const uri = item.uri.trim();
+    if (!uri || uri.includes("\0")) continue;
+    try {
+      const url = new URL(uri);
+      if (url.protocol !== "file:") continue;
+      const fsPath = fileURLToPath(url);
+      if (!fsPath || fsPath.includes("\0")) continue;
+      const normalized = resolve(fsPath);
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        paths.push(normalized);
+      }
+    } catch {
+      /* Ignore malformed or unsupported file:// URIs */
+    }
+  }
+  return paths;
 }
 
 export function negotiateProtocolVersion(requested: unknown): {

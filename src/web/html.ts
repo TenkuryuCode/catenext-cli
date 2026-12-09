@@ -683,9 +683,38 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
 
     .form-field { display: flex; flex-direction: column; gap: 6px; }
     .form-field label { font-weight: 700; font-size: 13px; }
-    .form-field textarea { width: 100%; resize: vertical; }
+    .form-field textarea, .form-field input[type="text"], .form-field input[type="number"], .form-field select { width: 100%; }
+    .form-field textarea { resize: vertical; }
     .form-error { color: var(--danger); font-size: 12px; font-weight: 600; min-height: 18px; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .settings-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .hint-list {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .alert-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .alert-box.error { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
+    .alert-box.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
+    .alert-box.ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
 
     @media (forced-colors: active) {
       .panel-box, .item-card, .card-btn, .badge, dialog:modal, .side-nav {
@@ -747,6 +776,10 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       <button type="button" class="nav-btn" data-nav="logs">
         <span class="nav-label"><span aria-hidden="true">📜</span><span>Log Aktivitas</span></span>
         <span id="nav-count-logs" class="badge">0</span>
+      </button>
+      <button type="button" class="nav-btn" data-nav="settings">
+        <span class="nav-label"><span aria-hidden="true">⚙️</span><span>Pengaturan &amp; Health</span></span>
+        <span id="nav-health-badge" class="badge">…</span>
       </button>
     </nav>
 
@@ -909,6 +942,137 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           <tbody id="logs-tbody"></tbody>
         </table>
       </section>
+
+      <section id="view-settings" data-view="settings" class="hidden">
+        <div class="panel-box" style="margin-bottom:14px;">
+          <div class="section-head">
+            <h2>Status Kesehatan Proyek (Health)</h2>
+            <button id="settings-refresh-btn" type="button">Muat Ulang Health</button>
+          </div>
+          <div id="settings-health-summary" class="kpi-grid" style="margin-bottom:10px;"></div>
+          <div id="settings-health-hints"></div>
+        </div>
+
+        <div class="panel-box" style="margin-bottom:14px;">
+          <div class="section-head">
+            <h2>Preset Alur Kerja Cepat</h2>
+            <span class="muted">Isi otomatis form di bawah, lalu klik Pratinjau sebelum menyimpan.</span>
+          </div>
+          <div id="settings-presets" class="cards-grid"></div>
+        </div>
+
+        <div class="panel-box">
+          <div class="section-head">
+            <h2>Pengaturan .catenext/config.yaml (MCP, Isolation, Approval)</h2>
+            <span class="muted">Divalidasi via <code>CatenextConfigSchema</code> dengan pratinjau diff sebelum disimpan.</span>
+          </div>
+
+          <form id="settings-form" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="settings-grid">
+              <div class="item-card">
+                <h3 class="item-title">MCP Server</h3>
+                <div class="form-field">
+                  <label for="set-mcp-profile">MCP Profile</label>
+                  <select id="set-mcp-profile">
+                    <option value="minimal">minimal</option>
+                    <option value="standard">standard</option>
+                    <option value="full">full</option>
+                    <option value="code-intel">code-intel</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="set-mcp-root-strategy">Root Strategy</label>
+                  <select id="set-mcp-root-strategy">
+                    <option value="auto">auto</option>
+                    <option value="client_roots">client_roots</option>
+                    <option value="fixed">fixed</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="set-mcp-compact">Compact Mode</label>
+                  <select id="set-mcp-compact">
+                    <option value="auto">auto</option>
+                    <option value="always">always</option>
+                    <option value="off">off</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Modul MCP Aktif</label>
+                  <div class="settings-checks">
+                    <label class="toggle-pill"><input id="set-mod-graph" type="checkbox" checked /><span>graph</span></label>
+                    <label class="toggle-pill"><input id="set-mod-docs" type="checkbox" checked /><span>docs</span></label>
+                    <label class="toggle-pill"><input id="set-mod-review" type="checkbox" checked /><span>review</span></label>
+                    <label class="toggle-pill"><input id="set-mod-worktree" type="checkbox" checked /><span>worktree</span></label>
+                    <label class="toggle-pill"><input id="set-mod-personas" type="checkbox" checked /><span>personas</span></label>
+                    <label class="toggle-pill"><input id="set-mod-skills" type="checkbox" checked /><span>skills</span></label>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="set-mcp-include">Include Tools (pisahkan koma, snake_case)</label>
+                  <input id="set-mcp-include" type="text" placeholder="contoh: session_brief, graph_impact" />
+                </div>
+                <div class="form-field">
+                  <label for="set-mcp-exclude">Exclude Tools (pisahkan koma, snake_case)</label>
+                  <input id="set-mcp-exclude" type="text" placeholder="contoh: review_pull_request" />
+                </div>
+              </div>
+
+              <div class="item-card">
+                <h3 class="item-title">Isolation</h3>
+                <div class="form-field">
+                  <label for="set-iso-mode">Isolation Mode</label>
+                  <select id="set-iso-mode">
+                    <option value="inplace">inplace (langsung di checkout)</option>
+                    <option value="epic">epic (1 worktree per epic)</option>
+                    <option value="task">task (worktree per task)</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="set-iso-max-parallel">Max Parallel (inplace, 1–8)</label>
+                  <input id="set-iso-max-parallel" type="number" min="1" max="8" value="2" />
+                </div>
+                <div class="form-field">
+                  <label for="set-iso-max-worktrees">Max Worktrees (1–32)</label>
+                  <input id="set-iso-max-worktrees" type="number" min="1" max="32" value="2" />
+                </div>
+                <label class="toggle-pill">
+                  <input id="set-iso-epic-branch" type="checkbox" checked />
+                  <span>Gunakan epic container branch (inplace)</span>
+                </label>
+              </div>
+
+              <div class="item-card">
+                <h3 class="item-title">Approval Gate</h3>
+                <div class="form-field">
+                  <label for="set-approval-mode">Approval Mode</label>
+                  <select id="set-approval-mode">
+                    <option value="terminal">terminal (default aman)</option>
+                    <option value="chat">chat (request_approval + fallback 1/2/3)</option>
+                  </select>
+                </div>
+                <div class="muted">
+                  Persetujuan <code>DRAFT → TODO</code> dan <code>NEEDS_REVIEW → DONE</code> selalu membutuhkan konfirmasi eksplisit manusia.
+                </div>
+              </div>
+            </div>
+
+            <div class="approval-actions">
+              <button id="settings-preview-btn" type="button" class="btn-primary">Pratinjau Perubahan</button>
+              <button id="settings-save-btn" type="button" class="btn-approve" disabled>Simpan ke config.yaml</button>
+            </div>
+
+            <div id="settings-errors" class="alert-box error hidden" role="alert"></div>
+            <div id="settings-warnings" class="alert-box warn hidden" role="status"></div>
+            <div id="settings-preview-box" class="hidden">
+              <div class="section-head" style="margin-bottom:6px;">
+                <h3>Pratinjau Diff (.catenext/config.yaml)</h3>
+                <span id="settings-preview-status" class="badge ready">Valid</span>
+              </div>
+              <pre id="settings-preview-diff"></pre>
+            </div>
+          </form>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -983,7 +1147,9 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       pollTimer: null,
       activeTaskDetailId: null,
       pendingRevise: null,
-      mutating: false
+      mutating: false,
+      settingsData: null,
+      settingsPreviewOk: false
     };
 
     function esc(v) {
@@ -1118,6 +1284,9 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       }
       for (const sec of document.querySelectorAll("main > section[data-view]")) {
         sec.classList.toggle("hidden", sec.getAttribute("data-view") !== menu);
+      }
+      if (menu === "settings") {
+        void loadSettings();
       }
     }
 
@@ -1493,6 +1662,217 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           ).join("");
     }
 
+    function parseToolList(raw) {
+      return String(raw || "")
+        .split(/[,\\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function readSettingsFormPayload() {
+      const includeTools = parseToolList(document.getElementById("set-mcp-include").value);
+      const excludeTools = parseToolList(document.getElementById("set-mcp-exclude").value);
+      const mcp = {
+        profile: document.getElementById("set-mcp-profile").value,
+        root_strategy: document.getElementById("set-mcp-root-strategy").value,
+        compact: document.getElementById("set-mcp-compact").value,
+        modules: {
+          graph: document.getElementById("set-mod-graph").checked,
+          docs: document.getElementById("set-mod-docs").checked,
+          review: document.getElementById("set-mod-review").checked,
+          worktree: document.getElementById("set-mod-worktree").checked,
+          personas: document.getElementById("set-mod-personas").checked,
+          skills: document.getElementById("set-mod-skills").checked
+        }
+      };
+      if (includeTools.length > 0) mcp.include_tools = includeTools;
+      if (excludeTools.length > 0) mcp.exclude_tools = excludeTools;
+
+      const maxParallel = Number(document.getElementById("set-iso-max-parallel").value);
+      const maxWorktrees = Number(document.getElementById("set-iso-max-worktrees").value);
+      return {
+        mcp,
+        isolation: {
+          mode: document.getElementById("set-iso-mode").value,
+          max_parallel: maxParallel,
+          max_worktrees: maxWorktrees,
+          epic_branch: document.getElementById("set-iso-epic-branch").checked
+        },
+        approval: {
+          mode: document.getElementById("set-approval-mode").value
+        }
+      };
+    }
+
+    function invalidateSettingsPreview() {
+      state.settingsPreviewOk = false;
+      const saveBtn = document.getElementById("settings-save-btn");
+      if (saveBtn) saveBtn.disabled = true;
+    }
+
+    function populateSettingsForm(settings) {
+      if (!settings) return;
+      document.getElementById("set-mcp-profile").value = settings.mcp.profile || "standard";
+      document.getElementById("set-mcp-root-strategy").value = settings.mcp.root_strategy || "auto";
+      document.getElementById("set-mcp-compact").value = settings.mcp.compact || "auto";
+      const mods = settings.mcp.modules || {};
+      document.getElementById("set-mod-graph").checked = mods.graph !== false;
+      document.getElementById("set-mod-docs").checked = mods.docs !== false;
+      document.getElementById("set-mod-review").checked = mods.review !== false;
+      document.getElementById("set-mod-worktree").checked = mods.worktree !== false;
+      document.getElementById("set-mod-personas").checked = mods.personas !== false;
+      document.getElementById("set-mod-skills").checked = mods.skills !== false;
+      document.getElementById("set-mcp-include").value = (settings.mcp.include_tools || []).join(", ");
+      document.getElementById("set-mcp-exclude").value = (settings.mcp.exclude_tools || []).join(", ");
+
+      document.getElementById("set-iso-mode").value = settings.isolation.mode || "inplace";
+      document.getElementById("set-iso-max-parallel").value = String(settings.isolation.max_parallel ?? 2);
+      document.getElementById("set-iso-max-worktrees").value = String(settings.isolation.max_worktrees ?? 2);
+      document.getElementById("set-iso-epic-branch").checked = settings.isolation.epic_branch !== false;
+
+      document.getElementById("set-approval-mode").value = settings.approval.mode || "terminal";
+      invalidateSettingsPreview();
+    }
+
+    function renderSettingsView() {
+      const data = state.settingsData;
+      if (!data) return;
+      const h = data.health || {};
+      const badge = document.getElementById("nav-health-badge");
+      if (badge) {
+        badge.textContent = h.status === "ok" ? "OK" : h.status === "warn" ? "WARN" : "ERR";
+        badge.className = "badge " + (h.status === "ok" ? "ready" : h.status === "warn" ? "stale" : "blocked");
+      }
+
+      const cards = [
+        { label: "Status Health", value: String(h.status || "-").toUpperCase() },
+        { label: "config.yaml", value: h.config_exists ? (h.config_valid ? "Valid" : "Invalid") : "Belum ada" },
+        { label: "Schema Version", value: "v" + String(h.schema_version ?? "-") + " / v" + String(h.supported_schema_version ?? "-") },
+        { label: "SQLite State", value: h.state_db_exists ? "Siap" : "Belum ada" },
+        { label: "Platforms", value: (h.platforms || []).join(", ") || "-" }
+      ];
+      document.getElementById("settings-health-summary").innerHTML = cards.map((c) =>
+        '<div class="kpi-card"><div class="kpi-value" style="font-size:15px;">' + esc(c.value) + '</div><div class="kpi-label">' + esc(c.label) + '</div></div>'
+      ).join("");
+
+      const hintsEl = document.getElementById("settings-health-hints");
+      const hints = h.hints || [];
+      if (hints.length === 0) {
+        hintsEl.innerHTML = '<div class="alert-box ok">✓ Semua pemeriksaan konfigurasi &amp; state sehat.</div>';
+      } else {
+        const cls = h.status === "error" ? "error" : "warn";
+        hintsEl.innerHTML =
+          '<div class="alert-box ' + cls + '"><strong>Saran Perbaikan:</strong><ul class="hint-list">' +
+          hints.map((msg) => '<li>' + esc(msg) + '</li>').join("") +
+          '</ul></div>';
+      }
+
+      const presetsEl = document.getElementById("settings-presets");
+      const presets = data.presets || [];
+      presetsEl.innerHTML = presets.map((p) =>
+        '<article class="item-card">' +
+          '<div class="section-head" style="margin-bottom:2px;">' +
+            '<h3 class="item-title">' + esc(p.label) + '</h3>' +
+            (p.recommended ? '<span class="badge ready">Pemula</span>' : '') +
+          '</div>' +
+          '<div class="muted">' + esc(p.description) + '</div>' +
+          '<div class="meta">' +
+            '<span class="badge">isolation=' + esc(p.isolation.mode) + '</span>' +
+            '<span class="badge">mcp=' + esc(p.mcp.profile) + '</span>' +
+            '<span class="badge">seed=' + esc(p.persona_seed) + '</span>' +
+          '</div>' +
+          '<div class="approval-actions">' +
+            '<button type="button" data-apply-preset="' + esc(p.id) + '">Gunakan Preset Ini</button>' +
+          '</div>' +
+        '</article>'
+      ).join("");
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await fetch("/api/settings");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        state.settingsData = await res.json();
+        renderSettingsView();
+        populateSettingsForm(state.settingsData.settings);
+      } catch {
+        showFeedback("error", "✕ Gagal memuat pengaturan & status health.");
+      }
+    }
+
+    async function runSettingsPreview() {
+      const errBox = document.getElementById("settings-errors");
+      const warnBox = document.getElementById("settings-warnings");
+      const prevBox = document.getElementById("settings-preview-box");
+      errBox.classList.add("hidden");
+      warnBox.classList.add("hidden");
+      prevBox.classList.add("hidden");
+      invalidateSettingsPreview();
+
+      try {
+        const res = await fetch("/api/settings/preview", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Catenext-Token": BOOT.csrfToken || ""
+          },
+          body: JSON.stringify(readSettingsFormPayload())
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.valid) {
+          const errs = data.errors || [{ path: "(config)", hint: (data.error && data.error.message) || "Konfigurasi tidak valid." }];
+          errBox.innerHTML = '<strong>Konfigurasi tidak valid:</strong><ul class="hint-list">' +
+            errs.map((e) => '<li><code>' + esc(e.path) + '</code>: ' + esc(e.hint || e.message) + '</li>').join("") +
+            '</ul>';
+          errBox.classList.remove("hidden");
+          return;
+        }
+        if (data.warnings && data.warnings.length > 0) {
+          warnBox.innerHTML = '<strong>Catatan:</strong><ul class="hint-list">' +
+            data.warnings.map((w) => '<li>' + esc(w) + '</li>').join("") +
+            '</ul>';
+          warnBox.classList.remove("hidden");
+        }
+        document.getElementById("settings-preview-diff").textContent = data.diff || "";
+        document.getElementById("settings-preview-status").textContent = data.changed ? "Valid · Ada perubahan" : "Valid · Tidak ada perubahan";
+        prevBox.classList.remove("hidden");
+        state.settingsPreviewOk = true;
+        document.getElementById("settings-save-btn").disabled = false;
+      } catch {
+        showFeedback("error", "✕ Gagal memvalidasi pratinjau pengaturan.");
+      }
+    }
+
+    async function saveSettings() {
+      if (!state.settingsPreviewOk) {
+        showFeedback("warn", "⚠ Klik Pratinjau Perubahan terlebih dahulu sebelum menyimpan.");
+        return;
+      }
+      try {
+        const res = await fetch("/api/settings/save", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Catenext-Token": BOOT.csrfToken || ""
+          },
+          body: JSON.stringify(readSettingsFormPayload())
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = (data.error && data.error.message) || "Gagal menyimpan pengaturan.";
+          showFeedback("error", "✕ " + msg);
+          return;
+        }
+        state.settingsData = data;
+        renderSettingsView();
+        populateSettingsForm(data.settings);
+        showFeedback("ok", "✓ Pengaturan berhasil disimpan ke .catenext/config.yaml.");
+        await fetchBoardOnce().catch(() => {});
+      } catch {
+        showFeedback("error", "✕ Kesalahan jaringan saat menyimpan .catenext/config.yaml.");
+      }
+    }
+
     function renderAll() {
       renderFiltersAndCounts();
       renderOverview();
@@ -1764,9 +2144,41 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
     });
     document.getElementById("refresh-btn").addEventListener("click", () => {
       fetchBoardOnce().catch(() => {});
+      if (state.activeMenu === "settings") void loadSettings();
     });
+    document.getElementById("settings-refresh-btn").addEventListener("click", () => {
+      void loadSettings();
+    });
+    document.getElementById("settings-preview-btn").addEventListener("click", () => {
+      void runSettingsPreview();
+    });
+    document.getElementById("settings-save-btn").addEventListener("click", () => {
+      void saveSettings();
+    });
+    document.getElementById("settings-form").addEventListener("input", invalidateSettingsPreview);
+    document.getElementById("settings-form").addEventListener("change", invalidateSettingsPreview);
 
     document.addEventListener("click", (e) => {
+      const presetBtn = e.target.closest("[data-apply-preset]");
+      if (presetBtn && state.settingsData && state.settingsData.presets) {
+        const pid = presetBtn.getAttribute("data-apply-preset");
+        const found = state.settingsData.presets.find((p) => p.id === pid);
+        if (found) {
+          populateSettingsForm({
+            mcp: {
+              ...state.settingsData.settings.mcp,
+              profile: found.mcp.profile,
+              root_strategy: found.mcp.root_strategy,
+              compact: found.mcp.compact
+            },
+            isolation: found.isolation,
+            approval: found.approval
+          });
+          showFeedback("ok", "✓ Preset " + found.label + " dimuat ke form. Klik Pratinjau Perubahan untuk melihat diff sebelum menyimpan.");
+        }
+        return;
+      }
+
       const navBtn = e.target.closest("[data-nav]");
       if (navBtn) {
         switchMenu(navBtn.getAttribute("data-nav"));

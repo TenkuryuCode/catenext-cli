@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import {
   isMcpCrudTool,
   ManageTaskAgentInput,
   MCP_CRUD_TOOLS,
   MCP_TOOL_NAMES,
   MCP_TOOLS,
+  type McpConfig,
+  type McpModuleName,
   type McpToolName,
 } from "@catenext/shared";
 import { z } from "zod";
@@ -234,15 +237,119 @@ export interface CompactMcpTool {
   annotations: McpToolAnnotations;
 }
 
+/** Tool groups controlled by `mcp.modules.*` toggles in `.catenext/config.yaml`. */
+export const MCP_MODULE_TOOLS: Record<McpModuleName, readonly McpToolName[]> = {
+  graph: [
+    "graph_neighbors",
+    "symbol_search",
+    "symbol_references",
+    "graph_summary",
+    "graph_impact",
+    "code_map",
+    "find_files",
+  ],
+  docs: ["get_document", "save_document", "archive_document", "restore_document", "search_context"],
+  review: ["review_pull_request"],
+  worktree: ["worktree_status"],
+  personas: ["list_personas", "upsert_persona", "remove_persona"],
+  skills: ["load_skill", "save_repo_skill"],
+};
+
+const MINIMAL_PROFILE_TOOLS = new Set<McpToolName>([
+  "session_brief",
+  "get_project_board",
+  "get_project_context",
+  "list_epics",
+  "create_epic",
+  "create_tasks",
+  "manage_task",
+  "request_approval",
+  "get_ready_tasks",
+  "claim_task",
+  "release_task",
+  "report_blocker",
+  "complete_handoff",
+  "get_document",
+  "search_context",
+  "review_pull_request",
+]);
+
+const CODE_INTEL_PROFILE_TOOLS = new Set<McpToolName>([
+  ...MCP_MODULE_TOOLS.graph,
+  "get_project_context",
+  "get_document",
+  "search_context",
+  "load_skill",
+  "session_brief",
+]);
+
 /** Only trusted launch options grant CRUD; role can narrow but never grant it. */
 export function mcpCrudEnabled(role?: McpRole, allowCrud = false): boolean {
   return allowCrud === true && role !== "worker" && role !== "reviewer";
 }
 
-export function toolsForRole(role?: McpRole, allowCrud = false): McpToolName[] {
+/**
+ * Resolve exposed MCP tools for a role, optional CRUD launch flag, and optional `mcp:` config.
+ * Role boundaries and launch-time CRUD gates are hard ceilings: `mcpConfig` can narrow or
+ * selectively re-enable within the role's allowed set, but can never broaden beyond it or
+ * expose human-only approval actions.
+ */
+export function toolsForRole(
+  role?: McpRole,
+  allowCrud = false,
+  mcpConfig?: McpConfig,
+): McpToolName[] {
   const enabled = mcpCrudEnabled(role, allowCrud);
-  if (!role) return MCP_TOOL_NAMES.filter((name) => enabled || !isMcpCrudTool(name));
-  return enabled ? [...ROLE_TOOLS[role], ...MCP_CRUD_TOOLS] : [...ROLE_TOOLS[role]];
+  const roleAllowed = !role
+    ? MCP_TOOL_NAMES.filter((name) => enabled || !isMcpCrudTool(name))
+    : enabled
+      ? [...ROLE_TOOLS[role], ...MCP_CRUD_TOOLS]
+      : [...ROLE_TOOLS[role]];
+  if (!mcpConfig) return roleAllowed;
+
+  const roleAllowedSet = new Set<McpToolName>(roleAllowed);
+  let active: Set<McpToolName>;
+  switch (mcpConfig.profile) {
+    case "minimal":
+      active = new Set(roleAllowed.filter((name) => MINIMAL_PROFILE_TOOLS.has(name)));
+      break;
+    case "code-intel":
+      active = new Set(roleAllowed.filter((name) => CODE_INTEL_PROFILE_TOOLS.has(name)));
+      break;
+    default:
+      active = new Set(roleAllowed);
+      break;
+  }
+
+  if (mcpConfig.modules) {
+    for (const [mod, toggle] of Object.entries(mcpConfig.modules)) {
+      const modTools = MCP_MODULE_TOOLS[mod as McpModuleName];
+      if (!modTools) continue;
+      if (toggle === false) {
+        for (const name of modTools) active.delete(name);
+      } else if (toggle === true) {
+        for (const name of modTools) {
+          if (roleAllowedSet.has(name)) active.add(name);
+        }
+      }
+    }
+  }
+
+  if (mcpConfig.include_tools) {
+    for (const name of mcpConfig.include_tools) {
+      if (roleAllowedSet.has(name as McpToolName)) {
+        active.add(name as McpToolName);
+      }
+    }
+  }
+
+  if (mcpConfig.exclude_tools) {
+    for (const name of mcpConfig.exclude_tools) {
+      active.delete(name as McpToolName);
+    }
+  }
+
+  return roleAllowed.filter((name) => active.has(name));
 }
 
 function stripSchemaNode(value: unknown, isRoot = false): unknown {
@@ -278,8 +385,12 @@ export function zodToCompactJsonSchema(schema: z.ZodType): CompactToolInputSchem
   return compactJsonSchema(raw);
 }
 
-export function buildMcpToolCatalog(role?: McpRole, allowCrud = false): CompactMcpTool[] {
-  return toolsForRole(role, allowCrud).map((name) => ({
+export function buildMcpToolCatalog(
+  role?: McpRole,
+  allowCrud = false,
+  mcpConfig?: McpConfig,
+): CompactMcpTool[] {
+  return toolsForRole(role, allowCrud, mcpConfig).map((name) => ({
     name,
     description: TOOL_DESCRIPTIONS[name],
     inputSchema: zodToCompactJsonSchema(
@@ -306,15 +417,61 @@ export function mcpCompactEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 export function toolsListPageBudget(
   role: McpRole | undefined,
   env: NodeJS.ProcessEnv = process.env,
+  mcpConfig?: McpConfig,
 ): number | undefined {
-  if (!role || !mcpCompactEnabled(env)) return undefined;
+  if (!mcpCompactEnabled(env)) return undefined;
+  const compact = mcpConfig?.compact ?? "auto";
+  if (compact === "off") return undefined;
+  if (compact === "always") {
+    return role ? TOOLS_LIST_PAGE_BUDGET[role] : TOOLS_LIST_PAGE_BUDGET.orchestrator;
+  }
+  if (!role) return undefined;
   return TOOLS_LIST_PAGE_BUDGET[role];
 }
 
 const CURSOR_PREFIX = "catenext-tools-v1";
 
-function cursorScope(role: McpRole | undefined, allowCrud: boolean): string {
-  return `${role ?? "all"}${mcpCrudEnabled(role, allowCrud) ? "+crud" : ""}`;
+function mcpFilterFingerprint(mcpConfig?: McpConfig): string | undefined {
+  if (!mcpConfig) return undefined;
+  const profile = mcpConfig.profile;
+  const modules = mcpConfig.modules
+    ? Object.keys(mcpConfig.modules)
+        .sort()
+        .filter((k) => mcpConfig.modules?.[k as McpModuleName] !== undefined)
+        .map((k) => [k, mcpConfig.modules?.[k as McpModuleName]])
+    : [];
+  const includeTools = [...new Set(mcpConfig.include_tools ?? [])].sort();
+  const excludeTools = [...new Set(mcpConfig.exclude_tools ?? [])].sort();
+  if (
+    profile === undefined &&
+    modules.length === 0 &&
+    includeTools.length === 0 &&
+    excludeTools.length === 0
+  ) {
+    return undefined;
+  }
+  const canonical = JSON.stringify({
+    profile: profile ?? "standard",
+    modules,
+    include_tools: includeTools,
+    exclude_tools: excludeTools,
+  });
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+}
+
+/** Stable cursor scope binding pagination tokens to role, CRUD gate, and MCP filter config. */
+export function toolsCursorScope(
+  role: McpRole | undefined,
+  allowCrud = false,
+  mcpConfig?: McpConfig,
+): string {
+  const base = `${role ?? "all"}${mcpCrudEnabled(role, allowCrud) ? "+crud" : ""}`;
+  const fingerprint = mcpFilterFingerprint(mcpConfig);
+  return fingerprint ? `${base}+cfg-${fingerprint}` : base;
+}
+
+function cursorScope(role: McpRole | undefined, allowCrud: boolean, mcpConfig?: McpConfig): string {
+  return toolsCursorScope(role, allowCrud, mcpConfig);
 }
 
 export function encodeToolsCursor(scope: string, offset: number): string {
@@ -348,9 +505,15 @@ export type ToolsListPageResult<T> = { ok: true; page: ToolsListPage<T> } | { ok
  */
 export function paginateToolsList<T extends { name: string }>(
   tools: readonly T[],
-  opts: { cursor?: unknown; maxBytes: number; role?: McpRole; allowCrud?: boolean },
+  opts: {
+    cursor?: unknown;
+    maxBytes: number;
+    role?: McpRole;
+    allowCrud?: boolean;
+    mcpConfig?: McpConfig;
+  },
 ): ToolsListPageResult<T> {
-  const scope = cursorScope(opts.role, opts.allowCrud === true);
+  const scope = cursorScope(opts.role, opts.allowCrud === true, opts.mcpConfig);
   let start = 0;
   if (opts.cursor !== undefined) {
     if (typeof opts.cursor !== "string") return { ok: false };

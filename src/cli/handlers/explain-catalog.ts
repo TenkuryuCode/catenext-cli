@@ -707,6 +707,19 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     ],
   },
   {
+    key: "invalid_config",
+    title: "invalid_config",
+    category: "error",
+    summary: "Konfigurasi `.catenext/config.yaml` tidak lolos validasi skema.",
+    explanation:
+      "Satu atau lebih field pada `.catenext/config.yaml` (misalnya blok `mcp`, `isolation`, `approval`, atau `lease`) memiliki nilai, tipe, atau nama properti yang tidak dikenali oleh `CatenextConfigSchema`.",
+    steps: [
+      "Periksa pesan validasi untuk melihat path field yang salah dan nilai yang diperbolehkan.",
+      "Gunakan `catenext ui` (tab Pengaturan & Health) untuk pratinjau diff atau `catenext doctor` untuk mendiagnosis masalah konfigurasi.",
+    ],
+    related: ["invalid_state_file", "isolation"],
+  },
+  {
     key: "session_busy",
     title: "session_busy",
     category: "error",

@@ -2,6 +2,9 @@ import {
   resolveInplaceEpicBranch,
   resolveIsolationMode,
   resolveMaxParallel,
+  resolveMcpCompactMode,
+  resolveMcpProfile,
+  resolveMcpRootStrategy,
 } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../core/config.js";
@@ -37,6 +40,7 @@ describe("config-file optional commented options", () => {
     expect(fresh).toContain("# layout: polyrepo");
     expect(fresh).toContain("# state_file:");
     expect(fresh).toContain("# embeddings:");
+    expect(fresh).toContain("# mcp:");
     expect(fresh).toContain("# overrides:");
 
     // Running sync/init again must be a no-op
@@ -138,6 +142,45 @@ describe("config-file optional commented options", () => {
     expect(resolveIsolationMode(parsed)).toBe("inplace");
     expect(resolveMaxParallel(parsed)).toBe(2);
     expect(resolveInplaceEpicBranch(parsed)).toBe(true);
+    expect(resolveMcpProfile(parsed)).toBe("standard");
+    expect(resolveMcpRootStrategy(parsed)).toBe("auto");
+    expect(resolveMcpCompactMode(parsed)).toBe("auto");
+    expect(ensureOptionalConfigComments(rendered)).toBe(rendered);
+  });
+
+  it("renders, preserves, and parses explicit mcp config without duplicating comments", () => {
+    const rendered = renderNewConfig({
+      project_id: "00000000-0000-4000-8000-000000000000",
+      project_name: "demo",
+      repo_name: "demo",
+      stack: ["node", "typescript"],
+      platforms: ["cursor"],
+      mcp: {
+        profile: "code-intel",
+        root_strategy: "client_roots",
+        compact: "always",
+        modules: {
+          graph: true,
+          review: false,
+        },
+        exclude_tools: ["find_files"],
+      },
+    });
+    expect(rendered).not.toContain("# mcp:");
+    const parsed = parseConfig(rendered);
+    expect(parsed.mcp).toEqual({
+      profile: "code-intel",
+      root_strategy: "client_roots",
+      compact: "always",
+      modules: {
+        graph: true,
+        review: false,
+      },
+      exclude_tools: ["find_files"],
+    });
+    expect(resolveMcpProfile(parsed)).toBe("code-intel");
+    expect(resolveMcpRootStrategy(parsed)).toBe("client_roots");
+    expect(resolveMcpCompactMode(parsed)).toBe("always");
     expect(ensureOptionalConfigComments(rendered)).toBe(rendered);
   });
 });

@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions through v0.26.4](#9-upgrading-from-earlier-versions-through-v0264)
+9. [Upgrading from earlier versions through v0.26.5](#9-upgrading-from-earlier-versions-through-v0265)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.26.4`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.26.5`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -283,7 +283,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.26.4)
+### How one feature goes from idea to `main` (v0.26.5)
 
 ```text
 1. You ask for a feature in chat
@@ -325,7 +325,14 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions through v0.26.4
+## 9. Upgrading from earlier versions through v0.26.5
+
+### What changed in `0.26.5` (and since `0.26.4`)
+
+- **Automatic multi-project switching (MCP `roots/list` & `--root auto`):** Catenext can now follow the active project folder reported by your AI app (with a bounded 4-root LRU cache and fail-closed `--root auto` checks), while keeping fixed `--root` configs working as before.
+- **Flexible `mcp:` config & custom repo prompts:** customize which MCP tools are exposed via `.catenext/config.yaml` (`profile`, `modules`, `include_tools`/`exclude_tools`, `compact`) without ever weakening role or approval safety, add reusable project prompts in `.catenext/prompts/*.md`, and get argument autocompletion via `completion/complete`.
+- **Easier onboarding (`catenext start --preset` & `catenext ui` Settings/Health):** pick a workflow preset (`solo`, `team`, or `strict`) in `catenext start`, copy the ready-to-paste *First Task Prompt*, or inspect/edit settings with a live diff preview in the new **Settings & Health** tab of `catenext ui`.
+- **Antigravity coding subagent tools fix:** generated Antigravity coding stubs (`be`, `fe`, etc.) now explicitly declare write/shell/MCP tools (`tools`, `inheritMcp: true`, `commandExecutionPolicy: auto`) while keeping read/verify personas locked to read-only.
 
 ### What changed in `0.26.4` (and since `0.26.3`)
 
@@ -470,7 +477,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
 - [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.4`, safe upgrade steps, and optional opt-ins.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.5`, safe upgrade steps, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

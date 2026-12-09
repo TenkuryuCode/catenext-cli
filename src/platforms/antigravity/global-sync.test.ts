@@ -99,6 +99,9 @@ describe("antigravity global paths & renderers", () => {
     expect(be).toContain("name: be");
     expect(be).toContain("subagent: true");
     expect(be).toContain("mainAgent: false");
+    expect(be).toContain("tools: [read_file, write_file, edit_file, run_command, send_message]");
+    expect(be).toContain("inheritMcp: true");
+    expect(be).toContain("commandExecutionPolicy: auto");
     expect(be).not.toContain("disallowedTools:");
     expect(be).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(be).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
@@ -110,13 +113,17 @@ describe("antigravity global paths & renderers", () => {
     expect(isManagedGlobalAgent(be, "persona")).toBe(true);
 
     const reviewer = renderGlobalAntigravityPersona(REVIEWER_PERSONA);
-    expect(reviewer).toContain("disallowedTools: [write_file, edit_file]");
+    expect(reviewer).toContain("inheritMcp: true");
+    expect(reviewer).toContain("disallowedTools: [write_file, edit_file, run_command]");
+    expect(reviewer).not.toContain("commandExecutionPolicy:");
     expect(reviewer).toContain("review_pull_request");
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
 
     const scribe = renderGlobalAntigravityPersona(SCRIBE_PERSONA);
-    expect(scribe).toContain("disallowedTools: [write_file, edit_file]");
+    expect(scribe).toContain("inheritMcp: true");
+    expect(scribe).toContain("disallowedTools: [write_file, edit_file, run_command]");
+    expect(scribe).not.toContain("commandExecutionPolicy:");
     expect(scribe).toContain("read/verify only");
   });
 
