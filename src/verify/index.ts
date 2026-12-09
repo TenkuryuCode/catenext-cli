@@ -27,6 +27,7 @@ import {
   WINDSURF_UNSUPPORTED,
 } from "../init/mcp-config.js";
 import { readRepoFile } from "../init/repo-files.js";
+import { verifyAntigravity } from "../platforms/antigravity/verify.js";
 import { verifyClaudeSettings } from "../platforms/claude-code/verify.js";
 import { APPROVAL_EVENTS, verifyApprovalState } from "./approval-state.js";
 import { inspectLocalSkills, inspectOnboardingArtifacts } from "./artifacts.js";
@@ -58,6 +59,11 @@ function win32AclLines(state: string, perm: StatePermissionOptions): CheckLine[]
   });
 }
 
+export interface VerifySetupOptions extends StatePermissionOptions {
+  /** Injectable home directory for global platform checks (tests never touch real `$HOME`). */
+  homeDir?: string;
+}
+
 /**
  * Verify local configuration and server launch mapping without starting any process
  * (on win32, the state ACL check runs `%SystemRoot%\System32\icacls.exe` and `whoami.exe` read-only).
@@ -66,7 +72,7 @@ export async function verifySetup(
   root: string,
   config: CatenextConfig,
   selected?: readonly PlatformId[],
-  options: StatePermissionOptions = {},
+  options: VerifySetupOptions = {},
 ): Promise<CheckLine[]> {
   const win32 = (options.platform ?? process.platform) === "win32";
   const platforms = selected ?? configuredPlatforms(config);
@@ -190,6 +196,10 @@ export async function verifySetup(
 
   if (platforms.includes("claude-code")) {
     lines.push(...(await verifyClaudeSettings(root)));
+  }
+
+  if (platforms.includes("antigravity")) {
+    lines.push(...(await verifyAntigravity(root, { homeDir: options.homeDir })));
   }
 
   lines.push(...artifactLines);

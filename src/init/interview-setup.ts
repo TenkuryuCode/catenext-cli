@@ -10,6 +10,29 @@ import {
   SUPPORTED_PLATFORMS,
 } from "@catenext/shared";
 import { z } from "zod";
+import {
+  type AntigravityGlobalAgentsInput,
+  type DiscoveredAntigravityGlobalAgent,
+  discoverAntigravityGlobalAgentsSync,
+} from "../platforms/antigravity/global-discovery.js";
+import {
+  ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR,
+  ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR,
+} from "../platforms/antigravity/paths.js";
+import {
+  type ClaudeGlobalAgentRecommendation,
+  type ClaudeGlobalDiscoveryResult,
+  discoverClaudeGlobalConfigSync,
+  recommendClaudeGlobalAgents,
+} from "../platforms/claude-code/global-discovery.js";
+import { CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR } from "../platforms/claude-code/paths.js";
+import {
+  discoverOpenCodeGlobalConfigSync,
+  type OpenCodeGlobalAgentRecommendation,
+  type OpenCodeGlobalDiscoveryResult,
+  recommendOpenCodeGlobalAgents,
+} from "../platforms/opencode/global-discovery.js";
+import { OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY } from "../platforms/opencode/paths.js";
 import { type WriteAdrDocumentResult, writeAdrDocument } from "../service/docs.js";
 import type { WorkflowContext } from "../service/types.js";
 import { MONOREPO_WORKSPACE_TOOLS } from "../workspace/layout.js";
@@ -37,6 +60,7 @@ export type InterviewSetupResult = {
   options: SetupOptionCard[];
   recommended_ids: string[];
   ask: string;
+  hint?: string;
 };
 
 const PLATFORM_WHY: Partial<Record<PlatformId, string>> = {
@@ -65,12 +89,283 @@ function detectPlatformHints(root: string): PlatformId[] {
   return hits;
 }
 
+export type AntigravityGlobalChoice = {
+  agents: boolean;
+  skills: boolean;
+};
+
+export type BuildInterviewSetupOptions = {
+  /** Pre-discovered Antigravity/Gemini global agents (avoids reading `$HOME` in unit tests). */
+  antigravityGlobalAgents?: AntigravityGlobalAgentsInput;
+  /** Injectable home directory for Antigravity/Gemini global agent discovery. */
+  antigravityHomeDir?: string;
+  /** Pre-discovered Claude Code global config/agents (avoids reading `$HOME` in unit tests). */
+  claudeGlobal?: ClaudeGlobalDiscoveryResult;
+  /** Injectable home directory for Claude Code global config/agents discovery. */
+  claudeHomeDir?: string;
+  /** Pre-discovered OpenCode global config/agents (avoids reading `$HOME` in unit tests). */
+  opencodeGlobal?: OpenCodeGlobalDiscoveryResult;
+  /** Injectable home directory for OpenCode global config/agents discovery. */
+  opencodeHomeDir?: string;
+  /** Shared injectable home directory fallback for global discovery (never reads real `$HOME`). */
+  homeDir?: string;
+};
+
+export type GlobalAgentStrategyChoice = "use_existing" | "create_new";
+
+function resolveInterviewGlobalAgents(
+  opts?: BuildInterviewSetupOptions,
+): readonly DiscoveredAntigravityGlobalAgent[] {
+  if (opts?.antigravityGlobalAgents !== undefined) {
+    return "agents" in opts.antigravityGlobalAgents
+      ? opts.antigravityGlobalAgents.agents
+      : opts.antigravityGlobalAgents;
+  }
+  const home = opts?.antigravityHomeDir ?? opts?.homeDir;
+  if (home !== undefined) {
+    return discoverAntigravityGlobalAgentsSync(home).agents;
+  }
+  return [];
+}
+
+function resolveInterviewClaudeGlobal(
+  opts?: BuildInterviewSetupOptions,
+): ClaudeGlobalDiscoveryResult | undefined {
+  if (opts?.claudeGlobal !== undefined) return opts.claudeGlobal;
+  const home = opts?.claudeHomeDir ?? opts?.homeDir;
+  if (home !== undefined) return discoverClaudeGlobalConfigSync(home);
+  return undefined;
+}
+
+function resolveInterviewOpenCodeGlobal(
+  opts?: BuildInterviewSetupOptions,
+): OpenCodeGlobalDiscoveryResult | undefined {
+  if (opts?.opencodeGlobal !== undefined) return opts.opencodeGlobal;
+  const home = opts?.opencodeHomeDir ?? opts?.homeDir;
+  if (home !== undefined) return discoverOpenCodeGlobalConfigSync(home);
+  return undefined;
+}
+
+function resolveClaudeRecommendation(
+  discovered: ClaudeGlobalDiscoveryResult | undefined,
+): ClaudeGlobalAgentRecommendation {
+  if (discovered) return recommendClaudeGlobalAgents(discovered);
+  return {
+    action: "create_new",
+    reason: `No global Claude Code agents found in ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}. Recommended: create new agents.`,
+    discoveredCount: 0,
+    agents: [],
+    hasGlobalConfig: false,
+  };
+}
+
+function resolveOpenCodeRecommendation(
+  discovered: OpenCodeGlobalDiscoveryResult | undefined,
+): OpenCodeGlobalAgentRecommendation {
+  if (discovered) return recommendOpenCodeGlobalAgents(discovered);
+  return {
+    action: "create_new",
+    reason: `No global OpenCode agents found in ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}. Recommended: create new agents.`,
+    discoveredCount: 0,
+    agents: [],
+    hasGlobalConfig: false,
+  };
+}
+
+/** Recommendation card for Claude Code global agents (`use_existing` vs `create_new`). */
+export function buildClaudeGlobalSetup(opts?: BuildInterviewSetupOptions): InterviewSetupResult {
+  const rec = resolveClaudeRecommendation(resolveInterviewClaudeGlobal(opts));
+  const aliases = rec.agents.map((a) => a.alias).join(", ");
+  const hasExisting = rec.action === "use_existing";
+  const modelNote = rec.defaultModel ? ` (default model: ${rec.defaultModel})` : "";
+  return {
+    step: "claude_global",
+    locale_hint: "follow_user",
+    recommended_ids: [rec.action],
+    ask: hasExisting
+      ? `Claude Code: ditemukan ${rec.discoveredCount} agent global (${aliases}) di ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}${modelNote}. Gunakan agents global yang sudah ada atau buat baru?`
+      : `Claude Code: belum ada agent global di ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}${modelNote}. Buat baru atau gunakan konfigurasi global yang ada?`,
+    hint: rec.reason,
+    options: [
+      {
+        id: "use_existing",
+        label: "Gunakan agents global yang sudah ada",
+        recommended: hasExisting,
+        why: hasExisting
+          ? `Terdeteksi ${rec.discoveredCount} agent global (${aliases}) di ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}; model/konfigurasi global dipakai sebagai default.`
+          : `Belum ada agent global di ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}.`,
+      },
+      {
+        id: "create_new",
+        label: "Buat baru",
+        recommended: !hasExisting,
+        why: hasExisting
+          ? "Buat stub agents baru di workspace .claude/agents/ (tetap bisa override per repo)."
+          : "Belum ada agent global; buat stub agents baru di workspace .claude/agents/.",
+      },
+    ],
+  };
+}
+
+/** Recommendation card for OpenCode global agents (`use_existing` vs `create_new`). */
+export function buildOpenCodeGlobalSetup(opts?: BuildInterviewSetupOptions): InterviewSetupResult {
+  const rec = resolveOpenCodeRecommendation(resolveInterviewOpenCodeGlobal(opts));
+  const aliases = rec.agents.map((a) => a.alias).join(", ");
+  const dirs = [...new Set(rec.agents.map((a) => a.sourceDisplayDir))].join(", ");
+  const location = dirs || OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY;
+  const hasExisting = rec.action === "use_existing";
+  const modelNote = rec.defaultModel ? ` (default model: ${rec.defaultModel})` : "";
+  return {
+    step: "opencode_global",
+    locale_hint: "follow_user",
+    recommended_ids: [rec.action],
+    ask: hasExisting
+      ? `OpenCode: ditemukan ${rec.discoveredCount} agent global (${aliases}) di ${location}${modelNote}. Gunakan agents global yang sudah ada atau buat baru?`
+      : `OpenCode: belum ada agent global di ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}${modelNote}. Buat baru atau gunakan konfigurasi global yang ada?`,
+    hint: rec.reason,
+    options: [
+      {
+        id: "use_existing",
+        label: "Gunakan agents global yang sudah ada",
+        recommended: hasExisting,
+        why: hasExisting
+          ? `Terdeteksi ${rec.discoveredCount} agent global (${aliases}) di ${location}; model/konfigurasi global dipakai sebagai default.`
+          : `Belum ada agent global di ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}.`,
+      },
+      {
+        id: "create_new",
+        label: "Buat baru",
+        recommended: !hasExisting,
+        why: hasExisting
+          ? "Buat stub agents baru di workspace .opencode/agents/ (tetap bisa override per repo)."
+          : "Belum ada agent global; buat stub agents baru di workspace .opencode/agents/.",
+      },
+    ],
+  };
+}
+
+export function parseGlobalAgentStrategyChoice(raw: string): GlobalAgentStrategyChoice | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === "use_existing" ||
+    normalized === "existing" ||
+    normalized === "reuse" ||
+    normalized === "gunakan" ||
+    normalized === "1"
+  ) {
+    return "use_existing";
+  }
+  if (
+    normalized === "create_new" ||
+    normalized === "new" ||
+    normalized === "create" ||
+    normalized === "baru" ||
+    normalized === "buat" ||
+    normalized === "2"
+  ) {
+    return "create_new";
+  }
+  return undefined;
+}
+
+/** Optional opt-in setup card for Antigravity global agents & skills (~/.gemini/config/). */
+export function buildAntigravityGlobalSetup(
+  opts?: BuildInterviewSetupOptions,
+): InterviewSetupResult {
+  const globalAgents = resolveInterviewGlobalAgents(opts);
+  const discoveredNote = globalAgents.length
+    ? ` Detected global agents (${globalAgents.map((a) => a.alias).join(", ")}) in ${[...new Set(globalAgents.map((a) => a.sourceDisplayDir))].join(", ")}: their config/models will be used by default unless overridden in workspace .agents/agents/.`
+    : "";
+  return {
+    step: "antigravity_global",
+    locale_hint: "follow_user",
+    recommended_ids: ["none"],
+    ask: `Optional (Antigravity): also install Catenext global agents (${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR}) or skills (${ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR})? Workspace .agents/agents/ is always kept as per-repo override.`,
+    hint: `Opt-in only: run \`catenext init --platform antigravity --global\` (or \`--global-agents\` / \`--global-skills\`), preview first with \`--dry-run\`.${discoveredNote}`,
+    options: [
+      {
+        id: "none",
+        label: "Workspace only (.agents/agents/)",
+        recommended: true,
+        why: "Default safe mode; keep all generated files inside this repo.",
+      },
+      {
+        id: "agents",
+        label: `Global agents (${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR}) + workspace override`,
+        recommended: false,
+        why: "Install project-agnostic global agent stubs; workspace .agents/agents/ still overrides per repo.",
+      },
+      {
+        id: "skills",
+        label: `Global skills (${ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR}) + workspace override`,
+        recommended: false,
+        why: "Install native Antigravity SKILL.md defaults globally; workspace .agents/agents/ stays generated.",
+      },
+      {
+        id: "both",
+        label: `Global agents & skills (${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR} + ${ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR})`,
+        recommended: false,
+        why: "Opt-in full global setup with Catenext safety markers; workspace .agents/agents/ stays generated.",
+      },
+    ],
+  };
+}
+
+export function parseAntigravityGlobalChoice(raw: string): AntigravityGlobalChoice | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === "none" ||
+    normalized === "no" ||
+    normalized === "skip" ||
+    normalized === "tidak"
+  ) {
+    return { agents: false, skills: false };
+  }
+  if (normalized === "agents" || normalized === "global-agents") {
+    return { agents: true, skills: false };
+  }
+  if (normalized === "skills" || normalized === "global-skills") {
+    return { agents: false, skills: true };
+  }
+  if (
+    normalized === "both" ||
+    normalized === "all" ||
+    normalized === "global" ||
+    normalized === "keduanya"
+  ) {
+    return { agents: true, skills: true };
+  }
+  return undefined;
+}
+
 /** Compact option cards for orchestrator / CLI interview. Never essays. */
 export function buildInterviewSetup(
   root: string,
-  step: "platform" | "personas" | "locale" | "isolation" | "work_style" = "platform",
+  step:
+    | "platform"
+    | "personas"
+    | "locale"
+    | "isolation"
+    | "work_style"
+    | "antigravity_global"
+    | "claude_global"
+    | "opencode_global" = "platform",
   stack: string[] = [],
+  opts?: BuildInterviewSetupOptions,
 ): InterviewSetupResult {
+  const globalAgents = resolveInterviewGlobalAgents(opts);
+  const claudeGlobal = resolveInterviewClaudeGlobal(opts);
+  const opencodeGlobal = resolveInterviewOpenCodeGlobal(opts);
+  if (step === "antigravity_global") {
+    return buildAntigravityGlobalSetup(opts);
+  }
+  if (step === "claude_global") {
+    return buildClaudeGlobalSetup(opts);
+  }
+  if (step === "opencode_global") {
+    return buildOpenCodeGlobalSetup(opts);
+  }
+
   if (step === "work_style") {
     return {
       step,
@@ -145,6 +440,37 @@ export function buildInterviewSetup(
   if (step === "personas") {
     const matched = recommendPersonaAliases(stack);
     const stackHint = stack.length ? stack.join(", ") : "unknown";
+    const globalNonOrch = globalAgents.filter((a) => !a.isOrchestrator);
+    const personaHints: string[] = [];
+    if (globalNonOrch.length) {
+      personaHints.push(
+        `Antigravity/Gemini global agents detected: ${globalNonOrch.map((a) => a.alias).join(", ")}. Their config/models will be inherited by default; workspace .agents/agents/ overrides per repo.`,
+      );
+    }
+    if (claudeGlobal) {
+      const rec = recommendClaudeGlobalAgents(claudeGlobal);
+      if (rec.discoveredCount > 0) {
+        personaHints.push(
+          `Claude Code global agents detected (${rec.agents.map((a) => a.alias).join(", ")}): recommended \`${rec.action}\` (use existing global agents).`,
+        );
+      } else {
+        personaHints.push(
+          `Claude Code global agents: none found in ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}; recommended \`${rec.action}\` (create new).`,
+        );
+      }
+    }
+    if (opencodeGlobal) {
+      const rec = recommendOpenCodeGlobalAgents(opencodeGlobal);
+      if (rec.discoveredCount > 0) {
+        personaHints.push(
+          `OpenCode global agents detected (${rec.agents.map((a) => a.alias).join(", ")}): recommended \`${rec.action}\` (use existing global agents).`,
+        );
+      } else {
+        personaHints.push(
+          `OpenCode global agents: none found in ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}; recommended \`${rec.action}\` (create new).`,
+        );
+      }
+    }
     return {
       step,
       locale_hint: "follow_user",
@@ -176,31 +502,78 @@ export function buildInterviewSetup(
       ],
       recommended_ids: ["matched"],
       ask: "Which persona seed should this project use?",
+      ...(personaHints.length ? { hint: personaHints.join(" ") } : {}),
     };
   }
 
   const detected = detectPlatformHints(root);
+  const detectedViaGlobal = globalAgents.length > 0 && !detected.includes("antigravity");
+  if (detectedViaGlobal) detected.push("antigravity");
+  const detectedViaClaudeGlobal =
+    Boolean(claudeGlobal?.hasGlobalConfig) && !detected.includes("claude-code");
+  if (detectedViaClaudeGlobal) detected.push("claude-code");
+  const detectedViaOpenCodeGlobal =
+    Boolean(opencodeGlobal?.hasGlobalConfig) && !detected.includes("opencode");
+  if (detectedViaOpenCodeGlobal) detected.push("opencode");
   const recommended = detected.length
     ? detected.filter((id) => id !== "windsurf")
     : [...DEFAULT_PLATFORMS];
+  const claudeRec = claudeGlobal ? recommendClaudeGlobalAgents(claudeGlobal) : undefined;
+  const opencodeRec = opencodeGlobal ? recommendOpenCodeGlobalAgents(opencodeGlobal) : undefined;
   const options: SetupOptionCard[] = [...new Set([...detected, ...SUPPORTED_PLATFORMS])]
     .filter((id) => id !== "windsurf")
     .map((id) => ({
       id,
       label: id,
       recommended: recommended.includes(id),
-      why: detected.includes(id)
-        ? (PLATFORM_WHY[id] ?? "Detected in this checkout.")
-        : recommended.includes(id)
-          ? "Common default for this CLI."
-          : "Optional platform.",
+      why:
+        id === "antigravity" && detectedViaGlobal
+          ? `Detected global Antigravity/Gemini agents (${globalAgents.map((a) => a.alias).join(", ")}).`
+          : id === "claude-code" && detectedViaClaudeGlobal && claudeRec
+            ? claudeRec.discoveredCount > 0
+              ? `Detected global Claude Code agents (${claudeRec.agents.map((a) => a.alias).join(", ")}) — recommended: use_existing.`
+              : `Detected global Claude Code settings (${claudeGlobal?.settingsDisplayPath ?? "~/.claude/settings.json"}) — recommended: create_new.`
+            : id === "opencode" && detectedViaOpenCodeGlobal && opencodeRec
+              ? opencodeRec.discoveredCount > 0
+                ? `Detected global OpenCode agents (${opencodeRec.agents.map((a) => a.alias).join(", ")}) — recommended: use_existing.`
+                : `Detected global OpenCode config (${opencodeGlobal?.activeConfigDisplayPath ?? OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}) — recommended: create_new.`
+              : detected.includes(id)
+                ? (PLATFORM_WHY[id] ?? "Detected in this checkout.")
+                : recommended.includes(id)
+                  ? "Common default for this CLI."
+                  : "Optional platform.",
     }));
+  const platformHints: string[] = [];
+  if (detected.includes("antigravity")) {
+    const globalDetectedHint = globalAgents.length
+      ? ` Global user agents found (${globalAgents.map((a) => a.alias).join(", ")}) in ${[...new Set(globalAgents.map((a) => a.sourceDisplayDir))].join(", ")} will be used as defaults.`
+      : "";
+    platformHints.push(
+      `Antigravity detected: workspace .agents/agents/ is always generated.${globalDetectedHint} Optional opt-in global setup (${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR} & ${ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR}) is available via --global, --global-agents, or --global-skills (supports --dry-run).`,
+    );
+  }
+  if (claudeRec && (detected.includes("claude-code") || claudeRec.discoveredCount > 0)) {
+    platformHints.push(
+      claudeRec.discoveredCount > 0
+        ? `Claude Code global agents (${claudeRec.agents.map((a) => a.alias).join(", ")}) in ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}: recommended \`use_existing\` (or \`create_new\` for fresh workspace stubs).`
+        : `Claude Code: no global agents in ${CLAUDE_GLOBAL_AGENTS_DISPLAY_DIR}; recommended \`create_new\`.`,
+    );
+  }
+  if (opencodeRec && (detected.includes("opencode") || opencodeRec.discoveredCount > 0)) {
+    const ocDirs = [...new Set(opencodeRec.agents.map((a) => a.sourceDisplayDir))].join(", ");
+    platformHints.push(
+      opencodeRec.discoveredCount > 0
+        ? `OpenCode global agents (${opencodeRec.agents.map((a) => a.alias).join(", ")}) in ${ocDirs}: recommended \`use_existing\` (or \`create_new\` for fresh workspace stubs).`
+        : `OpenCode: no global agents in ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}; recommended \`create_new\`.`,
+    );
+  }
   return {
     step: "platform",
     locale_hint: "follow_user",
     options,
     recommended_ids: recommended,
     ask: "Which IDE/CLI platforms should Catenext install MCP for?",
+    ...(platformHints.length ? { hint: platformHints.join(" ") } : {}),
   };
 }
 

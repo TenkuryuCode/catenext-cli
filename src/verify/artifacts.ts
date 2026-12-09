@@ -23,6 +23,10 @@ import {
 } from "../diagnostics/sqlite-read.js";
 import { AGENTS_MD, BLOCK_START } from "../init/agents-md.js";
 import { readRepoFile } from "../init/repo-files.js";
+import {
+  inspectAntigravityStubDrift,
+  inspectAntigravityStubFrontmatter,
+} from "../platforms/antigravity/verify.js";
 import { inspectClaudeStubDrift, inspectClaudeStubTools } from "../platforms/claude-code/verify.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
 import type { CheckLine } from "./format.js";
@@ -216,6 +220,13 @@ export async function inspectOnboardingArtifacts(
     const stubCheck = await inspectClaudeStubTools(root, personas);
     if (stubCheck) lines.push(stubCheck);
     const driftCheck = await inspectClaudeStubDrift(root, personas);
+    if (driftCheck) lines.push(driftCheck);
+  }
+
+  if (platforms.includes("antigravity")) {
+    const fmCheck = await inspectAntigravityStubFrontmatter(root, personas);
+    if (fmCheck) lines.push(fmCheck);
+    const driftCheck = await inspectAntigravityStubDrift(root, personas);
     if (driftCheck) lines.push(driftCheck);
   }
 

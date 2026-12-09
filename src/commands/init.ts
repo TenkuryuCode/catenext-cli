@@ -19,7 +19,12 @@ import {
   validateAnswersPersonas,
 } from "../init/answers.js";
 import { claudeTrustReminder, isClaudeSettingsPath } from "../init/claude-settings.js";
-import { summarize } from "../init/maintenance.js";
+import {
+  applyAntigravityGlobalEdits,
+  planAntigravityGlobalSync,
+  summarize,
+  summarizeAntigravityGlobalEdits,
+} from "../init/maintenance.js";
 import { parseMcpLauncher } from "../init/mcp-config.js";
 import {
   formatInitDryRunPreview,
@@ -28,6 +33,16 @@ import {
   RECONFIGURE_EXAMPLE,
   setupFileSummary,
 } from "../init/preview.js";
+import { discoverAntigravityGlobalAgents } from "../platforms/antigravity/global-discovery.js";
+import {
+  discoverClaudeGlobalConfig,
+  recommendClaudeGlobalAgents,
+} from "../platforms/claude-code/global-discovery.js";
+import {
+  discoverOpenCodeGlobalConfig,
+  recommendOpenCodeGlobalAgents,
+} from "../platforms/opencode/global-discovery.js";
+import { OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY } from "../platforms/opencode/paths.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { checkBadge, createStyler, renderCatenextBanner } from "../ui/index.js";
 import { FIX_TIPS_HEADING_ID, formatNextFixTips } from "../verify/format.js";
@@ -64,6 +79,18 @@ export function registerInitCommand(program: Command) {
       "--user-skills",
       "Sertakan penemuan read-only skill global pengguna untuk platform pilihan",
     )
+    .option(
+      "--global",
+      "Pasang juga global agents & skills Antigravity ke ~/.gemini/config/ (opt-in; override workspace tetap dibuat)",
+    )
+    .option(
+      "--global-agents",
+      "Pasang juga global agents Antigravity ke ~/.gemini/config/agents/ (opt-in; override workspace tetap dibuat)",
+    )
+    .option(
+      "--global-skills",
+      "Pasang juga global skills Antigravity ke ~/.gemini/config/skills/ (opt-in; override workspace tetap dibuat)",
+    )
     .option("--answers <file>", "Pakai file jawaban YAML berversi tanpa interview")
     .addOption(
       new Option("--reconfigure <slice>", "Perbarui satu bagian setup saja").choices(
@@ -88,6 +115,9 @@ export function registerInitCommand(program: Command) {
           mcpArg?: string[];
           agentsMd?: boolean;
           userSkills?: boolean;
+          global?: boolean;
+          globalAgents?: boolean;
+          globalSkills?: boolean;
           dryRun?: boolean;
           answers?: string;
           reconfigure?: ReconfigureSlice;
@@ -181,6 +211,30 @@ export function registerInitCommand(program: Command) {
             opts.reconfigure === "platforms" && previous
               ? configuredPlatforms(previous).filter((id) => !platforms.includes(id))
               : [];
+          const wantGlobalAgents = Boolean(opts.global || opts.globalAgents);
+          const wantGlobalSkills = Boolean(opts.global || opts.globalSkills);
+          const wantGlobalRequested = wantGlobalAgents || wantGlobalSkills;
+          const wantAntigravityGlobal = wantGlobalRequested && platforms.includes("antigravity");
+          const discoveredAntigravityGlobal = platforms.includes("antigravity")
+            ? await discoverAntigravityGlobalAgents()
+            : undefined;
+          const discoveredClaudeGlobal = platforms.includes("claude-code")
+            ? await discoverClaudeGlobalConfig()
+            : undefined;
+          const claudeGlobalRecommendation = discoveredClaudeGlobal
+            ? recommendClaudeGlobalAgents(discoveredClaudeGlobal)
+            : undefined;
+          const discoveredOpenCodeGlobal = platforms.includes("opencode")
+            ? await discoverOpenCodeGlobalConfig()
+            : undefined;
+          const opencodeGlobalRecommendation = discoveredOpenCodeGlobal
+            ? recommendOpenCodeGlobalAgents(discoveredOpenCodeGlobal)
+            : undefined;
+          if (wantGlobalRequested && !platforms.includes("antigravity")) {
+            log(
+              "Catatan: opsi --global/--global-agents/--global-skills hanya berlaku untuk platform antigravity; dilewati.",
+            );
+          }
           let custom: ReturnType<typeof parseMcpLauncher>;
           try {
             custom = parseMcpLauncher(opts.mcpCommand, opts.mcpArg);
@@ -251,15 +305,95 @@ export function registerInitCommand(program: Command) {
             versioned && !opts.yes && !opts.json && process.stdin.isTTY,
           );
           if (interactivePreview) log("Pratinjau setup (belum ada yang ditulis):");
-          const report = {
+          const globalRecommendations: Partial<
+            Record<
+              "claude-code" | "opencode",
+              {
+                action: "use_existing" | "create_new";
+                reason: string;
+                discovered_count: number;
+                default_model?: string;
+                agents: Array<{
+                  alias: string;
+                  path: string;
+                  model?: string;
+                  managed: boolean;
+                }>;
+              }
+            >
+          > = {};
+          if (claudeGlobalRecommendation) {
+            globalRecommendations["claude-code"] = {
+              action: claudeGlobalRecommendation.action,
+              reason: claudeGlobalRecommendation.reason,
+              discovered_count: claudeGlobalRecommendation.discoveredCount,
+              ...(claudeGlobalRecommendation.defaultModel
+                ? { default_model: claudeGlobalRecommendation.defaultModel }
+                : {}),
+              agents: claudeGlobalRecommendation.agents.map((agent) => ({
+                alias: agent.alias,
+                path: agent.displayPath,
+                ...(agent.frontmatter.model ? { model: agent.frontmatter.model } : {}),
+                managed: agent.managed,
+              })),
+            };
+          }
+          if (opencodeGlobalRecommendation) {
+            globalRecommendations.opencode = {
+              action: opencodeGlobalRecommendation.action,
+              reason: opencodeGlobalRecommendation.reason,
+              discovered_count: opencodeGlobalRecommendation.discoveredCount,
+              ...(opencodeGlobalRecommendation.defaultModel
+                ? { default_model: opencodeGlobalRecommendation.defaultModel }
+                : {}),
+              agents: opencodeGlobalRecommendation.agents.map((agent) => ({
+                alias: agent.alias,
+                path: agent.displayPath,
+                ...(agent.frontmatter.model ? { model: agent.frontmatter.model } : {}),
+                managed: agent.managed,
+              })),
+            };
+          }
+          const report: {
+            schema_version: number;
+            ok: boolean;
+            applied: boolean;
+            dry_run: boolean;
+            files: ReturnType<typeof setupFileSummary>;
+            global_discovered?: Array<{
+              alias: string;
+              path: string;
+              model?: string;
+              managed: boolean;
+            }>;
+            global_recommendations?: typeof globalRecommendations;
+            global_files?: Array<{ path: string; action: "create" | "update" | "delete" }>;
+            global_skipped?: string[];
+            reconfigure?: ReconfigureSlice;
+            removed_platform_selections?: typeof removedPlatforms;
+            next_steps: string[];
+          } = {
             schema_version: 1,
             ok: true,
             applied: false,
             dry_run: Boolean(opts.dryRun),
             files: setupFileSummary(changes),
+            ...(discoveredAntigravityGlobal?.agents.length
+              ? {
+                  global_discovered: discoveredAntigravityGlobal.agents.map((agent) => ({
+                    alias: agent.alias,
+                    path: agent.displayPath,
+                    ...(agent.frontmatter.model ? { model: agent.frontmatter.model } : {}),
+                    managed: agent.managed,
+                  })),
+                }
+              : {}),
+            ...(Object.keys(globalRecommendations).length
+              ? { global_recommendations: globalRecommendations }
+              : {}),
             ...(opts.reconfigure ? { reconfigure: opts.reconfigure } : {}),
             ...(removedPlatforms.length ? { removed_platform_selections: removedPlatforms } : {}),
-            next_steps: [] as string[],
+            next_steps: [],
           };
           if (removedPlatforms.length)
             log(`Tidak dipilih lagi (file yang ada dipertahankan): ${removedPlatforms.join(", ")}`);
@@ -313,14 +447,82 @@ export function registerInitCommand(program: Command) {
                 );
               }
             }
-            if (opts.dryRun) {
+            if (discoveredAntigravityGlobal?.agents.length) {
+              const aliases = discoveredAntigravityGlobal.agents.map((a) => a.alias).join(", ");
+              const dirs = [
+                ...new Set(discoveredAntigravityGlobal.agents.map((a) => a.sourceDisplayDir)),
+              ].join(", ");
+              log("");
               log(
-                `(dry-run) ${report.files.length} perubahan file direncanakan. Tidak ada yang ditulis.`,
+                `Antigravity/Gemini global agents terdeteksi (${discoveredAntigravityGlobal.agents.length}): ${aliases} [${dirs}] — dipakai sebagai default; workspace .agents/agents/ tetap menjadi override per-repo.`,
               );
+            }
+            if (discoveredClaudeGlobal && claudeGlobalRecommendation) {
+              log("");
+              if (claudeGlobalRecommendation.action === "use_existing") {
+                const aliases = claudeGlobalRecommendation.agents.map((a) => a.alias).join(", ");
+                log(
+                  `Claude Code global agents terdeteksi (${claudeGlobalRecommendation.discoveredCount}): ${aliases} [${discoveredClaudeGlobal.agentsDisplayDir}] — rekomendasi: use_existing (gunakan agents global yang sudah ada; model global dipakai sebagai default kecuali di-override per repo).`,
+                );
+              } else {
+                const modelInfo = claudeGlobalRecommendation.defaultModel
+                  ? ` (default model: ${claudeGlobalRecommendation.defaultModel})`
+                  : "";
+                log(
+                  `Claude Code global agents: belum ditemukan di ${discoveredClaudeGlobal.agentsDisplayDir}${modelInfo} — rekomendasi: create_new (buat stub agents baru di workspace .claude/agents/).`,
+                );
+              }
+            }
+            if (discoveredOpenCodeGlobal && opencodeGlobalRecommendation) {
+              log("");
+              if (opencodeGlobalRecommendation.action === "use_existing") {
+                const aliases = opencodeGlobalRecommendation.agents.map((a) => a.alias).join(", ");
+                const dirs = [
+                  ...new Set(opencodeGlobalRecommendation.agents.map((a) => a.sourceDisplayDir)),
+                ].join(", ");
+                log(
+                  `OpenCode global agents terdeteksi (${opencodeGlobalRecommendation.discoveredCount}): ${aliases} [${dirs}] — rekomendasi: use_existing (gunakan agents global yang sudah ada; model global dipakai sebagai default kecuali di-override per repo).`,
+                );
+              } else {
+                const modelInfo = opencodeGlobalRecommendation.defaultModel
+                  ? ` (default model: ${opencodeGlobalRecommendation.defaultModel})`
+                  : "";
+                log(
+                  `OpenCode global agents: belum ditemukan di ${OPENCODE_GLOBAL_CONFIG_DIR_DISPLAY}${modelInfo} — rekomendasi: create_new (buat stub agents baru di workspace .opencode/agents/).`,
+                );
+              }
+            }
+            if (wantAntigravityGlobal) {
+              const globalPreview = await planAntigravityGlobalSync({
+                agents: wantGlobalAgents,
+                skills: wantGlobalSkills,
+              });
+              report.global_files = globalPreview.edits.map((edit) => ({
+                path: edit.displayPath,
+                action: edit.after === null ? "delete" : edit.before === null ? "create" : "update",
+              }));
+              if (globalPreview.skipped.length) {
+                report.global_skipped = globalPreview.skipped.map((s) => s.displayPath);
+              }
+              if (globalPreview.edits.length || globalPreview.skipped.length) {
+                log("");
+                log(styler.bold("Antigravity Global (opt-in)"));
+                for (const line of summarizeAntigravityGlobalEdits(globalPreview.edits)) {
+                  log(`  ${line}`);
+                }
+                for (const skipped of globalPreview.skipped) {
+                  log(`  ! ${skipped.displayPath} bukan file Catenext; dilewati.`);
+                }
+              }
+            }
+            if (opts.dryRun) {
+              const totalPlanned = report.files.length + (report.global_files?.length ?? 0);
+              log(`(dry-run) ${totalPlanned} perubahan file direncanakan. Tidak ada yang ditulis.`);
               if (opts.json) console.log(JSON.stringify(report, null, 2));
               return;
             }
           }
+          let confirmedApply = false;
           if (changes.length || opts.reconfigure || versioned) {
             const decision = await decideApply({
               yes: opts.yes,
@@ -337,6 +539,7 @@ export function registerInitCommand(program: Command) {
               if (opts.json) console.log(JSON.stringify(report, null, 2));
               return;
             }
+            confirmedApply = true;
             await applyInit(root, changes);
             report.applied = true;
             if (changes.some((c) => isClaudeSettingsPath(c.path)))
@@ -417,7 +620,19 @@ export function registerInitCommand(program: Command) {
               layout: config.layout,
               projectContext: config.project_context,
             },
-            { keepObsolete: Boolean(opts.reconfigure), createOnly: Boolean(opts.reconfigure) },
+            {
+              keepObsolete: Boolean(opts.reconfigure),
+              createOnly: Boolean(opts.reconfigure),
+              ...(discoveredAntigravityGlobal?.agents.length
+                ? { antigravityGlobalAgents: discoveredAntigravityGlobal }
+                : {}),
+              ...(discoveredClaudeGlobal?.hasGlobalConfig
+                ? { claudeGlobalAgents: discoveredClaudeGlobal }
+                : {}),
+              ...(discoveredOpenCodeGlobal?.hasGlobalConfig
+                ? { opencodeGlobalAgents: discoveredOpenCodeGlobal }
+                : {}),
+            },
           );
           const agentEdits = sub.edits;
           if (agentEdits.length) {
@@ -429,6 +644,69 @@ export function registerInitCommand(program: Command) {
             log(styler.bold("Stub Agen"));
             for (const line of summarize(agentEdits)) {
               log(`  ${checkBadge(true, styler)} ${line}`);
+            }
+            if (discoveredAntigravityGlobal?.agents.length) {
+              const aliases = discoveredAntigravityGlobal.agents.map((a) => a.alias).join(", ");
+              log(
+                `  ${styler.dim("i")} Konfigurasi global Antigravity/Gemini dipakai sebagai default untuk: ${aliases}`,
+              );
+            }
+            if (discoveredClaudeGlobal && claudeGlobalRecommendation) {
+              const aliases = claudeGlobalRecommendation.agents.map((a) => a.alias).join(", ");
+              log(
+                `  ${styler.dim("i")} Claude Code global (${claudeGlobalRecommendation.action}): ${aliases || "belum ada agent global"}`,
+              );
+            }
+            if (discoveredOpenCodeGlobal && opencodeGlobalRecommendation) {
+              const aliases = opencodeGlobalRecommendation.agents.map((a) => a.alias).join(", ");
+              log(
+                `  ${styler.dim("i")} OpenCode global (${opencodeGlobalRecommendation.action}): ${aliases || "belum ada agent global"}`,
+              );
+            }
+          }
+
+          if (wantAntigravityGlobal) {
+            const globalPlan = await planAntigravityGlobalSync({
+              agents: wantGlobalAgents,
+              skills: wantGlobalSkills,
+              personas,
+            });
+            report.global_files = globalPlan.edits.map((edit) => ({
+              path: edit.displayPath,
+              action: edit.after === null ? "delete" : edit.before === null ? "create" : "update",
+            }));
+            if (globalPlan.skipped.length) {
+              report.global_skipped = globalPlan.skipped.map((s) => s.displayPath);
+            }
+            if (globalPlan.edits.length) {
+              if (!confirmedApply) {
+                const decision = await decideApply({
+                  yes: opts.yes,
+                  ask: () =>
+                    confirm("Terapkan perubahan global Antigravity ke ~/.gemini/config/? [y/N] "),
+                });
+                if (decision !== "apply") {
+                  process.exitCode = 1;
+                  report.ok = false;
+                  log(
+                    decision === "needs-yes"
+                      ? "Global Antigravity tidak ditulis: tanpa terminal interaktif, pakai --yes untuk menerapkan (atau --dry-run)."
+                      : "Global Antigravity dibatalkan. File workspace tetap dipertahankan.",
+                  );
+                  if (opts.json) console.log(JSON.stringify(report, null, 2));
+                  return;
+                }
+              }
+              await applyAntigravityGlobalEdits(globalPlan.edits);
+              report.applied = true;
+              log("");
+              log(styler.bold("Antigravity Global (opt-in)"));
+              for (const line of summarizeAntigravityGlobalEdits(globalPlan.edits)) {
+                log(`  ${checkBadge(true, styler)} ${line}`);
+              }
+            }
+            for (const skipped of globalPlan.skipped) {
+              log(`  ${styler.yellow("!")} ${skipped.displayPath} bukan file Catenext; dilewati.`);
             }
           }
 

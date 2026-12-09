@@ -75,9 +75,17 @@ describe("entry-pointers rendering", () => {
     for (const platform of platforms) {
       const path = PLATFORM_ENTRY_FILES[platform] as string;
       const md = renderEntryPointer(platform, path);
-      expect(md, platform).toMatch(
-        /\*\*MANDATORY order:\*\* 1\) read \*\*\[CATENEXT\.md\]\([^)]*\)\*\*, then 2\) read \*\*\[AGENTS\.md\]\([^)]*\)\*\* in full, before any reply or tool call\./,
-      );
+      if (platform === "antigravity") {
+        // Antigravity auto-loads AGENTS.md, so its slim entry pointer avoids redundant re-read loops.
+        expect(md, platform).toContain("auto-loaded");
+        expect(md, platform).toContain("session_brief");
+        expect(md, platform).toMatch(/\]\(\.\.\/CATENEXT\.md\)/);
+        expect(md, platform).toMatch(/\]\(\.\.\/AGENTS\.md\)/);
+      } else {
+        expect(md, platform).toMatch(
+          /\*\*MANDATORY order:\*\* 1\) read \*\*\[CATENEXT\.md\]\([^)]*\)\*\*, then 2\) read \*\*\[AGENTS\.md\]\([^)]*\)\*\* in full, before any reply or tool call\./,
+        );
+      }
       expect(md, platform).toContain("Catenext **orchestrator**");
       expect(md, platform).toContain(
         "Persona subagents follow their own agent file and brief; they never take the orchestrator role.",

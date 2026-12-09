@@ -40,7 +40,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions through v0.26.3](#9-upgrading-from-earlier-versions-through-v0263)
+9. [Upgrading from earlier versions through v0.26.4](#9-upgrading-from-earlier-versions-through-v0264)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -127,7 +127,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.26.3`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `0.26.4`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -283,7 +283,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.26.3)
+### How one feature goes from idea to `main` (v0.26.4)
 
 ```text
 1. You ask for a feature in chat
@@ -325,7 +325,13 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions through v0.26.3
+## 9. Upgrading from earlier versions through v0.26.4
+
+### What changed in `0.26.4` (and since `0.26.3`)
+
+- **Reuses your existing global agents:** when setting up **Antigravity/Gemini**, **Claude Code**, or **OpenCode**, Catenext checks your existing global agent settings first and suggests whether to reuse them or create fresh ones.
+- **Optional global setup for Antigravity:** pass `--global` (or `--global-agents` / `--global-skills`) to share Catenext agents and skills across all your projects — only with your permission, while keeping per-project overrides intact.
+- **Smaller, faster prompts & health checks for Antigravity:** Antigravity prompts now use 51%–66% fewer tokens (`balanced` or `lean`), and `catenext verify` / `catenext doctor` automatically catch setup issues or mismatched project connections.
 
 ### What changed in `0.26.3` (and since `0.26.2`)
 
@@ -464,7 +470,7 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
 - [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.3`, safe upgrade steps, and optional opt-ins.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.26.4`, safe upgrade steps, and optional opt-ins.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

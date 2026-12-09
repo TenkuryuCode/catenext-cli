@@ -27,6 +27,9 @@ import {
 } from "../init/preview.js";
 import { restoreRepoBackup } from "../init/repo-files.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
+import { discoverAntigravityGlobalAgents } from "../platforms/antigravity/index.js";
+import { discoverClaudeGlobalConfig } from "../platforms/claude-code/index.js";
+import { discoverOpenCodeGlobalConfig } from "../platforms/opencode/index.js";
 import { discoverSkillCatalog, formatSkillCatalogSummary } from "../skills/index.js";
 import { FIX_TIPS_HEADING_ID } from "../verify/format.js";
 import { formatChecks, verifySetup } from "../verify/index.js";
@@ -105,6 +108,15 @@ export function registerOpsCommands(program: Command, version: string) {
           });
           const service = await cliService(root);
           const { personas } = await service.callTool("list_personas", {});
+          const discoveredAntigravityGlobal = platforms.includes("antigravity")
+            ? await discoverAntigravityGlobalAgents()
+            : undefined;
+          const discoveredClaudeGlobal = platforms.includes("claude-code")
+            ? await discoverClaudeGlobalConfig()
+            : undefined;
+          const discoveredOpenCodeGlobal = platforms.includes("opencode")
+            ? await discoverOpenCodeGlobalConfig()
+            : undefined;
           const sub = await planSubagents(
             root,
             personas,
@@ -115,7 +127,18 @@ export function registerOpsCommands(program: Command, version: string) {
               layout: config.layout,
               projectContext: config.project_context,
             },
-            { force: Boolean(opts.force) },
+            {
+              force: Boolean(opts.force),
+              ...(discoveredAntigravityGlobal?.agents.length
+                ? { antigravityGlobalAgents: discoveredAntigravityGlobal }
+                : {}),
+              ...(discoveredClaudeGlobal?.hasGlobalConfig
+                ? { claudeGlobalAgents: discoveredClaudeGlobal }
+                : {}),
+              ...(discoveredOpenCodeGlobal?.hasGlobalConfig
+                ? { opencodeGlobalAgents: discoveredOpenCodeGlobal }
+                : {}),
+            },
           );
           const { planEntryPointers } = await import("../agents/entry-pointers.js");
           const pointers = await planEntryPointers(root, platforms, {

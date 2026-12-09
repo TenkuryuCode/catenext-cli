@@ -1,6 +1,7 @@
-import type { PlatformId } from "@catenext/shared";
+import type { PlatformId, ProjectContext } from "@catenext/shared";
 import type { FileEdit } from "../init/maintenance.js";
 import { readRepoFile } from "../init/repo-files.js";
+import { renderAntigravityEntryPointer } from "../platforms/antigravity/prompts.js";
 import { PLATFORM_ADAPTERS, type PlatformEntryMeta } from "../platforms/index.js";
 
 export const ENTRY_MARKER = "<!-- catenext:entry -->";
@@ -79,7 +80,14 @@ function platformMeta(platform: PlatformId, entryPath: string): PlatformEntryMet
 }
 
 /** Thin redirect so IDE-native entry files land on the master prompt. */
-export function renderEntryPointer(platform: PlatformId, entryPath: string): string {
+export function renderEntryPointer(
+  platform: PlatformId,
+  entryPath: string,
+  projectContext?: ProjectContext,
+): string {
+  if (platform === "antigravity") {
+    return renderAntigravityEntryPointer(entryPath, { projectContext });
+  }
   const link = masterLinkFrom(entryPath);
   const agentsMd = masterLinkFrom(entryPath).replace("CATENEXT.md", "AGENTS.md");
   const meta = platformMeta(platform, entryPath);
@@ -108,7 +116,7 @@ export function renderClaudeEntry(): string {
 export async function planEntryPointers(
   root: string,
   platforms: readonly PlatformId[],
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; projectContext?: ProjectContext } = {},
 ): Promise<FileEdit[]> {
   const edits: FileEdit[] = [];
 
@@ -125,7 +133,7 @@ export async function planEntryPointers(
     if (!path) continue;
     const before = await readRepoFile(root, path);
     if (!opts.force && before !== null && !before.includes(ENTRY_MARKER)) continue;
-    const after = renderEntryPointer(platform, path);
+    const after = renderEntryPointer(platform, path, opts.projectContext);
     if (after !== before) edits.push({ path, before, after });
   }
   return edits;

@@ -9,6 +9,15 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.26.4] - 2026-12-09
+
+### Ditambahkan
+- **Modularisasi platform Antigravity & OpenCode:** seluruh konfigurasi, path, frontmatter, prompt, global sync, dan verify dipisahkan ke `apps/cli/src/platforms/antigravity/` dan `apps/cli/src/platforms/opencode/` (sejajar dengan `platforms/claude-code/`).
+- **Setup global agents & skills Antigravity (opt-in):** `platforms/antigravity/global-sync.ts` + flag CLI `--global`, `--global-agents`, `--global-skills` pada `init`/`sync` (dengan preview `--dry-run` dan langkah persetujuan eksplisit di `interview-setup.ts`) untuk sinkronisasi/pembersihan `~/.gemini/config/agents/*.md` (project-agnostic) dan `~/.gemini/config/skills/<name>/SKILL.md` (native frontmatter) bermarker keamanan `<!-- catenext:global -->`, sementara workspace `.agents/agents/*.md` tetap digenerate sebagai override per-repo.
+- **Dual-profile master prompt & workflow hemat token (Antigravity):** `platforms/antigravity/prompts.ts` menyediakan profil `balanced` (default, hemat ~51% token cold-start: 474 vs 967 token) dan `lean` (ultra-lean, hemat ~66%: 326 token, aktif saat `work_style: lean`), menghilangkan duplikasi 3 lapis, mencetak hanya mode isolasi aktif (`inplace`/`epic`/`task`), tanpa mengubah output platform lain.
+- **`verify` & `doctor` khusus Antigravity:** `platforms/antigravity/verify.ts` mengecek validitas frontmatter & `disallowedTools` read-verify, drift versi/body/legacy `.agents/catenext`, status global sync non-blocking, dan warning jika konfigurasi MCP Antigravity mengarah ke repo root berbeda.
+- **Global-first config & agents discovery + rekomendasi (`use_existing` vs `create_new`):** memindai konfigurasi dan agents/subagents global user lebih dulu untuk **Antigravity/Gemini** (`~/.gemini/config/agents`, `~/.gemini/antigravity/agents`, `~/.gemini/agents`), **Claude Code** (`~/.claude/agents`, `~/.claude/settings.json`), dan **OpenCode** (`~/.config/opencode/{agents,agent}`, `opencode.jsonc|json`); menampilkan daftar agents global yang terdeteksi dan rekomendasi **gunakan yang sudah ada (`use_existing`)** vs **buat baru (`create_new`)** di `init` & `interview-setup`, serta mewariskan konfigurasi model/frontmatter bila persona lokal tidak meng-override.
+
 ## [0.26.3] - 2026-12-08
 
 ### Ditambahkan

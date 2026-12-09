@@ -1,5 +1,6 @@
 import { isReadVerifyPersona, type PlatformId, renderPersonaStub } from "@catenext/shared";
 import { MCP_SERVER_KEYS } from "../../init/mcp-entry.js";
+import { renderAntigravityPersonaBody } from "../antigravity/prompts.js";
 import type { AgentRenderContext, PersonaItem } from "../types.js";
 
 const WORKER_SERVER = MCP_SERVER_KEYS.worker;
@@ -55,6 +56,9 @@ export function renderSubagentBody(
   ctx: AgentRenderContext = { stack: [], personas: [] },
   platform?: PlatformId,
 ): string {
+  if (platform === "antigravity") {
+    return renderAntigravityPersonaBody(p, ctx);
+  }
   const isReviewer = isReviewerPersona(p);
   const isReadVerify = isReadVerifyPersona(p);
   if (ctx.projectContext?.confirmed) {

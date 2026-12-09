@@ -10,6 +10,14 @@ import {
 } from "../agents/entry-pointers.js";
 import { catenextSubagentFiles, generatorVersion, SUBAGENT_DIRS } from "../agents/subagents.js";
 import { CONFIG_PATH, configuredPlatforms, parseConfig, stateFilePath } from "../core/config.js";
+import {
+  type AntigravityGlobalSyncPlan,
+  applyAntigravityGlobalEdits,
+  planAntigravityGlobalClean,
+  planAntigravityGlobalSync,
+  summarizeAntigravityGlobalEdits,
+} from "../platforms/antigravity/global-sync.js";
+import type { PersonaItem } from "../platforms/types.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
 import { AGENTS_MD, BLOCK_START, removeAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
 import { assertFolderMapPersonas, readProjectPersonas } from "./answers.js";
@@ -38,6 +46,13 @@ import {
 import { applyRepoEdits, type FileEdit, readRepoFile } from "./repo-files.js";
 
 export type { FileEdit } from "./repo-files.js";
+export {
+  type AntigravityGlobalSyncPlan,
+  applyAntigravityGlobalEdits,
+  planAntigravityGlobalClean,
+  planAntigravityGlobalSync,
+  summarizeAntigravityGlobalEdits,
+};
 
 export interface Finding {
   level: "ok" | "fixable" | "warn";
@@ -54,12 +69,22 @@ export function entryIsStale(entry: McpServerEntry): boolean {
   return !!script && isAbsolute(script) && /\.[cm]?js$/.test(script) && !existsSync(script);
 }
 
+export interface AntigravityGlobalSyncOption {
+  agents?: boolean;
+  skills?: boolean;
+  homeDir?: string;
+  personas?: readonly PersonaItem[];
+  pruneObsolete?: boolean;
+}
+
 export interface SyncPlan {
   edits: FileEdit[];
   findings: Finding[];
+  /** Opt-in Antigravity global sync plan (present only when explicitly requested). */
+  global?: AntigravityGlobalSyncPlan;
 }
 
-/** Plan repo-only maintenance; malformed files are never forcibly replaced. */
+/** Plan repo-only maintenance (plus opt-in Antigravity global sync when explicitly requested); malformed files are never forcibly replaced. */
 export async function planSync(opts: {
   root: string;
   platforms?: readonly PlatformId[];
@@ -67,6 +92,7 @@ export async function planSync(opts: {
   force?: boolean;
   version?: string;
   defaultCommand: () => McpServerEntry;
+  antigravityGlobal?: AntigravityGlobalSyncOption;
 }): Promise<SyncPlan> {
   const root = resolve(opts.root);
   const configBefore = await readRepoFile(root, CONFIG_PATH);
@@ -251,7 +277,32 @@ export async function planSync(opts: {
     );
   const master = await readRepoFile(root, MASTER_PROMPT_FILE);
   if (master?.includes(MASTER_MARKER)) add(MASTER_PROMPT_FILE, master, renderMasterPrompt());
-  return { edits, findings };
+
+  let globalPlan: AntigravityGlobalSyncPlan | undefined;
+  const wantGlobal = Boolean(opts.antigravityGlobal?.agents || opts.antigravityGlobal?.skills);
+  if (wantGlobal && platforms.includes("antigravity")) {
+    globalPlan = await planAntigravityGlobalSync({
+      homeDir: opts.antigravityGlobal?.homeDir,
+      agents: Boolean(opts.antigravityGlobal?.agents),
+      skills: Boolean(opts.antigravityGlobal?.skills),
+      personas: opts.antigravityGlobal?.personas,
+      pruneObsolete: opts.antigravityGlobal?.pruneObsolete,
+    });
+    for (const skipped of globalPlan.skipped) {
+      findings.push({
+        level: "warn",
+        message: `${skipped.displayPath} bukan file yang dikelola Catenext; dilewati.`,
+      });
+    }
+    if (globalPlan.edits.length > 0) {
+      findings.push({
+        level: "ok",
+        message: `Antigravity global sync (opt-in): ${globalPlan.edits.length} file direncanakan (workspace .agents/agents/ tetap dipertahankan).`,
+      });
+    }
+  }
+
+  return globalPlan ? { edits, findings, global: globalPlan } : { edits, findings };
 }
 
 /** Remove only local adapter entries; keep project identity, state and skills by default. */

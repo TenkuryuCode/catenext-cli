@@ -27,7 +27,10 @@ import {
   runProjectRequirementsInterview,
 } from "./interview.js";
 import {
+  buildClaudeGlobalSetup,
+  buildOpenCodeGlobalSetup,
   buildStackSuggestions,
+  parseGlobalAgentStrategyChoice,
   recordStackChoiceAdr,
   resolveStackChoices,
 } from "./interview-setup.js";
@@ -120,6 +123,105 @@ describe("buildInterviewSetup", () => {
     expect(isolation.step).toBe("isolation");
     expect(isolation.recommended_ids).toEqual(["inplace"]);
     expect(isolation.options.map((o) => o.id)).toEqual(["epic", "task"]);
+  });
+
+  it("recommends use_existing vs create_new for Claude Code & OpenCode global agents without reading real $HOME", async () => {
+    const emptyHome = await mkdtemp(join(tmpdir(), "catenext-empty-home-"));
+    const populatedHome = await mkdtemp(join(tmpdir(), "catenext-populated-home-"));
+    try {
+      // Without options: deterministic default create_new (never reads real $HOME)
+      const defaultClaude = buildClaudeGlobalSetup();
+      expect(defaultClaude.step).toBe("claude_global");
+      expect(defaultClaude.recommended_ids).toEqual(["create_new"]);
+      expect(defaultClaude.options.find((o) => o.id === "create_new")?.recommended).toBe(true);
+      expect(defaultClaude.options.find((o) => o.id === "use_existing")?.recommended).toBe(false);
+
+      const defaultOpenCode = buildOpenCodeGlobalSetup();
+      expect(defaultOpenCode.step).toBe("opencode_global");
+      expect(defaultOpenCode.recommended_ids).toEqual(["create_new"]);
+      expect(defaultOpenCode.options.find((o) => o.id === "create_new")?.recommended).toBe(true);
+      expect(defaultOpenCode.options.find((o) => o.id === "use_existing")?.recommended).toBe(false);
+
+      // Empty injectable homeDir -> create_new recommended
+      const emptyClaude = buildInterviewSetup(root, "claude_global", [], {
+        claudeHomeDir: emptyHome,
+      });
+      expect(emptyClaude.recommended_ids).toEqual(["create_new"]);
+      expect(emptyClaude.options.map((o) => o.id)).toEqual(["use_existing", "create_new"]);
+
+      const emptyOpenCode = buildInterviewSetup(root, "opencode_global", [], {
+        opencodeHomeDir: emptyHome,
+      });
+      expect(emptyOpenCode.recommended_ids).toEqual(["create_new"]);
+      expect(emptyOpenCode.options.map((o) => o.id)).toEqual(["use_existing", "create_new"]);
+
+      // Populated injectable homeDir -> use_existing recommended & lists discovered agents
+      await mkdir(join(populatedHome, ".claude", "agents"), { recursive: true });
+      await writeFile(
+        join(populatedHome, ".claude", "settings.json"),
+        JSON.stringify({ model: "sonnet" }),
+        "utf8",
+      );
+      await writeFile(
+        join(populatedHome, ".claude", "agents", "be.md"),
+        "---\nname: be\nmodel: opus\n---\n",
+        "utf8",
+      );
+      await mkdir(join(populatedHome, ".config", "opencode", "agents"), { recursive: true });
+      await writeFile(
+        join(populatedHome, ".config", "opencode", "opencode.jsonc"),
+        JSON.stringify({ model: "anthropic/claude-sonnet-4" }),
+        "utf8",
+      );
+      await writeFile(
+        join(populatedHome, ".config", "opencode", "agents", "reviewer.md"),
+        "---\nname: reviewer\nmodel: openai/gpt-5\n---\n",
+        "utf8",
+      );
+
+      const claudeCard = buildInterviewSetup(root, "claude_global", [], {
+        claudeHomeDir: populatedHome,
+      });
+      expect(claudeCard.recommended_ids).toEqual(["use_existing"]);
+      expect(claudeCard.ask).toContain("be");
+      expect(claudeCard.options.find((o) => o.id === "use_existing")?.recommended).toBe(true);
+      expect(claudeCard.options.find((o) => o.id === "create_new")?.recommended).toBe(false);
+
+      const opencodeCard = buildInterviewSetup(root, "opencode_global", [], {
+        opencodeHomeDir: populatedHome,
+      });
+      expect(opencodeCard.recommended_ids).toEqual(["use_existing"]);
+      expect(opencodeCard.ask).toContain("reviewer");
+      expect(opencodeCard.options.find((o) => o.id === "use_existing")?.recommended).toBe(true);
+      expect(opencodeCard.options.find((o) => o.id === "create_new")?.recommended).toBe(false);
+
+      // Platform & personas cards surface discovered global agents & use_existing recommendation
+      const platformCard = buildInterviewSetup(root, "platform", [], { homeDir: populatedHome });
+      expect(platformCard.recommended_ids).toContain("claude-code");
+      expect(platformCard.recommended_ids).toContain("opencode");
+      expect(platformCard.options.find((o) => o.id === "claude-code")?.why).toContain(
+        "use_existing",
+      );
+      expect(platformCard.options.find((o) => o.id === "opencode")?.why).toContain("use_existing");
+      expect(platformCard.hint).toContain("be");
+      expect(platformCard.hint).toContain("reviewer");
+
+      const personasCard = buildInterviewSetup(root, "personas", ["node"], {
+        homeDir: populatedHome,
+      });
+      expect(personasCard.hint).toContain("Claude Code global agents detected (be)");
+      expect(personasCard.hint).toContain("OpenCode global agents detected (reviewer)");
+
+      // Choice parser
+      expect(parseGlobalAgentStrategyChoice("use_existing")).toBe("use_existing");
+      expect(parseGlobalAgentStrategyChoice("gunakan")).toBe("use_existing");
+      expect(parseGlobalAgentStrategyChoice("create_new")).toBe("create_new");
+      expect(parseGlobalAgentStrategyChoice("baru")).toBe("create_new");
+      expect(parseGlobalAgentStrategyChoice("invalid")).toBeUndefined();
+    } finally {
+      await rmTemp(emptyHome);
+      await rmTemp(populatedHome);
+    }
   });
 });
 

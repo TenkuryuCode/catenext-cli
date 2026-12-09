@@ -1,17 +1,18 @@
-import { join } from "node:path";
-import { isReadVerifyPersona } from "@catenext/shared";
-import { McpConfigError } from "../init/mcp-entry.js";
-import { inspectJson } from "../init/mcp-json.js";
-import { readRepoFile } from "../init/repo-files.js";
-import { markdownFrontmatterLines, resolveModel, yamlScalar } from "./shared/serialize.js";
-import type { ClientAdapter, PlatformAdapter } from "./types.js";
+import { McpConfigError } from "../../init/mcp-entry.js";
+import { inspectJson } from "../../init/mcp-json.js";
+import { readRepoFile } from "../../init/repo-files.js";
+import type { ClientAdapter, PlatformAdapter } from "../types.js";
+import { buildOpenCodeFrontmatter } from "./frontmatter.js";
+import {
+  OPENCODE_CONFIG_PATHS,
+  OPENCODE_DEFAULT_CONFIG_PATH,
+  OPENCODE_ENTRY_FILE,
+  OPENCODE_SUBAGENT_DIR,
+} from "./paths.js";
 
-const OPENCODE_CONFIG_PATHS = [
-  ".opencode/opencode.jsonc",
-  ".opencode/opencode.json",
-  "opencode.jsonc",
-  "opencode.json",
-] as const;
+export * from "./frontmatter.js";
+export * from "./global-discovery.js";
+export * from "./paths.js";
 
 export async function resolveOpenCodeMcpAdapters(root: string): Promise<ClientAdapter[]> {
   // https://opencode.ai/docs/config/ and https://opencode.ai/docs/mcp-servers/
@@ -40,7 +41,7 @@ export async function resolveOpenCodeMcpAdapters(root: string): Promise<ClientAd
         existing[0] ?? {
           ids: ["opencode"],
           label: "OpenCode",
-          path: "opencode.jsonc",
+          path: OPENCODE_DEFAULT_CONFIG_PATH,
           kind: "opencode",
         },
       ];
@@ -49,7 +50,7 @@ export async function resolveOpenCodeMcpAdapters(root: string): Promise<ClientAd
 export const opencodeAdapter: PlatformAdapter = {
   id: "opencode",
   label: "OpenCode",
-  entryFile: ".opencode/CATENEXT.md",
+  entryFile: OPENCODE_ENTRY_FILE,
   entryMeta: (agentsHref) => ({
     title: "OpenCode · Catenext entry",
     agentsNote: agentsHref
@@ -57,19 +58,9 @@ export const opencodeAdapter: PlatformAdapter = {
       : "Persona agents: `.opencode/agents/`.",
     syncHint: "`catenext sync --platform opencode`",
   }),
-  subagentDir: join(".opencode", "agents"),
+  subagentDir: OPENCODE_SUBAGENT_DIR,
   subagentExtension: "md",
-  subagentFrontmatter: (name, description, persona) => {
-    if (!persona) return markdownFrontmatterLines(name, description);
-    const readVerify = isReadVerifyPersona(persona);
-    const { explicitModel } = resolveModel(persona.platform_models?.opencode);
-    return markdownFrontmatterLines(name, description, [
-      ...(explicitModel ? [`model: ${yamlScalar(explicitModel)}`] : []),
-      "mode: subagent",
-      "permission:",
-      `  edit: ${readVerify ? "deny" : "allow"}`,
-    ]);
-  },
+  subagentFrontmatter: buildOpenCodeFrontmatter,
   mcp: {
     resolveAdapters: resolveOpenCodeMcpAdapters,
   },

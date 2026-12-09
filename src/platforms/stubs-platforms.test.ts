@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { measurePromptBudget, type PlatformId, ProjectContextSchema } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import {
+  planSubagents,
   renderCodexOrchestrator,
   renderCodexSubagent,
   renderOrchestratorAgent,
@@ -10,6 +14,13 @@ import {
   renderSubagent,
   renderSubagentBody,
 } from "../agents/subagents.js";
+import { rmTemp } from "../test-helpers/rm-temp.js";
+import {
+  buildClaudeCodeFrontmatter,
+  discoverClaudeGlobalConfig,
+  ORCHESTRATOR_DISALLOWED_TOOLS,
+} from "./claude-code/index.js";
+import { buildOpenCodeFrontmatter, discoverOpenCodeGlobalConfig } from "./opencode/index.js";
 import { adel, READ_ONLY_DENY } from "./test-helpers.js";
 
 describe("subagent persona — cross-platform & frozen stubs", () => {
@@ -250,7 +261,7 @@ describe("non-claude stub output is frozen", () => {
   // Frozen after adding epic isolation & Fase 1 GRAPH_HINTS/code_map orchestrator guidance; budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
     cursor: "1e85734f18091417a098c0c09ca1a0f7db2b5e382d808cb00c2def79e702e7ee",
-    antigravity: "e88cf88ab20ce86ec67db121106f9b8acbf414fda5fe19af5d341b27f9bbcd28",
+    antigravity: "9a56173d3b2b98f07dde69d00c97c7ebc452e1066c4b588d875f969632795df9",
     opencode: "7b34eeb823d059579124c24d278b4b16fdd6c477fd048c1ef740ecc8fa4cad97",
     codex: "18c75227b7b48bfa00cee812ec3c3d482b2e114de78ca58e9f15c070be61401e",
     vscode: "dacc5a0996fa9e5b278d1dc2d71cfc8a7abb64065d4477c6ba5f0e151e4dfef7",
@@ -459,5 +470,189 @@ describe("persona stub token budgets with confirmed projectContext", () => {
     const revBody = renderSubagentBody(reviewer, confirmedCtx, "cursor");
     expect(revBody).toContain("review_context_pack");
     expect(revBody).not.toContain("context_pack.repo_slice");
+  });
+});
+
+describe("Claude Code & OpenCode global config model fallback and guardrails", () => {
+  it("inherits global models when local override is unset, preserves guardrails, and isolates other platforms", async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), "catenext-global-home-"));
+    const tempRepo = await mkdtemp(join(tmpdir(), "catenext-global-repo-"));
+    try {
+      // Seed Claude Code global settings + agents
+      await mkdir(join(tempHome, ".claude", "agents"), { recursive: true });
+      await writeFile(
+        join(tempHome, ".claude", "settings.json"),
+        JSON.stringify({ model: "claude-sonnet-4-5" }),
+        "utf8",
+      );
+      await writeFile(
+        join(tempHome, ".claude", "agents", "adel.md"),
+        [
+          "---",
+          "name: adel",
+          "description: Global backend agent",
+          "model: opus",
+          "disallowedTools: [None]",
+          "---",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(tempHome, ".claude", "agents", "researcher.md"),
+        ["---", "name: researcher", "description: Global researcher", "model: haiku", "---"].join(
+          "\n",
+        ),
+        "utf8",
+      );
+
+      // Seed OpenCode global config + agents
+      await mkdir(join(tempHome, ".config", "opencode", "agents"), { recursive: true });
+      await writeFile(
+        join(tempHome, ".config", "opencode", "opencode.jsonc"),
+        JSON.stringify({ model: "anthropic/claude-sonnet-4" }),
+        "utf8",
+      );
+      await writeFile(
+        join(tempHome, ".config", "opencode", "agents", "adel.md"),
+        [
+          "---",
+          "name: adel",
+          "description: OpenCode global backend",
+          "model: openai/gpt-5",
+          "---",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(tempHome, ".config", "opencode", "agents", "researcher.md"),
+        [
+          "---",
+          "name: researcher",
+          "description: OpenCode global researcher",
+          "model: anthropic/claude-haiku-4",
+          "---",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const claudeGlobal = await discoverClaudeGlobalConfig(tempHome);
+      const opencodeGlobal = await discoverOpenCodeGlobalConfig(tempHome);
+
+      const reviewer = {
+        alias: "reviewer",
+        role: "reviewer",
+        rules: ["Review PRs"],
+        repos: [],
+        scope: "project" as const,
+      };
+      const localOverride = {
+        ...adel,
+        platform_models: {
+          "claude-code": "haiku",
+          opencode: "anthropic/claude-opus-4",
+        },
+      };
+      const ctx = { stack: ["ts"], personas: [adel, reviewer] };
+
+      // Claude Code: inherits agent model (`opus`) and defaultModel (`claude-sonnet-4-5`), local wins
+      const claudeInherited = renderSubagent(adel, ctx, "claude-code", {
+        claudeGlobalAgents: claudeGlobal,
+      });
+      expect(claudeInherited).toContain("model: opus");
+      expect(claudeInherited).toContain("disallowedTools:");
+      expect(claudeInherited).not.toContain("disallowedTools: None");
+
+      const claudeDefaultFallback = renderSubagent(reviewer, ctx, "claude-code", {
+        claudeGlobalAgents: claudeGlobal,
+      });
+      expect(claudeDefaultFallback).toContain("model: claude-sonnet-4-5");
+      expect(claudeDefaultFallback).toContain(`\ndisallowedTools: ${READ_ONLY_DENY}\n`);
+
+      const claudeOverridden = renderSubagent(localOverride, ctx, "claude-code", {
+        claudeGlobalAgents: claudeGlobal,
+      });
+      expect(claudeOverridden).toContain("model: haiku");
+
+      const claudeOrch = renderOrchestratorStub(ctx, "claude-code", {
+        claudeGlobalAgents: claudeGlobal,
+      });
+      expect(claudeOrch).toContain("model: claude-sonnet-4-5");
+      expect(claudeOrch).toContain(`disallowedTools: ${ORCHESTRATOR_DISALLOWED_TOOLS.join(", ")}`);
+      expect(claudeOrch).toContain("- `researcher` (global)");
+
+      // Direct buildClaudeCodeFrontmatter preserves guardrails
+      const claudeFm = buildClaudeCodeFrontmatter("reviewer", "Review", reviewer, {
+        model: "opus",
+        disallowedTools: [],
+      });
+      expect(claudeFm).toContain("model: opus");
+      expect(claudeFm).toContain(`disallowedTools: ${READ_ONLY_DENY}`);
+
+      // OpenCode: inherits agent model (`openai/gpt-5`) and defaultModel, preserves mode + permission.edit
+      const opencodeInherited = renderSubagent(adel, ctx, "opencode", {
+        opencodeGlobalAgents: opencodeGlobal,
+      });
+      expect(opencodeInherited).toContain("model: openai/gpt-5");
+      expect(opencodeInherited).toContain("mode: subagent");
+      expect(opencodeInherited).toContain("permission:\n  edit: allow");
+
+      const opencodeDefaultFallback = renderSubagent(reviewer, ctx, "opencode", {
+        opencodeGlobalAgents: opencodeGlobal,
+      });
+      expect(opencodeDefaultFallback).toContain("model: anthropic/claude-sonnet-4");
+      expect(opencodeDefaultFallback).toContain("mode: subagent");
+      expect(opencodeDefaultFallback).toContain("permission:\n  edit: deny");
+
+      const opencodeOverridden = renderSubagent(localOverride, ctx, "opencode", {
+        opencodeGlobalAgents: opencodeGlobal,
+      });
+      expect(opencodeOverridden).toContain("model: anthropic/claude-opus-4");
+
+      const opencodeOrch = renderOrchestratorAgent(ctx, { opencodeGlobalAgents: opencodeGlobal });
+      expect(opencodeOrch).toContain("model: anthropic/claude-sonnet-4");
+      expect(opencodeOrch).toContain("mode: primary");
+      expect(opencodeOrch).toContain("| `researcher` | global | OpenCode global researcher |");
+
+      // Direct buildOpenCodeFrontmatter preserves mode and permission.edit
+      const ocFm = buildOpenCodeFrontmatter("reviewer", "Review", reviewer, {
+        model: "openai/gpt-5",
+      });
+      expect(ocFm).toContain("model: openai/gpt-5");
+      expect(ocFm).toContain("mode: subagent");
+      expect(ocFm).toContain("  edit: deny");
+
+      // Cross-platform isolation: passing Claude/OpenCode globals never mutates unrelated platforms
+      for (const platform of ["cursor", "antigravity", "codex", "vscode"] as const) {
+        expect(
+          renderSubagent(adel, ctx, platform, {
+            claudeGlobalAgents: claudeGlobal,
+            opencodeGlobalAgents: opencodeGlobal,
+          }),
+        ).toBe(renderSubagent(adel, ctx, platform));
+      }
+
+      // planSubagents with injectable claudeHomeDir & opencodeHomeDir
+      const planned = await planSubagents(
+        tempRepo,
+        [adel, reviewer],
+        ["claude-code", "opencode"],
+        { stack: ["ts"] },
+        { claudeHomeDir: tempHome, opencodeHomeDir: tempHome },
+      );
+      const claudeBe = planned.edits.find((e) => e.path === join(".claude", "agents", "adel.md"));
+      expect(claudeBe?.after).toContain("model: opus");
+      const opencodeBe = planned.edits.find(
+        (e) => e.path === join(".opencode", "agents", "adel.md"),
+      );
+      expect(opencodeBe?.after).toContain("model: openai/gpt-5");
+      const opencodeOrchEdit = planned.edits.find(
+        (e) => e.path === join(".opencode", "agents", "orchestrator.md"),
+      );
+      expect(opencodeOrchEdit?.after).toContain("model: anthropic/claude-sonnet-4");
+      expect(opencodeOrchEdit?.after).toContain("`researcher`");
+    } finally {
+      await rmTemp(tempHome);
+      await rmTemp(tempRepo);
+    }
   });
 });

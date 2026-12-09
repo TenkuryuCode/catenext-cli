@@ -4,9 +4,37 @@ import { join } from "node:path";
 import type { PlatformId } from "@catenext/shared";
 import { assertFolderMapPersonas } from "../init/answers.js";
 import type { FileEdit } from "../init/maintenance.js";
+import { buildAntigravityFrontmatter } from "../platforms/antigravity/frontmatter.js";
+import {
+  type AntigravityGlobalAgentsInput,
+  discoverAntigravityGlobalAgents,
+  mergeAntigravityGlobalPersonas,
+  resolveAntigravityGlobalAgentConfig,
+} from "../platforms/antigravity/global-discovery.js";
+import { ANTIGRAVITY_LEGACY_SUBAGENT_DIRS } from "../platforms/antigravity/paths.js";
+import {
+  renderAntigravityOrchestratorBody,
+  renderAntigravityOrchestratorStub,
+} from "../platforms/antigravity/prompts.js";
+import {
+  type ClaudeGlobalAgentsInput,
+  discoverClaudeGlobalConfig,
+  resolveClaudeGlobalAgentConfig,
+} from "../platforms/claude-code/global-discovery.js";
+import { buildClaudeCodeFrontmatter } from "../platforms/claude-code/index.js";
 import { renderCodexOrchestratorToml, renderCodexSubagentToml } from "../platforms/codex.js";
 import { PLATFORM_ADAPTERS } from "../platforms/index.js";
-import { markdownFrontmatterLines } from "../platforms/shared/serialize.js";
+import { buildOpenCodeFrontmatter } from "../platforms/opencode/frontmatter.js";
+import {
+  discoverOpenCodeGlobalConfig,
+  type OpenCodeGlobalAgentsInput,
+  resolveOpenCodeGlobalAgentConfig,
+} from "../platforms/opencode/global-discovery.js";
+import {
+  markdownFrontmatterLines,
+  resolveModel,
+  yamlScalar,
+} from "../platforms/shared/serialize.js";
 import {
   personaDescription,
   renderSubagentBody,
@@ -67,12 +95,89 @@ function routingTable(personas: PersonaItem[]): string[] {
   return lines;
 }
 
+export interface SubagentRenderOptions {
+  /** Pre-discovered Antigravity/Gemini global agents (Antigravity only; never affects other platforms). */
+  antigravityGlobalAgents?: AntigravityGlobalAgentsInput;
+  /** Pre-discovered Claude Code global config/agents (Claude Code only; never affects other platforms). */
+  claudeGlobalAgents?: ClaudeGlobalAgentsInput;
+  /** Alias for `claudeGlobalAgents`. */
+  claudeGlobalConfig?: ClaudeGlobalAgentsInput;
+  /** Pre-discovered OpenCode global config/agents (OpenCode only; never affects other platforms). */
+  opencodeGlobalAgents?: OpenCodeGlobalAgentsInput;
+  /** Alias for `opencodeGlobalAgents`. */
+  opencodeGlobalConfig?: OpenCodeGlobalAgentsInput;
+}
+
+function extractGlobalAgentsList<T>(
+  input: { readonly agents: readonly T[] } | readonly T[] | undefined,
+): readonly T[] {
+  if (!input) return [];
+  return Array.isArray(input) ? input : (input as { readonly agents: readonly T[] }).agents;
+}
+
+function mergeGlobalRoutingPersonas(
+  localPersonas: readonly PersonaItem[],
+  globalAgents: readonly {
+    alias: string;
+    isOrchestrator: boolean;
+    frontmatter: { description?: string; model?: string };
+  }[],
+  platform: "claude-code" | "opencode",
+): PersonaItem[] {
+  if (!globalAgents.length) return [...localPersonas];
+  const existing = new Set(localPersonas.map((p) => p.alias));
+  const merged: PersonaItem[] = [...localPersonas];
+  for (const agent of globalAgents) {
+    if (agent.isOrchestrator || existing.has(agent.alias)) continue;
+    existing.add(agent.alias);
+    merged.push({
+      alias: agent.alias,
+      role: "global",
+      rules: agent.frontmatter.description
+        ? [agent.frontmatter.description]
+        : [
+            `Global ${platform === "claude-code" ? "Claude Code" : "OpenCode"} agent (${agent.alias})`,
+          ],
+      repos: [],
+      scope: "project",
+      ...(agent.frontmatter.model
+        ? { platform_models: { [platform]: agent.frontmatter.model } }
+        : {}),
+    });
+  }
+  return merged;
+}
+
 function markdownFrontmatter(
   platform: PlatformId,
   name: string,
   description: string,
   persona?: PersonaItem,
+  opts?: SubagentRenderOptions,
 ): string[] {
+  if (platform === "antigravity" && opts?.antigravityGlobalAgents) {
+    const globalConfig = resolveAntigravityGlobalAgentConfig(
+      persona?.alias ?? name,
+      opts.antigravityGlobalAgents,
+    );
+    if (globalConfig) {
+      return buildAntigravityFrontmatter(name, description, persona, globalConfig);
+    }
+  }
+  const claudeGlobal = opts?.claudeGlobalAgents ?? opts?.claudeGlobalConfig;
+  if (platform === "claude-code" && claudeGlobal) {
+    const globalConfig = resolveClaudeGlobalAgentConfig(persona?.alias ?? name, claudeGlobal);
+    if (globalConfig) {
+      return buildClaudeCodeFrontmatter(name, description, persona, globalConfig);
+    }
+  }
+  const opencodeGlobal = opts?.opencodeGlobalAgents ?? opts?.opencodeGlobalConfig;
+  if (platform === "opencode" && opencodeGlobal) {
+    const globalConfig = resolveOpenCodeGlobalAgentConfig(persona?.alias ?? name, opencodeGlobal);
+    if (globalConfig) {
+      return buildOpenCodeFrontmatter(name, description, persona, globalConfig);
+    }
+  }
   const adapter = PLATFORM_ADAPTERS[platform];
   if (adapter?.subagentFrontmatter) {
     return adapter.subagentFrontmatter(name, description, persona);
@@ -108,11 +213,12 @@ export function renderSubagent(
   p: PersonaItem,
   ctx: AgentRenderContext = { stack: [], personas: [] },
   platform: PlatformId = "claude-code",
+  opts?: SubagentRenderOptions,
 ): string {
   if (platform === "codex") return renderCodexSubagent(p, ctx);
   const body = renderPersonaStubBody(p, ctx, platform);
   return [
-    ...markdownFrontmatter(platform, p.alias, personaDescription(p, platform), p),
+    ...markdownFrontmatter(platform, p.alias, personaDescription(p, platform), p, opts),
     SUBAGENT_MARKER,
     // Claude Code only: other platforms' stubs are byte-frozen (stubs-platforms.test.ts).
     ...(platform === "claude-code" ? [versionMarkerLine(generatorVersion(), body)] : []),
@@ -131,13 +237,25 @@ export function renderCodexSubagent(
 }
 
 /** OpenCode-style orchestrator agent (YAML frontmatter + structured body). Reference layout only. */
-export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
+export function renderOrchestratorAgent(
+  ctx: AgentRenderContext,
+  opts?: SubagentRenderOptions,
+): string {
   const stack = stackLine(ctx.stack);
+  const opencodeGlobal = opts?.opencodeGlobalAgents ?? opts?.opencodeGlobalConfig;
+  const orchGlobal = opencodeGlobal
+    ? resolveOpenCodeGlobalAgentConfig("orchestrator", opencodeGlobal)
+    : undefined;
+  const { explicitModel } = resolveModel(orchGlobal?.model);
+  const personas = opencodeGlobal
+    ? mergeGlobalRoutingPersonas(ctx.personas, extractGlobalAgentsList(opencodeGlobal), "opencode")
+    : ctx.personas;
   return [
     "---",
     "description: >-",
     "  Primary Catenext orchestrator. Plans tasks, delegates to persona subagents,",
     "  presents human approvals (1/2/3 card flow), keeps stack/context compact.",
+    ...(explicitModel ? [`model: ${yamlScalar(explicitModel)}`] : []),
     "mode: primary",
     "---",
     ORCHESTRATOR_MARKER,
@@ -162,7 +280,7 @@ export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
     "",
     "## Subagent routing",
     "",
-    ...routingTable(ctx.personas),
+    ...routingTable(personas),
     "",
     "- Model selection: read `runtime.platform` from `session_brief`/`get_project_context` and `personas[].platform_models[runtime.platform]` (default `inherit` when unset).",
     "",
@@ -210,12 +328,53 @@ export function renderOrchestratorAgent(ctx: AgentRenderContext): string {
 export function renderOrchestratorStub(
   ctx: AgentRenderContext,
   platform: PlatformId = "claude-code",
+  opts?: SubagentRenderOptions,
 ): string {
   if (platform === "codex") return renderCodexOrchestrator(ctx);
+  if (platform === "antigravity") {
+    if (opts?.antigravityGlobalAgents) {
+      const mergedCtx: AgentRenderContext = {
+        ...ctx,
+        personas: mergeAntigravityGlobalPersonas(ctx.personas, opts.antigravityGlobalAgents),
+      };
+      const orchGlobal = resolveAntigravityGlobalAgentConfig(
+        "orchestrator",
+        opts.antigravityGlobalAgents,
+      );
+      if (orchGlobal) {
+        const description =
+          "Catenext orchestrator — plan, delegate, present human approvals. Start with session_brief.";
+        return [
+          ...buildAntigravityFrontmatter("orchestrator", description, undefined, orchGlobal),
+          ORCHESTRATOR_MARKER,
+          "",
+          renderAntigravityOrchestratorBody(mergedCtx),
+        ].join("\n");
+      }
+      return renderAntigravityOrchestratorStub(mergedCtx);
+    }
+    return renderAntigravityOrchestratorStub(ctx);
+  }
+  const claudeGlobal = opts?.claudeGlobalAgents ?? opts?.claudeGlobalConfig;
+  const opencodeGlobal = opts?.opencodeGlobalAgents ?? opts?.opencodeGlobalConfig;
+  const personas =
+    platform === "claude-code" && claudeGlobal
+      ? mergeGlobalRoutingPersonas(
+          ctx.personas,
+          extractGlobalAgentsList(claudeGlobal),
+          "claude-code",
+        )
+      : platform === "opencode" && opencodeGlobal
+        ? mergeGlobalRoutingPersonas(
+            ctx.personas,
+            extractGlobalAgentsList(opencodeGlobal),
+            "opencode",
+          )
+        : ctx.personas;
   const description =
     "Catenext orchestrator — plan, delegate, present human approvals. Read AGENTS.md first.";
   return [
-    ...markdownFrontmatter(platform, "orchestrator", description),
+    ...markdownFrontmatter(platform, "orchestrator", description, undefined, opts),
     ORCHESTRATOR_MARKER,
     ...(platform === "claude-code" ? [versionMarkerLine(generatorVersion())] : []),
     "",
@@ -224,7 +383,7 @@ export function renderOrchestratorStub(
     `Stack: ${stackLine(ctx.stack)}`,
     "",
     "Personas:",
-    ...ctx.personas.map((p) => `- \`${p.alias}\` (${p.role})`),
+    ...personas.map((p) => `- \`${p.alias}\` (${p.role})`),
     "",
     "Epic isolation: one coding task per epic; service manages the checkout. Task isolation: separate worktrees for parallel tasks. Track all worktrees and ask separately before landing to default: PR | merge | revise | next.",
     "Model selection: read `runtime.platform` from `session_brief`/`get_project_context` and `personas[].platform_models` (default `inherit`).",
@@ -252,6 +411,7 @@ async function planDir(
   ctx: AgentRenderContext,
   platform: PlatformId,
   force = false,
+  renderOpts?: SubagentRenderOptions,
 ): Promise<{ edits: FileEdit[]; skipped: string[] }> {
   const edits: FileEdit[] = [];
   const skipped: string[] = [];
@@ -271,8 +431,8 @@ async function planDir(
   } else {
     const orchAfter =
       platform === "opencode"
-        ? renderOrchestratorAgent(ctx)
-        : renderOrchestratorStub(ctx, platform);
+        ? renderOrchestratorAgent(ctx, renderOpts)
+        : renderOrchestratorStub(ctx, platform, renderOpts);
     if (orchAfter !== orchBefore)
       edits.push({ path: orchPath, before: orchBefore, after: orchAfter });
   }
@@ -285,7 +445,7 @@ async function planDir(
       skipped.push(path);
       continue;
     }
-    const after = renderSubagent(p, ctx, platform);
+    const after = renderSubagent(p, ctx, platform, renderOpts);
     if (after !== before) edits.push({ path, before, after });
   }
   for (const path of await catenextAgentFilesIn(root, dir)) {
@@ -322,6 +482,22 @@ export async function planSubagents(
     keepObsolete?: boolean;
     createOnly?: boolean;
     validateFolderMap?: boolean;
+    /** Pre-discovered Antigravity/Gemini global agents (Antigravity only). */
+    antigravityGlobalAgents?: AntigravityGlobalAgentsInput;
+    /** Injectable homeDir to discover Antigravity/Gemini global agents from disk. */
+    antigravityHomeDir?: string;
+    /** Pre-discovered Claude Code global config/agents (Claude Code only). */
+    claudeGlobalAgents?: ClaudeGlobalAgentsInput;
+    /** Alias for `claudeGlobalAgents`. */
+    claudeGlobalConfig?: ClaudeGlobalAgentsInput;
+    /** Injectable homeDir to discover Claude Code global config/agents from disk. */
+    claudeHomeDir?: string;
+    /** Pre-discovered OpenCode global config/agents (OpenCode only). */
+    opencodeGlobalAgents?: OpenCodeGlobalAgentsInput;
+    /** Alias for `opencodeGlobalAgents`. */
+    opencodeGlobalConfig?: OpenCodeGlobalAgentsInput;
+    /** Injectable homeDir to discover OpenCode global config/agents from disk. */
+    opencodeHomeDir?: string;
   } = {},
 ): Promise<{ edits: FileEdit[]; skipped: string[] }> {
   if (opts.validateFolderMap) {
@@ -334,6 +510,30 @@ export async function planSubagents(
     layout: ctx.layout,
     projectContext: ctx.projectContext,
   };
+  let antigravityGlobalAgents = opts.antigravityGlobalAgents;
+  if (
+    antigravityGlobalAgents === undefined &&
+    opts.antigravityHomeDir !== undefined &&
+    platforms.includes("antigravity")
+  ) {
+    antigravityGlobalAgents = await discoverAntigravityGlobalAgents(opts.antigravityHomeDir);
+  }
+  let claudeGlobalAgents = opts.claudeGlobalAgents ?? opts.claudeGlobalConfig;
+  if (
+    claudeGlobalAgents === undefined &&
+    opts.claudeHomeDir !== undefined &&
+    platforms.includes("claude-code")
+  ) {
+    claudeGlobalAgents = await discoverClaudeGlobalConfig(opts.claudeHomeDir);
+  }
+  let opencodeGlobalAgents = opts.opencodeGlobalAgents ?? opts.opencodeGlobalConfig;
+  if (
+    opencodeGlobalAgents === undefined &&
+    opts.opencodeHomeDir !== undefined &&
+    platforms.includes("opencode")
+  ) {
+    opencodeGlobalAgents = await discoverOpenCodeGlobalConfig(opts.opencodeHomeDir);
+  }
   const edits: FileEdit[] = [];
   const skipped: string[] = [];
   const plannedDirs = new Map<string, PlatformId>();
@@ -342,7 +542,23 @@ export async function planSubagents(
     if (dir) plannedDirs.set(dir, platform);
   }
   for (const [dir, platform] of plannedDirs) {
-    const planned = await planDir(root, dir, personas, fullCtx, platform, Boolean(opts.force));
+    const platformRenderOpts: SubagentRenderOptions | undefined =
+      platform === "antigravity" && antigravityGlobalAgents
+        ? { antigravityGlobalAgents }
+        : platform === "claude-code" && claudeGlobalAgents
+          ? { claudeGlobalAgents }
+          : platform === "opencode" && opencodeGlobalAgents
+            ? { opencodeGlobalAgents }
+            : undefined;
+    const planned = await planDir(
+      root,
+      dir,
+      personas,
+      fullCtx,
+      platform,
+      Boolean(opts.force),
+      platformRenderOpts,
+    );
     edits.push(
       ...planned.edits.filter(
         (edit) =>
@@ -375,7 +591,7 @@ export async function catenextSubagentFiles(
     : new Set(Object.values(SUBAGENT_DIRS).filter((d): d is string => Boolean(d)));
   // Always scan legacy Antigravity path when cleaning all or antigravity.
   if (!platforms || platforms.includes("antigravity")) {
-    for (const legacy of LEGACY_SUBAGENT_DIRS) dirs.add(legacy);
+    for (const legacy of ANTIGRAVITY_LEGACY_SUBAGENT_DIRS) dirs.add(legacy);
   }
   const out: string[] = [];
   for (const dir of dirs) {

@@ -1,6 +1,6 @@
-# Upgrading Catenext to v0.26.3
+# Upgrading Catenext to v0.26.4
 
-This guide explains **what changed through `v0.26.3`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
+This guide explains **what changed through `v0.26.4`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
 
 ---
 
@@ -12,7 +12,7 @@ Run these steps in order:
 # 1. Update the global CLI
 npm install -g catenext@latest
 
-# 2. Check installed version (should show 0.26.3)
+# 2. Check installed version (should show 0.26.4)
 catenext --version
 
 # 3. Inside EACH initialized project, sync MCP config, instructions, and stubs
@@ -25,7 +25,7 @@ catenext verify --platform claude-code
 catenext doctor
 ```
 
-5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.3` MCP server binary.
+5. **Restart your AI app completely** (quit and reopen) so it starts the `0.26.4` MCP server binary.
 
 Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills, audit log) is **never overwritten or wiped** during an upgrade.
 
@@ -33,7 +33,17 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 ## What changed from earlier versions?
 
-### 1. From `0.26.2` → `0.26.3`
+### 1. From `0.26.3` → `0.26.4`
+
+| Area | What changed in `0.26.4` | Impact on existing projects |
+| --- | --- | --- |
+| **Existing global agents** | Setup now checks your global agents in Antigravity/Gemini, Claude Code, and OpenCode first, then recommends reusing them or creating new ones. | **Safe & optional.** Your current project setup stays as-is; run `catenext sync --platform <id>` anytime to refresh. |
+| **Optional global sync (Antigravity)** | Added `--global`, `--global-agents`, and `--global-skills` flags (with `--dry-run` preview) to share agents and skills across projects while keeping project overrides. | **Opt-in only.** Nothing in your home folder is touched unless you explicitly allow it. |
+| **Shorter prompts & checks (Antigravity)** | Antigravity prompts use 51%–66% fewer tokens (`balanced` or `lean`), and `catenext verify` / `catenext doctor` check for setup drift or mismatched MCP paths. | **Antigravity only.** No changes to other AI apps. |
+
+No schema migration is required for `0.26.4`.
+
+### 2. From `0.26.2` → `0.26.3`
 
 | Area | What changed in `0.26.3` | Impact on existing projects |
 | --- | --- | --- |
@@ -44,7 +54,7 @@ Your `.catenext/catenext.sqlite` database (epics, tasks, handoffs, docs, skills,
 
 No schema migration is required for `0.26.3`.
 
-### 2. From `0.26.1` → `0.26.2`
+### 3. From `0.26.1` → `0.26.2`
 
 | Area | What changed in `0.26.2` | Impact on existing projects |
 | --- | --- | --- |
@@ -55,7 +65,7 @@ No schema migration is required for `0.26.3`.
 
 No schema migration or config change is required for `0.26.2`.
 
-### 3. From `0.25.1` → `0.26.1`
+### 4. From `0.25.1` → `0.26.1`
 
 | Area | What changed in `0.26.1` | Impact on existing projects |
 | --- | --- | --- |

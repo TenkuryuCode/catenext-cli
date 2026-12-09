@@ -16,6 +16,7 @@ import { stateFilePath } from "../core/config.js";
 import { openDatabaseAt, type WinAclProbe } from "../db/open.js";
 import { insertTaskEvents } from "../db/task-events.js";
 import { checkFolderMapPersonas } from "../doctor/checks.js";
+import { runDoctor } from "../doctor/index.js";
 import { BLOCK_START } from "../init/agents-md.js";
 import {
   assertFolderMapPersonas,
@@ -28,6 +29,7 @@ import { applyInit, planInit } from "../init/index.js";
 import { entryMatchesRoot, selectedAdapters, WINDSURF_UNSUPPORTED } from "../init/mcp-config.js";
 import { renderSkill } from "../skills/index.js";
 import { testAcl } from "../test-helpers/acl-probe.js";
+import { doctorProbes } from "../test-helpers/doctor-probe.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { formatChecks, verifySetup } from "./index.js";
 
@@ -845,5 +847,125 @@ describe("folder_map owner validation", () => {
       [true, true],
     ]);
     expect(report.checks[0]?.message).toContain("Persona terdaftar: backend-dev [backend]");
+  });
+});
+
+describe("Antigravity verify & doctor integration", () => {
+  let fakeHome: string;
+
+  beforeEach(async () => {
+    fakeHome = await mkdtemp(join(tmpdir(), "catenext-ag-home-"));
+  });
+
+  afterEach(async () => {
+    await rmTemp(fakeHome);
+  });
+
+  it("emits zero Antigravity checks when antigravity is not configured", async () => {
+    const config = makeConfig(["cursor"]);
+    await writeRepo(".catenext/config.yaml", stringify(config));
+    const lines = await verifySetup(root, config, ["cursor"], { ...testAcl, homeDir: fakeHome });
+    expect(
+      lines.some((l) => l.id?.startsWith("antigravity.") || l.id?.startsWith("stubs.antigravity.")),
+    ).toBe(false);
+
+    const report = await runDoctor({
+      cwd: root,
+      version: "0.26.2",
+      homeDir: fakeHome,
+      ...testAcl,
+      ...doctorProbes,
+    });
+    expect(
+      report.checks.some(
+        (c) => c.id.startsWith("antigravity.") || c.id.startsWith("stubs.antigravity."),
+      ),
+    ).toBe(false);
+  });
+
+  it("runs Antigravity frontmatter, global, and MCP root checks in verifySetup and runDoctor", async () => {
+    await applyInit(
+      root,
+      await planInit({
+        root,
+        platforms: ["antigravity"],
+        mcpCommand: CMD,
+      }),
+    );
+    const config = makeConfig(["antigravity"]);
+    await writeRepo(".catenext/config.yaml", stringify(config));
+    const personas = [
+      { alias: "be", role: "backend", scope: "project" as const, rules: [], repos: [] },
+      { alias: "reviewer", role: "reviewer", scope: "project" as const, rules: [], repos: [] },
+    ];
+    await writeRepo(
+      ".agents/agents/orchestrator.md",
+      renderOrchestratorStub({ stack: ["node"], personas }, "antigravity"),
+    );
+    for (const p of personas) {
+      await writeRepo(
+        `.agents/agents/${p.alias}.md`,
+        renderSubagent(p, { stack: ["node"], personas }, "antigravity"),
+      );
+    }
+
+    const cleanVerify = await verifySetup(root, config, ["antigravity"], {
+      ...testAcl,
+      homeDir: fakeHome,
+    });
+    expect(cleanVerify.find((l) => l.id === "stubs.antigravity.frontmatter")).toMatchObject({
+      ok: true,
+    });
+    expect(cleanVerify.find((l) => l.id === "stubs.antigravity.drift")).toMatchObject({
+      ok: true,
+    });
+    expect(cleanVerify.find((l) => l.id === "antigravity.global")).toMatchObject({
+      ok: true,
+    });
+    expect(cleanVerify.find((l) => l.id === "antigravity.mcp.root")).toMatchObject({
+      ok: true,
+    });
+
+    // Introduce a global MCP config pointing to a different repo root
+    const globalMcp = join(fakeHome, ".gemini", "antigravity", "mcp_config.json");
+    await mkdir(join(globalMcp, ".."), { recursive: true });
+    await writeFile(
+      globalMcp,
+      JSON.stringify({
+        mcpServers: { catenext: { command: "catenext", args: ["mcp", "--root", "/other/repo"] } },
+      }),
+      "utf8",
+    );
+
+    const warnVerify = await verifySetup(root, config, ["antigravity"], {
+      ...testAcl,
+      homeDir: fakeHome,
+    });
+    expect(warnVerify.find((l) => l.id === "antigravity.mcp.root")).toMatchObject({
+      ok: true,
+      warn: true,
+      hint: expect.stringContaining("/other/repo"),
+    });
+
+    const doctorReport = await runDoctor({
+      cwd: root,
+      version: "0.26.2",
+      homeDir: fakeHome,
+      ...testAcl,
+      ...doctorProbes,
+    });
+    expect(doctorReport.checks.find((c) => c.id === "antigravity.global")).toMatchObject({
+      status: "ok",
+    });
+    expect(doctorReport.checks.find((c) => c.id === "antigravity.mcp.root")).toMatchObject({
+      status: "warning",
+      path: "~/.gemini/antigravity/mcp_config.json",
+    });
+    expect(doctorReport.checks.find((c) => c.id === "stubs.antigravity.frontmatter")).toMatchObject(
+      {
+        status: "ok",
+        message: "Antigravity stub frontmatter is valid.",
+      },
+    );
   });
 });

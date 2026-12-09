@@ -1,9 +1,9 @@
 import type { PlatformId } from "@catenext/shared";
-import { antigravityAdapter } from "./antigravity.js";
+import { antigravityAdapter } from "./antigravity/index.js";
 import { claudeCodeAdapter } from "./claude-code/index.js";
 import { codexAdapter } from "./codex.js";
 import { cursorAdapter } from "./cursor.js";
-import { opencodeAdapter } from "./opencode.js";
+import { opencodeAdapter } from "./opencode/index.js";
 import type { PlatformAdapter } from "./types.js";
 import { vscodeAdapter } from "./vscode.js";
 import { windsurfAdapter } from "./windsurf.js";

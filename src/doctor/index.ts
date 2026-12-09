@@ -8,6 +8,7 @@ import {
 import { type ResolveBinOptions, resolveBin } from "../core/bin-resolve.js";
 import { configuredPlatforms, stateFilePath } from "../core/config.js";
 import type { WinAclProbe } from "../db/open.js";
+import { antigravityArtifactFinding, doctorAntigravity } from "../platforms/antigravity/verify.js";
 import { doctorClaudeSettings } from "../platforms/claude-code/verify.js";
 import { inspectLocalSkills, inspectOnboardingArtifacts } from "../verify/artifacts.js";
 import { formatNextFixTips } from "../verify/format.js";
@@ -132,6 +133,8 @@ export async function runDoctor(options: {
   probe?: PlatformProbe;
   /** Injectable win32 ACL probe forwarded to the state-file checks (tests). */
   aclProbe?: WinAclProbe;
+  /** Injectable home directory for global platform checks (tests never touch real `$HOME`). */
+  homeDir?: string;
 }): Promise<DoctorReport> {
   const id = "project.config";
   const project = await loadDoctorProject(options.cwd).catch(() => undefined);
@@ -180,10 +183,13 @@ export async function runDoctor(options: {
     await checkCodeSize(root),
     ...(await checkMcp(root, platforms, options.platform)),
     ...(platforms.includes("claude-code") ? await doctorClaudeSettings(root) : []),
+    ...(platforms.includes("antigravity")
+      ? await doctorAntigravity(root, { homeDir: options.homeDir })
+      : []),
     await checkVersion(root, options.version),
     ...(await checkWin32(root, options.platform, options.probe)),
     ...skillLines.map(skillFinding),
-    ...artifactLines.map(artifactFinding),
+    ...artifactLines.map((line) => antigravityArtifactFinding(line) ?? artifactFinding(line)),
     ...(options.deep ? await checkDeep(root, options.deepProbe) : []),
   ].map(({ fix, ...rest }) => (options.fix && fix ? { ...rest, fix } : rest));
   const nextFix = formatNextFixTips(
