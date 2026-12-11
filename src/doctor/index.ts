@@ -14,8 +14,6 @@ import { inspectLocalSkills, inspectOnboardingArtifacts } from "../verify/artifa
 import { formatNextFixTips } from "../verify/format.js";
 import {
   artifactFinding,
-  checkArchitectureBoundaries,
-  checkCodeSize,
   checkFolderMapOwnership,
   checkFolderMapPersonas,
   checkVersion,
@@ -26,6 +24,7 @@ import {
 } from "./checks.js";
 import { checkDeep, type DeepProbe } from "./deep.js";
 import { type DoctorReport, type Finding, finding } from "./format.js";
+import { checkSourceGuardrails } from "./guardrails.js";
 import { checkMcp } from "./mcp.js";
 import { checkSqlite } from "./sqlite.js";
 
@@ -179,8 +178,7 @@ export async function runDoctor(options: {
     await checkWorktrees(root),
     await checkFolderMapPersonas(root, config),
     await checkFolderMapOwnership(root, config),
-    await checkArchitectureBoundaries(root),
-    await checkCodeSize(root),
+    ...(await checkSourceGuardrails(root)),
     ...(await checkMcp(root, platforms, options.platform)),
     ...(platforms.includes("claude-code") ? await doctorClaudeSettings(root) : []),
     ...(platforms.includes("antigravity")
@@ -196,7 +194,7 @@ export async function runDoctor(options: {
     collectDoctorFixLines([...skillLines, ...artifactLines], checks),
   );
   return {
-    ok: !checks.some(({ status }) => status === "error" || status === "warning"),
+    ok: !checks.some(({ status }) => status === "error"),
     checks,
     nextFix,
   };

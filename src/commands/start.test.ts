@@ -107,8 +107,8 @@ describe("runStartSteps", () => {
     );
     expect(calls).toEqual(["init", "sync", "index", "doctor", "verify"]);
     const summary = formatStartSummary(doctorFails, "apply", plain).join("\n");
-    expect(summary).toContain("✗ doctor: gagal (kode keluar 1)");
-    expect(summary).toContain("Perbaiki langkah doctor");
+    expect(summary).toContain("✗ doctor: failed (exit code 1)");
+    expect(summary).toContain("Fix step doctor");
   });
 });
 
@@ -199,6 +199,54 @@ describe("registerStartCommand", () => {
       expect(out).toContain("First Task Prompt");
       expect(out).toContain("session_brief");
       expect(out).toContain("APPROVAL NEEDED (1/2/3)");
+    } finally {
+      console.log = log;
+      process.chdir(prevCwd);
+      await rmTemp(dir);
+    }
+  });
+
+  it("preserves existing configured platforms when --platform is omitted", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-start-platforms-")));
+    const prevCwd = process.cwd();
+    const seen: string[][] = [];
+    const log = console.log;
+    try {
+      process.chdir(dir);
+      const { mkdir } = await import("node:fs/promises");
+      await mkdir(join(dir, ".catenext"), { recursive: true });
+      await writeFile(
+        join(dir, CONFIG_PATH),
+        [
+          "schema_version: 2",
+          "project_id: 11111111-1111-4111-8111-111111111111",
+          "repo_name: demo",
+          "platforms:",
+          "  - claude-code",
+          "  - cursor",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const program = new Command().exitOverride();
+      registerStartCommand(program, {
+        isTTY: false,
+        runner: async (args) => {
+          seen.push(args);
+          return 0;
+        },
+      });
+      console.log = () => {};
+      await program.parseAsync(["node", "catenext", "start", "--yes"]);
+
+      expect(seen).toEqual([
+        ["init", "--yes", "--platform", "claude-code,cursor"],
+        ["sync", "--yes", "--platform", "claude-code,cursor"],
+        ["index"],
+        ["doctor"],
+        ["verify", "--platform", "claude-code,cursor"],
+      ]);
     } finally {
       console.log = log;
       process.chdir(prevCwd);
@@ -328,14 +376,14 @@ describe("catenext start (e2e)", () => {
       const before = await readdir(root);
       const dry = await runStart(["--platform", "claude-code"]);
       expect(dry.status, dry.text).toBe(0);
-      expect(dry.text).toContain("hanya dry-run");
-      expect(dry.text).toContain("(dry-run) Tidak ada yang ditulis.");
+      expect(dry.text).toContain("dry-run only");
+      expect(dry.text).toContain("(dry-run) Nothing written.");
       expect(await readdir(root)).toEqual(before);
 
       const applied = await runStart(["--yes", "--platform", "claude-code"]);
       expect(applied.status, applied.text).toBe(0);
       for (const id of ["init", "sync", "index", "doctor", "verify"])
-        expect(applied.text).toContain(`✓ ${id}: selesai`);
+        expect(applied.text).toContain(`✓ ${id}: done`);
       expect(existsSync(join(root, CONFIG_PATH))).toBe(true);
       expect(existsSync(join(root, ".mcp.json"))).toBe(true);
       expect(existsSync(join(root, "AGENTS.md"))).toBe(true);
@@ -450,7 +498,7 @@ describe("catenext start --bootstrap", () => {
     }
 
     expect(process.exitCode).toBe(1);
-    expect(lines.join("\n")).toContain("Dibatalkan. Tidak ada yang ditulis.");
+    expect(lines.join("\n")).toContain("Cancelled. Nothing written.");
     expect(existsSync(join(root, CONFIG_PATH))).toBe(false);
     expect(existsSync(join(root, "docs", "adr-stack-choice.md"))).toBe(false);
   });

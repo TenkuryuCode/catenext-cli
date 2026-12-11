@@ -233,7 +233,7 @@ describe("antigravity orchestrator stub (balanced & lean profiles)", () => {
     }
   });
 
-  it("meets token budgets: balanced saves >=40% vs generic 3-layer cold-start and lean fits ~250-350 tokens", () => {
+  it("meets token budgets: balanced saves >=35% vs generic 3-layer cold-start and lean fits <=400 tokens", () => {
     const ctxBalanced = makeCtx({
       work_style: "balanced",
       isolation: { mode: "inplace", max_worktrees: 2 },
@@ -259,10 +259,10 @@ describe("antigravity orchestrator stub (balanced & lean profiles)", () => {
     const leanOrch = renderAntigravityOrchestratorStub(ctxLean, { profile: "lean" });
     const leanTotal = estimateTokens(leanEntry) + estimateTokens(leanOrch);
 
-    // Balanced achieves >= 40% reduction vs generic 3-layer cold-start.
-    expect(balancedTotal).toBeLessThanOrEqual(Math.floor(genericColdStartTokens * 0.6));
-    // Lean total (entry + orchestrator) stays within the ~250-350 token target.
-    expect(leanTotal).toBeLessThanOrEqual(350);
+    // Balanced achieves >= 35% reduction vs generic 3-layer cold-start (including explicit orchestrator tools frontmatter).
+    expect(balancedTotal).toBeLessThanOrEqual(Math.floor(genericColdStartTokens * 0.65));
+    // Lean total (entry + orchestrator, including explicit orchestrator tools frontmatter) stays within <=400 tokens.
+    expect(leanTotal).toBeLessThanOrEqual(400);
     expect(leanTotal).toBeLessThan(balancedTotal);
     expect(estimateTokens(leanOrch)).toBeLessThan(estimateTokens(balancedOrch));
   });

@@ -71,7 +71,7 @@ export function registerProjectCommands(program: Command) {
   for (const name of ["show", "verify"] as const) {
     context
       .command(name)
-      .option("--json", "Keluaran JSON")
+      .option("--json", "JSON output")
       .action((opts: { json?: boolean }) =>
         friendly(async () => {
           const root = await requireRoot(true);
@@ -118,10 +118,10 @@ export function registerProjectCommands(program: Command) {
   }
   const rootCmd = program
     .command("root")
-    .description("Workspace roots di luar (atau di dalam) checkout; dimiliki persona");
+    .description("Persona-owned workspace roots inside or outside the checkout");
   rootCmd
     .command("list")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) =>
       friendly(async () => {
         const res = await (await cliService()).callTool("manage_roots", { action: "list" });
@@ -136,10 +136,10 @@ export function registerProjectCommands(program: Command) {
     );
   rootCmd
     .command("add")
-    .argument("<path>", "Path absolut atau relatif")
-    .option("--persona <alias>", "Persona pemilik root")
-    .option("--label <text>", "Label singkat")
-    .option("--json", "Keluaran JSON")
+    .argument("<path>", "Absolute or relative path")
+    .option("--persona <alias>", "Owner persona")
+    .option("--label <text>", "Short label")
+    .option("--json", "JSON output")
     .action((path: string, opts: { persona?: string; label?: string; json?: boolean }) =>
       friendly(async () => {
         const res = await (await cliService()).callTool("manage_roots", {
@@ -154,8 +154,8 @@ export function registerProjectCommands(program: Command) {
     );
   rootCmd
     .command("remove")
-    .argument("<pathOrId>", "Path atau root id")
-    .option("--json", "Keluaran JSON")
+    .argument("<pathOrId>", "Path or root ID")
+    .option("--json", "JSON output")
     .action((pathOrId: string, opts: { json?: boolean }) =>
       friendly(async () => {
         const asId = /^[0-9a-f-]{36}$/i.test(pathOrId);
@@ -170,20 +170,20 @@ export function registerProjectCommands(program: Command) {
 
   const permCmd = program
     .command("permission")
-    .description("Lihat dan atur matriks izin proyek ini");
+    .description("Inspect and configure project permission matrix");
   permCmd
     .command("list", { isDefault: true })
-    .description("Daftar izin saat ini per aksi")
-    .option("--json", "Keluaran JSON")
+    .description("List current permissions per action")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) =>
       friendly(async () => permissionList(await cliService(), Boolean(opts.json))),
     );
   permCmd
     .command("set")
-    .description(`Atur principal untuk aksi (${PERMISSION_ACTIONS.join(", ")})`)
-    .argument("<action>", `Salah satu: ${PERMISSION_ACTIONS.join(", ")}`)
-    .argument("<principals...>", "Principal yang diizinkan (mis. human orchestrator)")
-    .option("--json", "Keluaran JSON")
+    .description(`Set principals for action (${PERMISSION_ACTIONS.join(", ")})`)
+    .argument("<action>", `One of: ${PERMISSION_ACTIONS.join(", ")}`)
+    .argument("<principals...>", "Allowed principals (e.g. human orchestrator)")
+    .option("--json", "JSON output")
     .action((action: string, principals: string[], opts: { json?: boolean }) =>
       friendly(async () =>
         permissionSet(await cliService(), action, principals, Boolean(opts.json)),
@@ -191,10 +191,10 @@ export function registerProjectCommands(program: Command) {
     );
   permCmd
     .command("grant")
-    .description("Tambahkan principal ke aksi permission")
-    .argument("<action>", `Salah satu: ${PERMISSION_ACTIONS.join(", ")}`)
-    .argument("<principal>", "Principal yang ditambahkan (mis. human, orchestrator)")
-    .option("--json", "Keluaran JSON")
+    .description("Grant principal to permission action")
+    .argument("<action>", `One of: ${PERMISSION_ACTIONS.join(", ")}`)
+    .argument("<principal>", "Principal to add (e.g. human, orchestrator)")
+    .option("--json", "JSON output")
     .action((action: string, principal: string, opts: { json?: boolean }) =>
       friendly(async () =>
         permissionGrant(await cliService(), action, principal, Boolean(opts.json)),
@@ -202,10 +202,10 @@ export function registerProjectCommands(program: Command) {
     );
   permCmd
     .command("revoke")
-    .description("Cabut principal dari aksi permission")
-    .argument("<action>", `Salah satu: ${PERMISSION_ACTIONS.join(", ")}`)
-    .argument("<principal>", "Principal yang dicabut (mis. orchestrator)")
-    .option("--json", "Keluaran JSON")
+    .description("Revoke principal from permission action")
+    .argument("<action>", `One of: ${PERMISSION_ACTIONS.join(", ")}`)
+    .argument("<principal>", "Principal to remove (e.g. orchestrator)")
+    .option("--json", "JSON output")
     .action((action: string, principal: string, opts: { json?: boolean }) =>
       friendly(async () =>
         permissionRevoke(await cliService(), action, principal, Boolean(opts.json)),
@@ -214,46 +214,41 @@ export function registerProjectCommands(program: Command) {
 
   program
     .command("index")
-    .description("Bangun ulang indeks graf kode lokal (file/symbol/import) di SQLite")
-    .option("--summary", "Cetak ringkasan arsitektur graf kode")
+    .description("Rebuild local code graph index (files/symbols/imports) in SQLite")
+    .option("--summary", "Print code graph architecture summary")
     .option(
       "--write-doc [slug]",
-      "Simpan ringkasan arsitektur ke dokumen proyek (default: architecture)",
+      "Save architecture summary to project doc (default: architecture)",
     )
-    .option("--impact <path>", "Analisis file terdampak secara transitif untuk <path>")
+    .option("--impact <path>", "Analyze transitively impacted files for <path>")
     .option(
       "--depth <n>",
-      "Kedalaman kelompok direktori (1-5) atau hop dampak (1-3)",
+      "Directory grouping depth (1-5) or impact hops (1-3)",
       parseIntRange("--depth", 1, 5),
       2,
     )
     .option(
       "--limit <n>",
-      "Jumlah maksimal file terdampak untuk --impact (1-40)",
+      "Max impacted files for --impact (1-40)",
       parseIntRange("--limit", 1, 40),
       20,
     )
     .option(
       "--max-hubs <n>",
-      "Jumlah maksimal hub arsitektur (1-30)",
+      "Max architecture hubs (1-30)",
       parseIntRange("--max-hubs", 1, 30),
       12,
     )
-    .option("--include-tests", "Sertakan file test pada ringkasan dan analisis dampak")
-    .option(
-      "--embeddings",
-      "Bangun indeks vektor embedding inkremental (memerlukan config.embeddings)",
-    )
-    .option("--force", "Paksa re-index penuh meskipun indeks masih fresh")
+    .option("--include-tests", "Include test files in summary and impact analysis")
+    .option("--embeddings", "Build incremental embedding vector index (requires config.embeddings)")
+    .option("--force", "Force full re-index even if index is fresh")
     .option(
       "--install-hooks",
-      "Pasang git hook post-commit/post-checkout/post-merge untuk re-index otomatis (hook lama dirantai, tidak ditimpa)",
+      "Install post-commit/post-checkout/post-merge git hooks for auto re-index (chains existing hooks)",
     )
-    .option("--uninstall-hooks", "Lepas git hook re-index otomatis (hook lama dipulihkan)")
-    .addOption(
-      new Option("--hook <event>", "Internal: dijalankan oleh git hook Catenext").hideHelp(),
-    )
-    .option("--json", "Keluaran JSON")
+    .option("--uninstall-hooks", "Remove auto re-index git hooks (restores previous hooks)")
+    .addOption(new Option("--hook <event>", "Internal: invoked by Catenext git hook").hideHelp())
+    .option("--json", "JSON output")
     .action((opts: IndexCommandOpts & IndexHookOpts) =>
       friendly(async () => {
         if (opts.hook !== undefined) {
@@ -272,11 +267,11 @@ export function registerProjectCommands(program: Command) {
 
   const doc = program
     .command("doc")
-    .description("Dokumen proyek lokal (blueprint, ERD, arsitektur, keputusan)");
+    .description("Local project documents (blueprint, ERD, architecture, decisions)");
   doc
     .command("list")
-    .option("--include-archived", "Sertakan dokumen yang sudah diarsipkan")
-    .option("--json", "Keluaran JSON")
+    .option("--include-archived", "Include archived documents")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean; includeArchived?: boolean }) =>
       friendly(async () =>
         docList(await cliService(), {
@@ -288,9 +283,9 @@ export function registerProjectCommands(program: Command) {
   doc
     .command("get")
     .argument("<slug>")
-    .option("--outline", "Hanya daftar heading Markdown (tanpa isi lengkap)")
-    .option("--section <title>", "Hanya satu bagian yang cocok dengan judul heading")
-    .option("--json", "Keluaran JSON")
+    .option("--outline", "Markdown headings only (omit body)")
+    .option("--section <title>", "Only the section matching heading title")
+    .option("--json", "JSON output")
     .action((slug: string, opts: { json?: boolean; outline?: boolean; section?: string }) =>
       friendly(async () =>
         docGet(await cliService(), slug, {
@@ -303,28 +298,28 @@ export function registerProjectCommands(program: Command) {
   doc
     .command("archive")
     .argument("<slug>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((slug: string, opts: { json?: boolean }) =>
       friendly(async () => docArchive(await cliService(), slug, Boolean(opts.json))),
     );
   doc
     .command("restore")
     .argument("<slug>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((slug: string, opts: { json?: boolean }) =>
       friendly(async () => docRestore(await cliService(), slug, Boolean(opts.json))),
     );
   doc
     .command("save")
-    .argument("<slug>", "Slug dokumen, mis. blueprint atau erd")
-    .requiredOption("--file <path>", "File Markdown berisi dokumen")
-    .option("--title <text>", "Judul dokumen (default: slug)")
-    .option("--kind <kind>", `Salah satu: ${DOCUMENT_KINDS.join(", ")}`, "other")
+    .argument("<slug>", "Document slug, e.g. blueprint or erd")
+    .requiredOption("--file <path>", "Markdown file containing document")
+    .option("--title <text>", "Document title (default: slug)")
+    .option("--kind <kind>", `One of: ${DOCUMENT_KINDS.join(", ")}`, "other")
     .option(
       "--expected-version <n>",
-      "Versi yang Anda baca (0 = dokumen baru); mencegah menimpa sesi lain. Jangan pakai --version (bentrok flag versi CLI).",
+      "Version you read (0 = new doc) to prevent overwrites; do not use --version",
     )
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action(
       (
         slug: string,
@@ -349,18 +344,18 @@ export function registerProjectCommands(program: Command) {
 
   program
     .command("search")
-    .description("Cari dokumen, skill, task, atau kode lokal")
-    .argument("<query>", "Query pencarian")
+    .description("Search local documents, skills, tasks, or code")
+    .argument("<query>", "Search query")
     .option(
       "--source <src>",
-      "Sumber: document|skill|task|code|epic_summary (bisa diulang; tanpa --source = semua sumber, termasuk code)",
+      "Source: document|skill|task|code|epic_summary (repeatable; default: all including code)",
       (v, prev: string[]) => [...prev, v],
       [] as string[],
     )
-    .option("--path <prefix>", "Filter hasil berdasarkan prefix path")
-    .option("--compact", "Keluaran ringkas 1 baris per hasil")
-    .option("-n, --limit <n>", "Jumlah hasil", (v) => Number.parseInt(v, 10), 8)
-    .option("--json", "Keluaran JSON")
+    .option("--path <prefix>", "Filter results by path prefix")
+    .option("--compact", "Compact 1-line output per result")
+    .option("-n, --limit <n>", "Max results", (v) => Number.parseInt(v, 10), 8)
+    .option("--json", "JSON output")
     .action(
       (
         query: string,
@@ -379,22 +374,22 @@ export function registerProjectCommands(program: Command) {
 
   const graph = program
     .command("graph")
-    .description("Kueri graf kode lokal (symbol, tetangga, dampak, ringkasan, code map, file)");
+    .description("Query local code graph (symbols, neighbors, impact, summary, code map, files)");
 
   graph
     .command("search")
-    .description("Cari definisi symbol pada graf kode lokal (setara symbol_search)")
-    .argument("<query>", "Nama atau potongan nama symbol")
-    .option("--kind <kind>", "Filter jenis symbol (function, class, type, ...)")
-    .option("--path <prefix>", "Filter symbol berdasarkan prefix path")
+    .description("Search symbol definitions in local code graph (symbol_search)")
+    .argument("<query>", "Symbol name or substring")
+    .option("--kind <kind>", "Filter symbol kind (function, class, type, ...)")
+    .option("--path <prefix>", "Filter symbols by path prefix")
     .addOption(
-      new Option("--match <mode>", "Mode pencocokan symbol")
+      new Option("--match <mode>", "Symbol match mode")
         .choices([...SYMBOL_MATCH_MODES])
         .default("contains"),
     )
-    .option("-n, --limit <n>", "Jumlah maksimal hasil (1-40)", parseIntRange("--limit", 1, 40), 20)
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .option("-n, --limit <n>", "Max results (1-40)", parseIntRange("--limit", 1, 40), 20)
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (
         query: string,
@@ -411,17 +406,17 @@ export function registerProjectCommands(program: Command) {
 
   graph
     .command("neighbors")
-    .description("Lihat edge import/export langsung atau 2-hop untuk file (setara graph_neighbors)")
-    .argument("<paths...>", "Daftar path file target (1-5)")
-    .option("--hops <n>", "Jumlah hop tetangga (1-2)", parseIntRange("--hops", 1, 2), 1)
+    .description("Show 1- or 2-hop import/export edges for files (graph_neighbors)")
+    .argument("<paths...>", "Target file paths (1-5)")
+    .option("--hops <n>", "Neighbor hops (1-2)", parseIntRange("--hops", 1, 2), 1)
     .addOption(
-      new Option("--direction <dir>", "Arah edge graf")
+      new Option("--direction <dir>", "Graph edge direction")
         .choices([...GRAPH_DIRECTIONS])
         .default("both"),
     )
-    .option("-n, --limit <n>", "Jumlah maksimal edge (1-40)", parseIntRange("--limit", 1, 40), 20)
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .option("-n, --limit <n>", "Max edges (1-40)", parseIntRange("--limit", 1, 40), 20)
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (
         paths: string[],
@@ -437,18 +432,13 @@ export function registerProjectCommands(program: Command) {
 
   graph
     .command("impact")
-    .description("Analisis dampak transitif untuk file target (setara graph_impact)")
-    .argument("<paths...>", "Daftar path file target (1-5)")
-    .option("--hops <n>", "Kedalaman hop dampak (1-3)", parseIntRange("--hops", 1, 3), 2)
-    .option(
-      "-n, --limit <n>",
-      "Jumlah maksimal file terdampak (1-40)",
-      parseIntRange("--limit", 1, 40),
-      20,
-    )
-    .option("--include-tests", "Sertakan file test pada analisis dampak")
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .description("Analyze transitive impact for target files (graph_impact)")
+    .argument("<paths...>", "Target file paths (1-5)")
+    .option("--hops <n>", "Impact hop depth (1-3)", parseIntRange("--hops", 1, 3), 2)
+    .option("-n, --limit <n>", "Max impacted files (1-40)", parseIntRange("--limit", 1, 40), 20)
+    .option("--include-tests", "Include test files in impact analysis")
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (
         paths: string[],
@@ -464,12 +454,12 @@ export function registerProjectCommands(program: Command) {
 
   graph
     .command("summary")
-    .description("Ringkasan arsitektur graf kode (setara graph_summary)")
-    .option("--depth <n>", "Kedalaman kelompok direktori (1-5)", parseIntRange("--depth", 1, 5), 2)
-    .option("--prefix <prefix>", "Batasi ringkasan ke prefix path tertentu")
-    .option("--include-tests", "Sertakan file test")
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .description("Code graph architecture summary (graph_summary)")
+    .option("--depth <n>", "Directory grouping depth (1-5)", parseIntRange("--depth", 1, 5), 2)
+    .option("--prefix <prefix>", "Restrict summary to path prefix")
+    .option("--include-tests", "Include test files")
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (opts: {
         depth: number;
@@ -482,22 +472,22 @@ export function registerProjectCommands(program: Command) {
 
   graph
     .command("map")
-    .description("Peta symbol, edge, dan test terkait dalam budget byte (setara code_map)")
-    .argument("[paths...]", "Path file seed (1-5)")
-    .option("--prefix <prefix>", "Pilih file seed atau filter di bawah prefix path")
+    .description("Byte-bounded map of symbols, edges, and related tests (code_map)")
+    .argument("[paths...]", "Seed file paths (1-5)")
+    .option("--prefix <prefix>", "Select seed files or filter under path prefix")
     .option(
       "--max-bytes <n>",
-      `Batas ukuran JSON output (1-${CODE_MAP_MAX_BYTES})`,
+      `JSON output byte budget (1-${CODE_MAP_MAX_BYTES})`,
       parseIntRange("--max-bytes", 1, CODE_MAP_MAX_BYTES),
     )
-    .option("--hops <n>", "Kedalaman graf (1-2)", parseIntRange("--hops", 1, 2), 1)
+    .option("--hops <n>", "Graph depth (1-2)", parseIntRange("--hops", 1, 2), 1)
     .addOption(
-      new Option("--direction <dir>", "Arah edge graf")
+      new Option("--direction <dir>", "Graph edge direction")
         .choices([...GRAPH_DIRECTIONS])
         .default("both"),
     )
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (
         paths: string[],
@@ -514,12 +504,12 @@ export function registerProjectCommands(program: Command) {
 
   graph
     .command("files")
-    .description("Cari daftar file terindeks berdasarkan prefix/glob (setara find_files)")
-    .argument("[prefix]", "Prefix direktori/path")
-    .option("--glob <pattern>", "Filter path file dengan pola glob")
-    .option("-n, --limit <n>", "Jumlah maksimal file (1-100)", parseIntRange("--limit", 1, 100), 50)
-    .option("--json", "Keluaran JSON")
-    .option("--compact", "Keluaran ringkas 1 baris per item")
+    .description("List indexed files by prefix/glob (find_files)")
+    .argument("[prefix]", "Directory/path prefix")
+    .option("--glob <pattern>", "Filter file paths with glob pattern")
+    .option("-n, --limit <n>", "Max files (1-100)", parseIntRange("--limit", 1, 100), 50)
+    .option("--json", "JSON output")
+    .option("--compact", "Compact 1-line output per item")
     .action(
       (
         prefix: string | undefined,

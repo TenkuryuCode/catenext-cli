@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import {
@@ -19,12 +19,23 @@ import {
   resolveMcpCompactMode,
   resolveMcpProfile,
   resolveMcpRootStrategy,
+  type WorkStyle,
+  WorkStyleSchema,
 } from "@catenext/shared";
 import { createTwoFilesPatch } from "diff";
-import { parse, parseDocument, stringify } from "yaml";
+import {
+  type Document,
+  isMap,
+  isScalar,
+  parse,
+  parseDocument,
+  stringify,
+  type YAMLMap,
+} from "yaml";
 import { type ApprovalAction, ApprovalSnapshotSchema } from "../core/approval-policy.js";
 import { CONFIG_PATH, configuredPlatforms, stateFilePath } from "../core/config.js";
 import { WORKFLOW_PRESET_MAP, WORKFLOW_PRESETS } from "../init/interview-setup.js";
+import { listMcpToolCatalogSummary } from "../mcp/catalog.js";
 import { LocalService, LocalServiceError } from "../service/index.js";
 import type { WatchEventRow } from "../watch/snapshot.js";
 import { renderDashboardHtml } from "./html.js";
@@ -41,6 +52,7 @@ import {
 export const DEFAULT_UI_HOST = "127.0.0.1";
 export const DEFAULT_UI_PORT = 4173;
 export const DEFAULT_UI_INTERVAL_MS = 2000;
+export const DEFAULT_UI_MAX_SSE_CLIENTS = 16;
 
 export function isLoopbackHost(host: string): boolean {
   const normalized = host
@@ -62,6 +74,7 @@ export type UiServerOptions = {
   port?: number;
   epic?: string;
   intervalMs?: number;
+  maxSseClients?: number;
   collectSnapshot?: typeof collectUiSnapshot;
   collectTask?: typeof collectTaskDetail;
   collectDocument?: typeof collectDocumentDetail;
@@ -77,10 +90,30 @@ export type RunningUiServer = {
   close: () => Promise<void>;
 };
 
+const DEFAULT_CSP =
+  "default-src 'none'; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+
+function buildHtmlCsp(nonce: string): string {
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "frame-src 'none'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join("; ");
+}
+
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Cache-Control": "no-store",
+  "Content-Security-Policy": DEFAULT_CSP,
 };
 
 function sendJson(
@@ -97,9 +130,10 @@ function sendJson(
   res.end(JSON.stringify(body));
 }
 
-function sendHtml(res: ServerResponse, status: number, html: string) {
+function sendHtml(res: ServerResponse, status: number, html: string, cspNonce?: string) {
   res.writeHead(status, {
     ...SECURITY_HEADERS,
+    ...(cspNonce ? { "Content-Security-Policy": buildHtmlCsp(cspNonce) } : {}),
     "Content-Type": "text/html; charset=utf-8",
   });
   res.end(html);
@@ -135,17 +169,108 @@ function tokensEqual(expected: string, actual: string | string[] | undefined): b
   return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(actual, "utf8"));
 }
 
-function isAllowedOrigin(req: IncomingMessage): boolean {
+function getBoundPort(server: Server, fallbackPort?: number): number | null {
+  const addr = server.address();
+  if (addr && typeof addr === "object" && typeof addr.port === "number" && addr.port > 0) {
+    return addr.port;
+  }
+  if (typeof fallbackPort === "number" && fallbackPort > 0) {
+    return fallbackPort;
+  }
+  return null;
+}
+
+export function isAllowedOrigin(req: IncomingMessage, boundPort: number | null): boolean {
   const origin = req.headers.origin;
-  if (!origin) return true;
+  const secFetchSite = req.headers["sec-fetch-site"];
+  if (typeof secFetchSite === "string" && secFetchSite !== "same-origin") {
+    return false;
+  }
+  if (!origin) {
+    return secFetchSite === "same-origin";
+  }
+  if (boundPort === null) return false;
   try {
     const parsed = new URL(origin);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      isLoopbackHost(parsed.hostname)
-    );
+    if (parsed.protocol !== "http:") return false;
+    if (!isLoopbackHost(parsed.hostname)) return false;
+    const originPort = parsed.port ? Number(parsed.port) : 80;
+    return originPort === boundPort;
   } catch {
     return false;
+  }
+}
+
+function safeDecodePathSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function writeFileAtomically(filePath: string, content: string): Promise<void> {
+  const dir = dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tempPath = join(
+    dir,
+    `.config.yaml.tmp-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}`,
+  );
+  try {
+    await writeFile(tempPath, content, "utf8");
+    await rename(tempPath, filePath);
+  } catch (err) {
+    await unlink(tempPath).catch(() => {});
+    throw err;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function syncYamlMap(doc: Document, map: YAMLMap, nextObj: Record<string, unknown>): void {
+  const nextKeys = new Set(
+    Object.entries(nextObj)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k),
+  );
+
+  for (const item of [...map.items]) {
+    const keyName = isScalar(item.key) ? String(item.key.value) : String(item.key);
+    if (!nextKeys.has(keyName)) {
+      map.delete(keyName);
+    }
+  }
+
+  for (const [k, v] of Object.entries(nextObj)) {
+    if (v === undefined) continue;
+    const existingVal = map.get(k, true);
+    if (isPlainObject(v) && isMap(existingVal)) {
+      syncYamlMap(doc, existingVal, v);
+      continue;
+    }
+    if (
+      isScalar(existingVal) &&
+      (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null)
+    ) {
+      existingVal.value = v;
+      continue;
+    }
+    const created = doc.createNode(v);
+    if (existingVal && typeof existingVal === "object") {
+      const existingNode = existingVal as {
+        comment?: string | null;
+        commentBefore?: string | null;
+      };
+      if (existingNode.comment && !created.comment) {
+        created.comment = existingNode.comment;
+      }
+      if (existingNode.commentBefore && !created.commentBefore) {
+        created.commentBefore = existingNode.commentBefore;
+      }
+    }
+    map.set(k, created);
   }
 }
 
@@ -225,6 +350,9 @@ export function formatConfigValidationHints(
       hint = "isolation.epic_branch harus bernilai true atau false.";
     } else if (path === "approval.mode") {
       hint = "Mode approval tidak dikenal. Pilih: terminal (default aman) atau chat.";
+    } else if (path === "work_style" || path === "project_context.work_style") {
+      hint =
+        "Gaya kerja (work_style) tidak dikenal. Pilih salah satu: lean (ringkas), balanced (seimbang), atau thorough (mendalam).";
     } else if (issue.code === "unrecognized_keys") {
       hint = `Terdapat key tidak dikenal pada ${path}. Hapus field yang tidak didukung oleh skema .catenext/config.yaml.`;
     } else {
@@ -260,6 +388,10 @@ function buildEffectiveSettings(config: CatenextConfig) {
     },
     approval: {
       mode: config.approval?.mode ?? ("terminal" as const),
+    },
+    work_style: {
+      value: (config.project_context?.work_style ?? null) as WorkStyle | null,
+      available: Boolean(config.project_context),
     },
   };
 }
@@ -354,6 +486,7 @@ export async function collectSettingsAndHealth(root: string, fallbackConfig: Cat
     ok: true as const,
     config_path: ".catenext/config.yaml",
     settings: effective,
+    tool_catalog: listMcpToolCatalogSummary(),
     presets: WORKFLOW_PRESETS.map((id) => {
       const p = WORKFLOW_PRESET_MAP[id];
       return {
@@ -365,6 +498,7 @@ export async function collectSettingsAndHealth(root: string, fallbackConfig: Cat
         isolation: p.isolation,
         approval: p.approval,
         persona_seed: p.persona_seed,
+        work_style: p.work_style,
       };
     }),
     health: {
@@ -382,7 +516,7 @@ export async function collectSettingsAndHealth(root: string, fallbackConfig: Cat
   };
 }
 
-const ALLOWED_SETTINGS_KEYS = new Set(["mcp", "isolation", "approval"]);
+const ALLOWED_SETTINGS_KEYS = new Set(["mcp", "isolation", "approval", "work_style"]);
 
 export type SettingsPreviewResult =
   | {
@@ -417,7 +551,7 @@ export async function previewSettingsUpdate(
         {
           path: disallowed.join(", "),
           message: `Unsupported top-level settings key(s): ${disallowed.join(", ")}`,
-          hint: "Tab Pengaturan hanya mengizinkan perubahan pada bagian mcp, isolation, dan approval.",
+          hint: "Tab Pengaturan hanya mengizinkan perubahan pada bagian mcp, isolation, approval, dan work_style.",
         },
       ],
       warnings: [],
@@ -476,6 +610,51 @@ export async function previewSettingsUpdate(
     candidate.approval = patch.approval;
   }
 
+  let nextWorkStyle: WorkStyle | undefined;
+  let prevWorkStyle: unknown;
+  if (
+    Object.hasOwn(patch, "work_style") &&
+    patch.work_style !== undefined &&
+    patch.work_style !== null &&
+    patch.work_style !== ""
+  ) {
+    const parsedWorkStyle = WorkStyleSchema.safeParse(patch.work_style);
+    if (!parsedWorkStyle.success) {
+      return {
+        ok: false,
+        valid: false,
+        errors: formatConfigValidationHints([
+          {
+            path: ["project_context", "work_style"],
+            message: parsedWorkStyle.error.issues[0]?.message ?? "Invalid work_style",
+          },
+        ]),
+        warnings: [],
+      };
+    }
+    const existingCtx = currentRaw.project_context;
+    if (!existingCtx || typeof existingCtx !== "object" || Array.isArray(existingCtx)) {
+      return {
+        ok: false,
+        valid: false,
+        errors: [
+          {
+            path: "project_context.work_style",
+            message: "project_context belum tersedia di .catenext/config.yaml",
+            hint: "Bagian project_context belum ada di .catenext/config.yaml. Jalankan `catenext init --reconfigure` terlebih dahulu agar work_style dapat diubah dengan aman.",
+          },
+        ],
+        warnings: [],
+      };
+    }
+    prevWorkStyle = (existingCtx as Record<string, unknown>).work_style;
+    nextWorkStyle = parsedWorkStyle.data;
+    candidate.project_context = {
+      ...(existingCtx as Record<string, unknown>),
+      work_style: nextWorkStyle,
+    };
+  }
+
   const validated = CatenextConfigSchema.safeParse(candidate);
   if (!validated.success) {
     return {
@@ -492,8 +671,23 @@ export async function previewSettingsUpdate(
     const val = patch[key];
     if (val === undefined) {
       doc.delete(key);
+    } else if (isPlainObject(val)) {
+      const existing = doc.get(key, true);
+      if (isMap(existing)) {
+        syncYamlMap(doc, existing, val);
+      } else {
+        doc.set(key, doc.createNode(val));
+      }
     } else {
       doc.set(key, doc.createNode(val));
+    }
+  }
+  if (nextWorkStyle !== undefined) {
+    const existingWs = doc.getIn(["project_context", "work_style"], true);
+    if (isScalar(existingWs)) {
+      existingWs.value = nextWorkStyle;
+    } else {
+      doc.setIn(["project_context", "work_style"], nextWorkStyle);
     }
   }
   const rendered = doc.toString();
@@ -523,13 +717,20 @@ export async function previewSettingsUpdate(
       )
     : "(Tidak ada perubahan pada .catenext/config.yaml)";
 
+  const warnings = computeSemanticWarnings(recheck.data);
+  if (nextWorkStyle !== undefined && prevWorkStyle !== nextWorkStyle) {
+    warnings.push(
+      "Perubahan project_context.work_style akan berlaku penuh pada instruksi agent (AGENTS.md / stubs) setelah menjalankan `catenext sync`.",
+    );
+  }
+
   return {
     ok: true,
     valid: true,
     changed,
     preview_yaml: afterYaml,
     diff,
-    warnings: computeSemanticWarnings(recheck.data),
+    warnings,
     config: recheck.data,
     settings: buildEffectiveSettings(recheck.data),
   };
@@ -543,16 +744,88 @@ export function createUiServer(options: UiServerOptions): {
   const csrfToken = randomBytes(32).toString("hex");
   let currentConfig: CatenextConfig = options.config;
   const intervalMs = Math.max(250, options.intervalMs ?? DEFAULT_UI_INTERVAL_MS);
+  const maxSseClients = Math.max(
+    1,
+    Math.floor(options.maxSseClients ?? DEFAULT_UI_MAX_SSE_CLIENTS),
+  );
   const collectSnapshot = options.collectSnapshot ?? collectUiSnapshot;
   const collectTask = options.collectTask ?? collectTaskDetail;
   const collectDocument = options.collectDocument ?? collectDocumentDetail;
   const collectEvents = options.collectEvents ?? collectUiEvents;
-  const activeTimers = new Set<ReturnType<typeof setInterval>>();
+
+  interface SseChannel {
+    epic: string | undefined;
+    clients: Set<ServerResponse>;
+    timer: ReturnType<typeof setInterval> | null;
+    inFlight: boolean;
+    lastComparable: string;
+    lastFrame: string | null;
+  }
+
+  const sseChannels = new Map<string, SseChannel>();
   const activeStreams = new Set<ServerResponse>();
 
+  const removeSseClient = (channelKey: string, channel: SseChannel, client: ServerResponse) => {
+    activeStreams.delete(client);
+    channel.clients.delete(client);
+    if (channel.clients.size === 0) {
+      if (channel.timer) {
+        clearInterval(channel.timer);
+        channel.timer = null;
+      }
+      sseChannels.delete(channelKey);
+    }
+  };
+
+  const broadcastToChannel = (channelKey: string, channel: SseChannel, chunk: string) => {
+    for (const client of [...channel.clients]) {
+      if (client.writableEnded || client.destroyed) {
+        removeSseClient(channelKey, channel, client);
+        continue;
+      }
+      try {
+        client.write(chunk);
+      } catch {
+        removeSseClient(channelKey, channel, client);
+      }
+    }
+  };
+
+  const pollChannel = async (channelKey: string, channel: SseChannel): Promise<void> => {
+    if (channel.inFlight || channel.clients.size === 0) return;
+    channel.inFlight = true;
+    try {
+      const snapshot = await collectSnapshot(options.root, currentConfig, {
+        epic: channel.epic,
+        eventLimit: 50,
+      });
+      if (channel.clients.size === 0) return;
+      // Compare without generated_at so idle ticks only send lightweight keepalive comments.
+      const comparable = JSON.stringify({ ...snapshot, generated_at: "" });
+      if (comparable !== channel.lastComparable || channel.lastFrame === null) {
+        channel.lastComparable = comparable;
+        const payload = JSON.stringify(snapshot);
+        channel.lastFrame = `event: snapshot\ndata: ${payload}\n\n`;
+        broadcastToChannel(channelKey, channel, channel.lastFrame);
+      } else {
+        broadcastToChannel(channelKey, channel, ": keepalive\n\n");
+      }
+    } catch {
+      broadcastToChannel(channelKey, channel, ": error\n\n");
+    } finally {
+      channel.inFlight = false;
+    }
+  };
+
   const closeStreams = () => {
-    for (const timer of activeTimers) clearInterval(timer);
-    activeTimers.clear();
+    for (const channel of sseChannels.values()) {
+      if (channel.timer) {
+        clearInterval(channel.timer);
+        channel.timer = null;
+      }
+      channel.clients.clear();
+    }
+    sseChannels.clear();
     for (const stream of activeStreams) {
       if (!stream.writableEnded) stream.end();
     }
@@ -564,15 +837,18 @@ export function createUiServer(options: UiServerOptions): {
     const pathname = url.pathname;
 
     if (pathname === "/") {
+      const cspNonce = randomBytes(16).toString("base64");
       sendHtml(
         res,
         200,
         renderDashboardHtml({
-          projectId: options.config.project_id,
+          projectId: currentConfig.project_id,
           initialEpic: options.epic ?? null,
           intervalMs,
           csrfToken,
+          cspNonce,
         }),
+        cspNonce,
       );
       return;
     }
@@ -611,7 +887,7 @@ export function createUiServer(options: UiServerOptions): {
       const actor = url.searchParams.get("actor") ?? undefined;
       const event = url.searchParams.get("event") ?? undefined;
       const limit = parsePositiveInt(url.searchParams.get("limit"), 50, 1, 200);
-      const events: WatchEventRow[] = await collectEvents(options.root, options.config, {
+      const events: WatchEventRow[] = await collectEvents(options.root, currentConfig, {
         taskId,
         actor,
         event,
@@ -623,11 +899,15 @@ export function createUiServer(options: UiServerOptions): {
 
     const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
     if (taskMatch) {
-      const taskId = decodeURIComponent(taskMatch[1] ?? "");
+      const taskId = safeDecodePathSegment(taskMatch[1] ?? "");
+      if (taskId === null) {
+        sendJson(res, 400, { error: "invalid_input", message: "Malformed task ID in URL." });
+        return;
+      }
       const eventLimit = parsePositiveInt(url.searchParams.get("eventLimit"), 50, 1, 200);
       const detail: UiTaskDetail | null = await collectTask(
         options.root,
-        options.config,
+        currentConfig,
         taskId,
         eventLimit,
       );
@@ -641,12 +921,12 @@ export function createUiServer(options: UiServerOptions): {
 
     const docMatch = pathname.match(/^\/api\/documents\/([^/]+)$/);
     if (docMatch) {
-      const slug = decodeURIComponent(docMatch[1] ?? "");
-      const doc: UiDocumentDetail | null = await collectDocument(
-        options.root,
-        options.config,
-        slug,
-      );
+      const slug = safeDecodePathSegment(docMatch[1] ?? "");
+      if (slug === null) {
+        sendJson(res, 400, { error: "invalid_input", message: "Malformed document slug in URL." });
+        return;
+      }
+      const doc: UiDocumentDetail | null = await collectDocument(options.root, currentConfig, slug);
       if (!doc) {
         sendJson(res, 404, { error: "not_found", message: `Document ${slug} not found.` });
         return;
@@ -656,7 +936,21 @@ export function createUiServer(options: UiServerOptions): {
     }
 
     if (pathname === "/api/stream") {
+      if (activeStreams.size >= maxSseClients) {
+        sendJson(
+          res,
+          503,
+          {
+            error: "service_unavailable",
+            message: `Too many concurrent SSE clients (max ${maxSseClients}).`,
+          },
+          { "Retry-After": "5" },
+        );
+        return;
+      }
+
       const epic = url.searchParams.get("epic") ?? options.epic ?? undefined;
+      const channelKey = epic ?? "";
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -664,44 +958,42 @@ export function createUiServer(options: UiServerOptions): {
       });
       activeStreams.add(res);
 
-      let lastPayload = "";
-      let closed = false;
-      const push = async () => {
-        if (closed || res.writableEnded) return;
-        try {
-          const snapshot = await collectSnapshot(options.root, options.config, {
-            epic,
-            eventLimit: 50,
-          });
-          if (closed || res.writableEnded) return;
-          const payload = JSON.stringify(snapshot);
-          // Compare without generated_at so idle ticks only send lightweight keepalive comments.
-          const comparable = JSON.stringify({ ...snapshot, generated_at: "" });
-          if (comparable !== lastPayload) {
-            lastPayload = comparable;
-            res.write(`event: snapshot\ndata: ${payload}\n\n`);
-          } else {
-            res.write(": keepalive\n\n");
-          }
-        } catch {
-          if (!closed && !res.writableEnded) {
-            res.write(": error\n\n");
-          }
-        }
+      let channel = sseChannels.get(channelKey);
+      if (!channel) {
+        channel = {
+          epic,
+          clients: new Set(),
+          timer: null,
+          inFlight: false,
+          lastComparable: "",
+          lastFrame: null,
+        };
+        sseChannels.set(channelKey, channel);
+      }
+      channel.clients.add(res);
+
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        removeSseClient(channelKey, channel, res);
       };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
 
-      await push();
-      const timer = setInterval(() => {
-        void push();
-      }, intervalMs);
-      activeTimers.add(timer);
+      if (channel.lastFrame !== null) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(channel.lastFrame);
+        }
+      } else {
+        await pollChannel(channelKey, channel);
+      }
 
-      req.on("close", () => {
-        closed = true;
-        clearInterval(timer);
-        activeTimers.delete(timer);
-        activeStreams.delete(res);
-      });
+      if (channel.clients.size > 0 && channel.timer === null) {
+        channel.timer = setInterval(() => {
+          void pollChannel(channelKey, channel);
+        }, intervalMs);
+      }
       return;
     }
 
@@ -721,7 +1013,10 @@ export function createUiServer(options: UiServerOptions): {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
     if (url.pathname === "/api/settings/preview" || url.pathname === "/api/settings/save") {
-      if (!isAllowedOrigin(req) || !tokensEqual(csrfToken, req.headers["x-catenext-token"])) {
+      if (
+        !isAllowedOrigin(req, getBoundPort(server, options.port)) ||
+        !tokensEqual(csrfToken, req.headers["x-catenext-token"])
+      ) {
         sendJson(res, 403, {
           error: {
             code: "permission_denied",
@@ -763,8 +1058,7 @@ export function createUiServer(options: UiServerOptions): {
 
         const configPath = join(options.root, CONFIG_PATH);
         if (preview.changed || !existsSync(configPath)) {
-          await mkdir(dirname(configPath), { recursive: true });
-          await writeFile(configPath, preview.preview_yaml, "utf8");
+          await writeFileAtomically(configPath, preview.preview_yaml);
         }
         currentConfig = preview.config;
         const refreshed = await collectSettingsAndHealth(options.root, currentConfig);
@@ -802,7 +1096,10 @@ export function createUiServer(options: UiServerOptions): {
       return;
     }
 
-    if (!isAllowedOrigin(req) || !tokensEqual(csrfToken, req.headers["x-catenext-token"])) {
+    if (
+      !isAllowedOrigin(req, getBoundPort(server, options.port)) ||
+      !tokensEqual(csrfToken, req.headers["x-catenext-token"])
+    ) {
       sendJson(res, 403, {
         error: {
           code: "permission_denied",
@@ -812,7 +1109,13 @@ export function createUiServer(options: UiServerOptions): {
       return;
     }
 
-    const taskId = decodeURIComponent(decisionMatch[1] ?? "");
+    const taskId = safeDecodePathSegment(decisionMatch[1] ?? "");
+    if (taskId === null) {
+      sendJson(res, 400, {
+        error: { code: "invalid_input", message: "Malformed task ID in URL." },
+      });
+      return;
+    }
     const decision = decisionMatch[2] as "approve" | "revise";
     if (!IdSchema.safeParse(taskId).success) {
       sendJson(res, 400, {
@@ -834,8 +1137,8 @@ export function createUiServer(options: UiServerOptions): {
         return;
       }
 
-      const service = new LocalService(options.root, options.config, "human");
-      const detail = await collectTask(options.root, options.config, taskId, 1);
+      const service = new LocalService(options.root, currentConfig, "human");
+      const detail = await collectTask(options.root, currentConfig, taskId, 1);
       if (!detail) {
         sendJson(res, 404, {
           error: { code: "not_found", message: `Task ${taskId} tidak ditemukan.` },

@@ -1,8 +1,14 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SERVER_INSTRUCTIONS } from "../server.js";
-import { MAX_COMPLETION_VALUES, MAX_CUSTOM_PROMPT_BYTES } from "./prompts.js";
+import {
+  clearCustomPromptCache,
+  getCustomPromptCacheStats,
+  MAX_COMPLETION_INPUT_LENGTH,
+  MAX_COMPLETION_VALUES,
+  MAX_CUSTOM_PROMPT_BYTES,
+} from "./prompts.js";
 import { createMcpTestHarness, TASK } from "./test-helpers.js";
 
 const h = createMcpTestHarness();
@@ -601,5 +607,157 @@ describe("MCP server — workflow prompts & instructions", () => {
       argument: { name: "epic_id", value: "" },
     });
     expect(empty.completion).toEqual({ values: [], total: 0, hasMore: false });
+  });
+
+  it("scrubs secrets in built-in prompt args, validates board-tidy keep_recent, and blocks YAML alias bombs", async () => {
+    const { client, root } = await setup();
+    const textOf = (res: Awaited<ReturnType<typeof client.getPrompt>>) =>
+      (res.messages[0]?.content as { text?: string } | undefined)?.text ?? "";
+
+    // 1. Secret scrubbing on built-in renderPrompt args
+    const fakeGh = `ghp_${"Z9y8X7w6V5u4T3s2R1q0P9o8"}`;
+    const fakeKey = `sk-ant-${"a1B2c3D4e5F6g7H8i9J0"}`;
+    const scrubbedGoal = textOf(
+      await client.getPrompt({
+        name: "kickoff-brainstorm",
+        arguments: { goal: `Rotate ${fakeGh} and ${fakeKey}` },
+      }),
+    );
+    expect(scrubbedGoal).toContain("[REDACTED:github_token]");
+    expect(scrubbedGoal).toContain("[REDACTED:llm_api_key]");
+    expect(scrubbedGoal).not.toContain(fakeGh);
+    expect(scrubbedGoal).not.toContain(fakeKey);
+
+    // 2. board-tidy keep_recent validation (non-negative integer only)
+    const tidyZero = textOf(
+      await client.getPrompt({ name: "board-tidy", arguments: { keep_recent: "0" } }),
+    );
+    expect(tidyZero).toContain("catenext epic archive --done --keep 0 --dry-run --json");
+
+    for (const badKeep of ["-1", "1.5", "3; rm -rf /", "3 && echo pwned", "abc", "1234567890"]) {
+      await expect(
+        client.getPrompt({ name: "board-tidy", arguments: { keep_recent: badKeep } }),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+
+    // 3. YAML alias bomb in .catenext/prompts/*.md is safely rejected via maxAliasCount
+    const promptsDir = join(root, ".catenext", "prompts");
+    await mkdir(promptsDir, { recursive: true });
+    await writeFile(
+      join(promptsDir, "alias-bomb.md"),
+      [
+        "---",
+        "name: alias-bomb",
+        "a: &a [x, x, x, x]",
+        "b: &b [*a, *a, *a, *a]",
+        "c: &c [*b, *b, *b, *b]",
+        "d: &d [*c, *c, *c, *c]",
+        "description: boom",
+        "---",
+        "Should not load",
+      ].join("\n"),
+      "utf8",
+    );
+    const listed = await client.listPrompts();
+    expect(listed.prompts.map((p) => p.name)).not.toContain("alias-bomb");
+  });
+
+  it("caches unchanged custom prompts by mtime/stat and invalidates on update or deletion", async () => {
+    clearCustomPromptCache();
+    const { client, root } = await setup();
+    const promptsDir = join(root, ".catenext", "prompts");
+    await mkdir(promptsDir, { recursive: true });
+    const promptPath = join(promptsDir, "release-notes.md");
+
+    await writeFile(
+      promptPath,
+      [
+        "---",
+        "name: release-notes",
+        "title: Release Notes v1",
+        "description: Draft v1 notes",
+        "---",
+        "Body version 1",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // First prompts/list is a cache miss
+    const list1 = await client.listPrompts();
+    expect(list1.prompts.find((p) => p.name === "release-notes")?.title).toBe("Release Notes v1");
+    const afterFirst = getCustomPromptCacheStats();
+    expect(afterFirst.misses).toBe(1);
+    expect(afterFirst.hits).toBe(0);
+
+    // Repeated prompts/list and prompts/get hit the mtime/stat cache without re-reading
+    await client.listPrompts();
+    const get1 = await client.getPrompt({ name: "release-notes" });
+    expect((get1.messages[0]?.content as { text?: string } | undefined)?.text).toBe(
+      "Body version 1",
+    );
+    const afterCached = getCustomPromptCacheStats();
+    expect(afterCached.misses).toBe(1);
+    expect(afterCached.hits).toBe(2);
+
+    // Updating the file invalidates cache and serves updated content
+    await writeFile(
+      promptPath,
+      [
+        "---",
+        "name: release-notes",
+        "title: Release Notes v2 (Updated)",
+        "description: Draft v2 notes",
+        "---",
+        "Body version 2 updated",
+      ].join("\n"),
+      "utf8",
+    );
+    const list2 = await client.listPrompts();
+    expect(list2.prompts.find((p) => p.name === "release-notes")?.title).toBe(
+      "Release Notes v2 (Updated)",
+    );
+    const afterUpdate = getCustomPromptCacheStats();
+    expect(afterUpdate.misses).toBe(2);
+
+    // Deleting the file removes it from discovery and prunes cache entry
+    await rm(promptPath);
+    const list3 = await client.listPrompts();
+    expect(list3.prompts.map((p) => p.name)).not.toContain("release-notes");
+    expect(getCustomPromptCacheStats().entries).toBe(0);
+  });
+
+  it("bounds completion/complete input length and caches rapid keystroke lookups per service", async () => {
+    const calls: string[] = [];
+    const { client } = await setup((call) => {
+      calls.push(call.name);
+      if (call.name === "get_project_context") {
+        return {
+          documents: [{ slug: "blueprint" }, { slug: "sync-board" }, { slug: "permissions" }],
+        };
+      }
+      return { ok: 1 };
+    });
+
+    // Oversized rawValue is rejected early without invoking service tools
+    const oversized = await client.complete({
+      ref: { type: "ref/prompt", name: "docs-hygiene" },
+      argument: { name: "slugs", value: "a,".repeat(MAX_COMPLETION_INPUT_LENGTH) },
+    });
+    expect(oversized.completion).toEqual({ values: [], total: 0, hasMore: false });
+    expect(calls).toEqual([]);
+
+    // Rapid consecutive keystrokes reuse short-TTL completion candidate cache
+    const first = await client.complete({
+      ref: { type: "ref/prompt", name: "docs-hygiene" },
+      argument: { name: "slugs", value: "b" },
+    });
+    expect(first.completion.values).toEqual(["blueprint"]);
+
+    const second = await client.complete({
+      ref: { type: "ref/prompt", name: "docs-hygiene" },
+      argument: { name: "slugs", value: "blueprint,s" },
+    });
+    expect(second.completion.values).toEqual(["blueprint,sync-board"]);
+    expect(calls).toEqual(["get_project_context"]);
   });
 });

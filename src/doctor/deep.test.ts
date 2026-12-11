@@ -103,7 +103,7 @@ describe("doctor --deep", () => {
       });
 
     const report = await run(false);
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     const graph = report.checks.find(({ id }) => id === "deep.mcp.code-review-graph");
     expect(graph).toMatchObject({ status: "warning", path: ".mcp.json" });
     expect(graph?.message).toContain("failed to connect");

@@ -14,6 +14,7 @@ import { insertTaskEvents } from "../db/task-events.js";
 import { saveRun } from "../epic-run/index.js";
 import { checkGraphFreshness } from "../graph/freshness.js";
 import { microReindexModifiedFiles } from "../graph/micro-reindex.js";
+import { readSymbol } from "../graph/read-symbol.js";
 import { enrichReviewResult, type PreparedReviewResult } from "../review/workflow.js";
 import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { formatBoardSlice } from "./board.js";
@@ -42,6 +43,7 @@ const AUTO_MICRO_REINDEX_TOOLS = new Set<McpToolName>([
   "symbol_references",
   "graph_summary",
   "graph_impact",
+  "read_symbol",
 ]);
 
 function isServiceReadOnlyTool(
@@ -165,6 +167,17 @@ export async function callServiceTool<K extends McpToolName>(
           };
         }
       }
+      if (toolName === "read_symbol") {
+        const parsedInput = MCP_TOOLS.read_symbol.input.parse(parsed.data);
+        const result = await readSymbol(ctx.repoRoot, db, parsedInput, {
+          projectId: ctx.config.project_id,
+          autoReindex: false,
+        });
+        return {
+          needsMicroReindex: false as const,
+          out: contract.output.parse(result) as McpToolOutput<K>,
+        };
+      }
       const tools = new LocalWorkflow(
         project,
         ctx.config,
@@ -204,6 +217,14 @@ export async function callServiceTool<K extends McpToolName>(
     }
 
     return await ctx.store.read(ctx.config.project_id, async (project, db) => {
+      if (toolName === "read_symbol") {
+        const parsedInput = MCP_TOOLS.read_symbol.input.parse(parsed.data);
+        const result = await readSymbol(ctx.repoRoot, db, parsedInput, {
+          projectId: ctx.config.project_id,
+          autoReindex: false,
+        });
+        return contract.output.parse(result) as McpToolOutput<K>;
+      }
       const tools = new LocalWorkflow(
         project,
         ctx.config,
@@ -266,6 +287,13 @@ export async function callServiceTool<K extends McpToolName>(
           result = await tools.manageTask(
             MCP_TOOLS.manage_task.input.parse(parsed.data),
             local.approvalSnapshot,
+          );
+        } else if (toolName === "read_symbol") {
+          result = await readSymbol(
+            ctx.repoRoot,
+            db,
+            MCP_TOOLS.read_symbol.input.parse(parsed.data),
+            { projectId: ctx.config.project_id },
           );
         } else {
           const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;

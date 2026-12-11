@@ -12,27 +12,27 @@ import { approveWithHumanGate, friendly, parseIntRange } from "./shared.js";
 export function registerReviewCommands(program: Command) {
   const review = program
     .command("review")
-    .description("Antrean dan keputusan review PR lokal; tidak memeriksa status merge");
+    .description("Local PR review queue and decisions; does not check merge status");
 
   review
     .command("approve")
     .description(
-      "Catat persetujuan akhir lokal (NEEDS_REVIEW menjadi DONE); langsung dijalankan dengan --if-snapshot; tidak memverifikasi merge PR",
+      "Record final local approval (NEEDS_REVIEW -> DONE); executes directly with --if-snapshot; does not verify PR merge",
     )
     .argument("<task_id>")
     .requiredOption(
       "--if-snapshot <sha256>",
-      "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
+      "approval_snapshot from catenext brief; rejected if task changed",
     )
-    .option("-y, --yes", "No-op; persetujuan langsung dijalankan tanpa prompt")
-    .option("--json", "Keluaran JSON")
+    .option("-y, --yes", "No-op; executes without prompt")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { json?: boolean; ifSnapshot: string; yes?: boolean }) =>
       friendly(async () => approveWithHumanGate(await cliService(), "approve", taskId, opts)),
     );
 
   review
     .command("list")
-    .option("-n, --limit <n>", "Jumlah maksimal", Number, 10)
+    .option("-n, --limit <n>", "Max results", Number, 10)
     .option("--json")
     .action((opts: { limit: number; json?: boolean }) =>
       friendly(async () =>
@@ -43,10 +43,10 @@ export function registerReviewCommands(program: Command) {
   review
     .command("claim")
     .argument("<task_id>")
-    .option("--as <alias>", "Persona reviewer")
-    .option("--sha <sha>", "Pastikan head SHA handoff masih cocok")
-    .option("--include-context", "Sertakan review_context_pack terikat batas byte")
-    .option("--compact", "Ringkas konteks dan catatan review")
+    .option("--as <alias>", "Reviewer persona")
+    .option("--sha <sha>", "Verify handoff head SHA matches")
+    .option("--include-context", "Include byte-bounded review_context_pack")
+    .option("--compact", "Compact review context and notes")
     .option("--json")
     .action(
       (
@@ -79,11 +79,11 @@ export function registerReviewCommands(program: Command) {
 
   review
     .command("refresh")
-    .description("Baca informasi PR yang tercatat lokal; tidak meminta status dari host Git")
+    .description("Read locally recorded PR info; does not query Git host")
     .argument("<task_id>")
-    .option("--sha <sha>", "Pastikan head SHA handoff masih cocok")
-    .option("--include-context", "Sertakan review_context_pack terikat batas byte")
-    .option("--compact", "Ringkas konteks dan catatan review")
+    .option("--sha <sha>", "Verify handoff head SHA matches")
+    .option("--include-context", "Include byte-bounded review_context_pack")
+    .option("--compact", "Compact review context and notes")
     .option("--json")
     .action(
       (
@@ -114,7 +114,7 @@ export function registerReviewCommands(program: Command) {
 
   review
     .command("submit")
-    .description("Catat rekomendasi reviewer lokal atau minta revisi; bukan persetujuan akhir")
+    .description("Record local reviewer recommendation or request changes; not final approval")
     .argument("<task_id>")
     .requiredOption("--lease <id>")
     .requiredOption("--sha <sha>")
@@ -155,20 +155,20 @@ export function registerReviewCommands(program: Command) {
   review
     .command("test-scoped")
     .description(
-      "Orchestrator: jalankan test terarah di SHA handoff pada worktree bersih dan cetak kartu approval",
+      "Orchestrator: run scoped tests at handoff SHA in a clean worktree and print approval card",
     )
     .argument("<task_id>")
-    .option("--sha <sha>", "Pastikan SHA handoff masih cocok")
-    .option("--base <branch>", "Base branch pembanding diff")
-    .option("--cmd <argv...>", "Timpa perintah test_scoped (argv)")
-    .option("--no-setup", "Lewati instalasi dependensi di worktree bersih")
+    .option("--sha <sha>", "Verify handoff SHA matches")
+    .option("--base <branch>", "Base branch for diff")
+    .option("--cmd <argv...>", "Override test_scoped command (argv)")
+    .option("--no-setup", "Skip dependency install in clean worktree")
     .option(
-      "--timeout <detik>",
-      `Batas waktu eksekusi test dalam detik (default: ${TEST_SCOPED_DEFAULT_TIMEOUT_S})`,
+      "--timeout <seconds>",
+      `Test execution timeout in seconds (default: ${TEST_SCOPED_DEFAULT_TIMEOUT_S})`,
       parseIntRange("--timeout", 1, 3600),
     )
-    .option("--keep", "Pertahankan worktree sementara untuk inspeksi")
-    .option("--json", "Keluaran JSON")
+    .option("--keep", "Keep temporary worktree for inspection")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: ReviewTestScopedCliOptions) =>
       friendly(async () => {
         await taskReviewTestScoped(await cliService(), taskId, opts);

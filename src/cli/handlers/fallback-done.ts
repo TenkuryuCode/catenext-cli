@@ -8,6 +8,7 @@ import {
   ReportBlockerInput,
   ReviewInput,
 } from "@catenext/shared";
+import { hasAnsi, truncateVerifyOutput } from "../../core/log-truncator.js";
 import type { LocalService } from "../../service/index.js";
 import { type GitState, git, readGitState } from "./fallback-git.js";
 import { PlanningInputError, prepare, readJsonInput } from "./planning-context.js";
@@ -24,6 +25,26 @@ export interface DoneOptions {
   handoff?: string;
   json?: boolean;
   cwd?: string;
+}
+
+function normalizeVerifyFlag(verify: string | undefined): string | null {
+  if (verify === undefined) return null;
+  const rawBytes = Buffer.byteLength(verify, "utf8");
+  if (rawBytes > HANDOFF_LIMITS.maxVerificationCommandLength) {
+    const truncated = truncateVerifyOutput(verify, {
+      maxBytes: HANDOFF_LIMITS.maxVerificationCommandLength,
+    });
+    console.error(
+      `! Peringatan: verification_command dipotong dari ${rawBytes}B menjadi ${Buffer.byteLength(truncated, "utf8")}B.`,
+    );
+    return truncated;
+  }
+  if (hasAnsi(verify)) {
+    return truncateVerifyOutput(verify, {
+      maxBytes: HANDOFF_LIMITS.maxVerificationCommandLength,
+    });
+  }
+  return verify;
 }
 
 /** Susun handoff dari flag + git lokal. Flag eksplisit selalu menang atas deteksi git. */
@@ -50,7 +71,7 @@ export function buildHandoff(opts: DoneOptions, gitState: GitState): Partial<Han
   return {
     files_modified: files.slice(0, HANDOFF_LIMITS.maxFilesModified),
     key_decisions: opts.decision,
-    verification_command: opts.verify ?? null,
+    verification_command: normalizeVerifyFlag(opts.verify),
     notes_for_next_agent: opts.notes,
     git_branch: gitState.branch,
     last_commit_hash: gitState.commit,
@@ -100,7 +121,22 @@ export async function taskDone(service: LocalService, taskId: string, opts: Done
         `Commit pekerjaan Anda agar last_commit_hash (${gitState.commit ?? "HEAD"}) mencakup seluruh perubahan.`,
     );
   }
-  const summary = opts.handoff ? await readJsonInput(opts.handoff) : buildHandoff(opts, gitState);
+  const rawSummary = opts.handoff
+    ? await readJsonInput(opts.handoff)
+    : buildHandoff(opts, gitState);
+  const summary =
+    opts.handoff &&
+    rawSummary &&
+    typeof rawSummary === "object" &&
+    !Array.isArray(rawSummary) &&
+    typeof (rawSummary as Record<string, unknown>).verification_command === "string"
+      ? {
+          ...(rawSummary as Record<string, unknown>),
+          verification_command: normalizeVerifyFlag(
+            (rawSummary as Record<string, unknown>).verification_command as string,
+          ),
+        }
+      : rawSummary;
   const body = prepare(
     CompleteHandoffInput,
     { task_id: taskId, handoff_summary: summary, lease_id: opts.lease },

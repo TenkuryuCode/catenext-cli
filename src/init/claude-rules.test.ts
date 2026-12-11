@@ -24,12 +24,12 @@ import {
 const tools = (rules: readonly string[]) => rules.map((rule) => parseMcpRule(rule)?.tool);
 
 describe("claude-rules matrix", () => {
-  it("derives 18 allow / 12 ask for catenext and 17 allow for catenext-worker", () => {
+  it("derives 19 allow / 12 ask for catenext and 18 allow for catenext-worker", () => {
     const main = CLAUDE_SERVER_RULES.catenext;
     const worker = CLAUDE_SERVER_RULES["catenext-worker"];
-    expect(main.allow).toHaveLength(18);
+    expect(main.allow).toHaveLength(19);
     expect(main.ask).toHaveLength(12);
-    expect(worker.allow).toHaveLength(17);
+    expect(worker.allow).toHaveLength(18);
     expect(worker.ask).toEqual([]);
     expect(new Set(tools(main.allow))).toEqual(
       new Set([
@@ -49,6 +49,7 @@ describe("claude-rules matrix", () => {
         "graph_impact",
         "code_map",
         "find_files",
+        "read_symbol",
         "worktree_status",
         "review_pull_request",
       ]),
@@ -85,6 +86,7 @@ describe("claude-rules matrix", () => {
       "graph_impact",
       "code_map",
       "find_files",
+      "read_symbol",
     ]);
     expect(CLAUDE_ALLOW_RULES).toEqual([...main.allow, ...worker.allow]);
     expect(CLAUDE_ASK_RULES).toEqual([...main.ask, ...CLAUDE_ASK_BASH_RULES]);
@@ -109,7 +111,7 @@ describe("claude-rules matrix", () => {
     // Deny entries are exact names too, but may name tools the server's role never exposes.
     for (const rule of MCP_DENY) expect(parseMcpRule(rule)?.server).toBe("catenext");
     for (const rule of ORCHESTRATOR_DISALLOWED_TOOLS) expect(ruleMatchesRole(rule)).toBe(true);
-    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(18 + 12 + 2 + 17);
+    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(19 + 12 + 2 + 18);
     expect(ruleMatchesRole("mcp__catenext-worker__create_tasks")).toBe(false);
     expect(ruleMatchesRole("mcp__catenext__claim_task")).toBe(false);
     expect(ruleMatchesRole("mcp__other__get_document")).toBe(false);

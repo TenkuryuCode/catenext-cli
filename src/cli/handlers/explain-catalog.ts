@@ -1630,6 +1630,33 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     ],
     related: ["snapshot_changed", "handoff", "needs_review"],
   },
+  {
+    key: "invalid_path",
+    title: "invalid_path",
+    category: "error",
+    summary: "Path file yang diminta tidak valid atau keluar dari batas root repositori.",
+    explanation:
+      "Tool read-only seperti `read_symbol` menolak path absolut, path traversal (`../`), atau symlink yang mengarah ke luar direktori root workspace aktif demi keamanan.",
+    steps: [
+      "Gunakan path relatif di dalam root repositori (misalnya `src/service/tasks.ts`).",
+      "Pastikan file target bukan symlink yang keluar dari root workspace.",
+    ],
+    related: ["scope_files"],
+  },
+  {
+    key: "verify_command_conflict",
+    title: "verify_command_conflict",
+    category: "error",
+    summary:
+      "Klaim paralel mode `inplace` ditolak karena `verify_command` bentrok pada resource bersama.",
+    explanation:
+      "Pada mode `isolation.mode: inplace`, dua task paralel berbagi satu checkout root. Perintah `verify_command` yang memutasi dependency/lockfile (`pnpm install`, `npm ci`, `yarn install`) atau skema database (`prisma migrate`, `db:push`, `drizzle-kit push`) dapat merusak sesi worker lain.",
+    steps: [
+      "Jalankan task tersebut secara sekuensial setelah task paralel aktif selesai.",
+      "Atau pindah ke `isolation.mode: epic` (worktree terpisah) lewat `catenext init --reconfigure isolation`.",
+    ],
+    related: ["verify_command", "scope_overlap", "worktree"],
+  },
 ];
 
 export const EXPLAIN_ENTRIES: readonly ExplainEntry[] = [...GLOSSARY_ENTRIES, ...ERROR_ENTRIES];

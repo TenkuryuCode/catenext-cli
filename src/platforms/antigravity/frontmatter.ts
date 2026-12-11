@@ -3,6 +3,27 @@ import { markdownFrontmatterLines, resolveModel, yamlScalar } from "../shared/se
 import type { PersonaItem } from "../types.js";
 import type { AntigravityGlobalAgentFrontmatter } from "./global-discovery.js";
 
+/** Default tools granted to Antigravity orchestrator so it can inspect files, run commands, and delegate to subagents natively. */
+export const ANTIGRAVITY_ORCHESTRATOR_TOOLS = [
+  "read_file",
+  "run_command",
+  "invoke_subagent",
+  "define_subagent",
+  "manage_subagents",
+  "send_message",
+  "manage_task",
+  "ask_question",
+  "search_web",
+] as const;
+
+/** Minimum delegation & inspection tools required on Antigravity orchestrator stubs. */
+export const ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS = [
+  "read_file",
+  "run_command",
+  "invoke_subagent",
+  "send_message",
+] as const;
+
 /** Default tools granted to Antigravity coding personas so they can read, edit, run shell commands, and message parent. */
 export const ANTIGRAVITY_CODING_TOOLS = [
   "read_file",
@@ -62,13 +83,15 @@ export function buildAntigravityFrontmatter(
         return globalConfig.tools.filter((tool) => !disallowedSet.has(tool));
       }
       if (globalConfig?.tools?.length) {
-        return [...new Set(globalConfig.tools)];
+        return [...new Set([...globalConfig.tools, ...ANTIGRAVITY_CODING_REQUIRED_TOOLS])].filter(
+          (tool) => !disallowedSet.has(tool),
+        );
       }
       return ANTIGRAVITY_CODING_TOOLS.filter((tool) => !disallowedSet.has(tool));
     })();
 
     const commandExecutionPolicy = readVerify
-      ? globalConfig?.commandExecutionPolicy
+      ? undefined
       : (globalConfig?.commandExecutionPolicy ?? ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY);
 
     return markdownFrontmatterLines(name, description, [
@@ -84,12 +107,25 @@ export function buildAntigravityFrontmatter(
     ]);
   }
 
+  const subagent = globalConfig?.subagent ?? false;
+  const mainAgent = globalConfig?.mainAgent ?? true;
+  const inheritMcp = globalConfig?.inheritMcp ?? true;
+
+  const tools = (() => {
+    if (globalConfig?.tools?.length) {
+      return [
+        ...new Set([...globalConfig.tools, ...ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS]),
+      ].filter((tool) => !disallowedSet.has(tool));
+    }
+    return ANTIGRAVITY_ORCHESTRATOR_TOOLS.filter((tool) => !disallowedSet.has(tool));
+  })();
+
   return markdownFrontmatterLines(name, description, [
     `model: ${yamlScalar(model)}`,
-    ...(globalConfig?.subagent !== undefined ? [`subagent: ${globalConfig.subagent}`] : []),
-    ...(globalConfig?.mainAgent !== undefined ? [`mainAgent: ${globalConfig.mainAgent}`] : []),
-    ...(globalConfig?.tools?.length ? [formatYamlList("tools", globalConfig.tools)] : []),
-    ...(globalConfig?.inheritMcp !== undefined ? [`inheritMcp: ${globalConfig.inheritMcp}`] : []),
+    `subagent: ${subagent}`,
+    `mainAgent: ${mainAgent}`,
+    ...(tools.length ? [formatYamlList("tools", tools)] : []),
+    `inheritMcp: ${inheritMcp}`,
     ...(globalConfig?.commandExecutionPolicy
       ? [`commandExecutionPolicy: ${yamlScalar(globalConfig.commandExecutionPolicy)}`]
       : []),

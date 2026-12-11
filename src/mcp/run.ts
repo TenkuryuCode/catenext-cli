@@ -1,12 +1,12 @@
 import { resolve } from "node:path";
-import type { PlatformId } from "@catenext/shared";
+import type { McpConfig, PlatformId } from "@catenext/shared";
 import { ConfigError, findProjectRoot, readConfig } from "../core/config.js";
-import { samePath } from "../core/paths.js";
+import { type PathOptions, samePath } from "../core/paths.js";
 import { checkpointDatabaseFile } from "../db/open.js";
 import { MCP_AUTO_ROOT } from "../init/mcp-config.js";
 import { LocalService } from "../service/index.js";
 import { type McpRole, mcpCrudEnabled } from "./catalog.js";
-import { createCatenextMcpServer, type ServerContext } from "./server.js";
+import { type CatenextMcpServer, createCatenextMcpServer, type ServerContext } from "./server.js";
 import { StdioServerTransport } from "./stdio.js";
 
 export const MAX_CACHED_ROOTS = 4;
@@ -76,17 +76,19 @@ export async function resolveAutoRoot(
 export interface LoadedRootContext {
   ctx: ServerContext;
   stateFile?: string;
+  mcpConfig?: McpConfig;
 }
 
 interface CachedRootEntry {
-  promise: Promise<ServerContext>;
+  ctx: Extract<ServerContext, { ok: true }>;
   stateFile?: string;
-  evicted: boolean;
+  mcpConfig?: McpConfig;
 }
 
 export interface RootContextCache {
   readonly size: number;
   keys(): string[];
+  getMcpConfig(projectRoot: string): McpConfig | undefined;
   getOrLoad(
     projectRoot: string,
     loader: (root: string) => Promise<LoadedRootContext>,
@@ -96,13 +98,17 @@ export interface RootContextCache {
 
 /**
  * Bounded LRU cache of loaded MCP project contexts (default max 4 roots).
- * Evicting the least-recently-used root or shutting down runs a safe SQLite WAL checkpoint.
+ * Matches keys via `samePath` (case-insensitive FS & symlink safe), evicts the
+ * least-recently-used entry ONLY AFTER a new load succeeds, and runs a safe
+ * SQLite WAL checkpoint on eviction and shutdown.
  */
 export function createRootContextCache(opts?: {
   maxRoots?: number;
   checkpoint?: (stateFile: string) => void;
+  pathOptions?: PathOptions;
 }): RootContextCache {
   const maxRoots = Math.max(1, opts?.maxRoots ?? MAX_CACHED_ROOTS);
+  const pathOptions = opts?.pathOptions;
   const checkpoint =
     opts?.checkpoint ??
     ((stateFile: string) => {
@@ -113,6 +119,15 @@ export function createRootContextCache(opts?: {
       }
     });
   const entries = new Map<string, CachedRootEntry>();
+  const inFlight = new Map<string, Promise<LoadedRootContext>>();
+
+  const findMatchingKey = <T>(map: Map<string, T>, target: string): string | undefined => {
+    if (map.has(target)) return target;
+    for (const existingKey of map.keys()) {
+      if (samePath(existingKey, target, pathOptions)) return existingKey;
+    }
+    return undefined;
+  };
 
   const safeCheckpoint = (stateFile: string | undefined): void => {
     if (!stateFile) return;
@@ -130,52 +145,67 @@ export function createRootContextCache(opts?: {
     keys(): string[] {
       return [...entries.keys()];
     },
+    getMcpConfig(projectRoot: string): McpConfig | undefined {
+      const key = resolve(projectRoot);
+      const matchedKey = findMatchingKey(entries, key);
+      return matchedKey !== undefined ? entries.get(matchedKey)?.mcpConfig : undefined;
+    },
     async getOrLoad(
       projectRoot: string,
       loader: (root: string) => Promise<LoadedRootContext>,
     ): Promise<ServerContext> {
       const key = resolve(projectRoot);
-      const existing = entries.get(key);
-      if (existing) {
-        // LRU touch: move to most-recently-used tail.
-        entries.delete(key);
-        entries.set(key, existing);
-        return existing.promise;
-      }
-
-      if (entries.size >= maxRoots) {
-        const lruKey = entries.keys().next().value;
-        if (lruKey !== undefined) {
-          const evictedEntry = entries.get(lruKey);
-          entries.delete(lruKey);
-          if (evictedEntry) {
-            evictedEntry.evicted = true;
-            safeCheckpoint(evictedEntry.stateFile);
-          }
+      const matchedKey = findMatchingKey(entries, key);
+      if (matchedKey !== undefined) {
+        const existing = entries.get(matchedKey);
+        if (existing) {
+          // LRU touch: move to most-recently-used tail.
+          entries.delete(matchedKey);
+          entries.set(matchedKey, existing);
+          return existing.ctx;
         }
       }
 
-      const entry: CachedRootEntry = {
-        promise: Promise.resolve({ ok: false, error: "uninitialized" }),
-        evicted: false,
-      };
-      entry.promise = loader(key)
-        .then(({ ctx, stateFile }) => {
-          if (ctx.ok) {
-            entry.stateFile = stateFile;
-            if (entry.evicted) safeCheckpoint(stateFile);
-          } else if (entries.get(key) === entry) {
-            entries.delete(key);
+      const inFlightKey = findMatchingKey(inFlight, key);
+      if (inFlightKey !== undefined) {
+        const pending = inFlight.get(inFlightKey);
+        if (pending) return pending.then((loaded) => loaded.ctx);
+      }
+
+      const loadPromise = Promise.resolve()
+        .then(() => loader(key))
+        .then((loaded) => {
+          inFlight.delete(key);
+          if (loaded.ctx.ok) {
+            const existingKey = findMatchingKey(entries, key);
+            if (existingKey !== undefined) {
+              entries.delete(existingKey);
+            } else {
+              while (entries.size >= maxRoots) {
+                const lruKey = entries.keys().next().value;
+                if (lruKey === undefined) break;
+                const evictedEntry = entries.get(lruKey);
+                entries.delete(lruKey);
+                if (evictedEntry) {
+                  safeCheckpoint(evictedEntry.stateFile);
+                }
+              }
+            }
+            entries.set(key, {
+              ctx: loaded.ctx,
+              stateFile: loaded.stateFile,
+              mcpConfig: loaded.mcpConfig,
+            });
           }
-          return ctx;
+          return loaded;
         })
         .catch((err) => {
-          if (entries.get(key) === entry) entries.delete(key);
+          inFlight.delete(key);
           throw err;
         });
 
-      entries.set(key, entry);
-      return entry.promise;
+      inFlight.set(key, loadPromise);
+      return loadPromise.then((loaded) => loaded.ctx);
     },
     checkpointAll(): void {
       for (const entry of entries.values()) {
@@ -183,6 +213,151 @@ export function createRootContextCache(opts?: {
       }
     },
   };
+}
+
+export interface RunMcpServerOptions {
+  root?: string;
+  role?: McpRole;
+  platform?: PlatformId;
+  version: string;
+  allowCrud?: boolean;
+  /** Override cwd for static root resolution (primarily for tests). */
+  cwd?: string;
+  /** Override stderr log sink (primarily for tests). */
+  log?: (message: string) => void;
+  /** Override `roots/list` timeout in ms (primarily for tests). */
+  rootsTimeoutMs?: number;
+  /** Optional notification hook invoked when client MCP roots are refreshed. */
+  onRootsChanged?: (roots: readonly string[]) => void;
+}
+
+/**
+ * Construct the runtime MCP server wired to `.catenext/config.yaml` (`mcp:`) and the
+ * bounded multi-root LRU cache, without attaching stdio or process signal handlers.
+ */
+export async function createRuntimeMcpServer(
+  opts: RunMcpServerOptions,
+): Promise<{ server: CatenextMcpServer; cache: RootContextCache }> {
+  const allowCrud = mcpCrudEnabled(opts.role, opts.allowCrud);
+  const cwd = opts.cwd ?? process.cwd();
+  const cache = createRootContextCache({ maxRoots: MAX_CACHED_ROOTS });
+  const autoMode = isAutoRoot(opts.root);
+  let fixedProjectRoot: string | undefined;
+  let initialMcpConfig: McpConfig | undefined;
+  let lastAutoRootsRef: readonly string[] | undefined;
+  let lastAutoProjectRoot: string | undefined;
+
+  // In static mode, pre-read `mcp:` config if a project already exists so `root_strategy`
+  // (e.g. `fixed`) and initial tool filtering take effect immediately at `initialize`.
+  if (!autoMode) {
+    const start = resolveStart(opts.root, cwd);
+    if (start !== null) {
+      const found = await findProjectRoot(start);
+      if (found) {
+        fixedProjectRoot = found;
+        try {
+          const config = await readConfig(found);
+          initialMcpConfig = config.mcp;
+        } catch (err) {
+          if (!(err instanceof ConfigError)) throw err;
+        }
+      }
+    }
+  }
+
+  const loadRoot = async (projectRoot: string): Promise<LoadedRootContext> => {
+    try {
+      const config = await readConfig(projectRoot);
+      // MCP selalu agen: approve/approve_plan ditolak di LocalService.
+      const service = new LocalService(projectRoot, config, "agent", { allowCrud });
+      if (opts.log) {
+        opts.log(`repo "${config.repo_name}" (project ${config.project_id}) dari ${projectRoot}`);
+      } else {
+        process.stderr.write(
+          `[catenext] repo "${config.repo_name}" (project ${config.project_id}) dari ${projectRoot}\n`,
+        );
+      }
+      return {
+        ctx: { ok: true, service, root: projectRoot },
+        stateFile: service.stateFile,
+        mcpConfig: config.mcp,
+      };
+    } catch (err) {
+      if (err instanceof ConfigError) return { ctx: { ok: false, error: err.message } };
+      throw err;
+    }
+  };
+
+  const resolveTargetRoot = async (
+    clientRoots: readonly string[] | undefined,
+  ): Promise<{ ok: true; root: string } | { ok: false; error: string }> => {
+    const useClientRoots =
+      autoMode ||
+      (opts.root === undefined &&
+        initialMcpConfig?.root_strategy === "client_roots" &&
+        clientRoots !== undefined &&
+        clientRoots.length > 0);
+
+    if (useClientRoots) {
+      if (clientRoots && clientRoots === lastAutoRootsRef && lastAutoProjectRoot) {
+        return { ok: true, root: lastAutoProjectRoot };
+      }
+      const resolved = await resolveAutoRoot(clientRoots);
+      if (!resolved.ok) {
+        lastAutoRootsRef = undefined;
+        lastAutoProjectRoot = undefined;
+        return resolved;
+      }
+      lastAutoRootsRef = clientRoots;
+      lastAutoProjectRoot = resolved.root;
+      return { ok: true, root: resolved.root };
+    }
+
+    if (fixedProjectRoot) {
+      return { ok: true, root: fixedProjectRoot };
+    }
+    const start = resolveStart(opts.root, cwd);
+    if (start === null) {
+      return {
+        ok: false,
+        error: `--root "${opts.root}" tidak ter-resolve. Isi dengan path absolut repo, mis. \`--root /path/ke/repo\`.`,
+      };
+    }
+    const root = await findProjectRoot(start);
+    if (!root) {
+      return {
+        ok: false,
+        error: `Tidak ada .catenext/config.yaml di ${start} atau folder induknya. Jalankan \`catenext init\` di root repo.`,
+      };
+    }
+    fixedProjectRoot = root;
+    return { ok: true, root };
+  };
+
+  const server = createCatenextMcpServer({
+    version: opts.version,
+    role: opts.role,
+    platform: opts.platform,
+    allowCrud,
+    log: opts.log,
+    rootsTimeoutMs: opts.rootsTimeoutMs,
+    onRootsChanged: opts.onRootsChanged,
+    mcpConfig: initialMcpConfig,
+    resolveMcpConfig: async (clientRoots) => {
+      const target = await resolveTargetRoot(clientRoots);
+      if (!target.ok) return initialMcpConfig;
+      const loaded = await cache.getOrLoad(target.root, loadRoot);
+      if (!loaded.ok) return initialMcpConfig;
+      return cache.getMcpConfig(target.root);
+    },
+    context: async (clientRoots) => {
+      const target = await resolveTargetRoot(clientRoots);
+      if (!target.ok) return target;
+      return cache.getOrLoad(target.root, loadRoot);
+    },
+  });
+
+  return { server, cache };
 }
 
 /** stdout khusus protokol MCP. Muat config secara lazy agar tool memberi petunjuk bila belum init. */
@@ -193,75 +368,9 @@ export async function runMcpServer(opts: {
   version: string;
   allowCrud?: boolean;
 }) {
-  const allowCrud = mcpCrudEnabled(opts.role, opts.allowCrud);
   // Hint surface for session_brief when launch omitted --role (full catalog).
   process.env.CATENEXT_MCP_ROLE = opts.role ?? "";
-  const cache = createRootContextCache({ maxRoots: MAX_CACHED_ROOTS });
-  const autoMode = isAutoRoot(opts.root);
-  let fixedProjectRoot: string | undefined;
-  let lastAutoRootsRef: readonly string[] | undefined;
-  let lastAutoProjectRoot: string | undefined;
-
-  const loadRoot = async (projectRoot: string): Promise<LoadedRootContext> => {
-    try {
-      const config = await readConfig(projectRoot);
-      // MCP selalu agen: approve/approve_plan ditolak di LocalService.
-      const service = new LocalService(projectRoot, config, "agent", { allowCrud });
-      process.stderr.write(
-        `[catenext] repo "${config.repo_name}" (project ${config.project_id}) dari ${projectRoot}\n`,
-      );
-      return {
-        ctx: { ok: true, service, root: projectRoot },
-        stateFile: service.stateFile,
-      };
-    } catch (err) {
-      if (err instanceof ConfigError) return { ctx: { ok: false, error: err.message } };
-      throw err;
-    }
-  };
-
-  const server = createCatenextMcpServer({
-    version: opts.version,
-    role: opts.role,
-    platform: opts.platform,
-    allowCrud,
-    context: async (clientRoots) => {
-      if (autoMode) {
-        if (clientRoots && clientRoots === lastAutoRootsRef && lastAutoProjectRoot) {
-          return cache.getOrLoad(lastAutoProjectRoot, loadRoot);
-        }
-        const resolved = await resolveAutoRoot(clientRoots);
-        if (!resolved.ok) {
-          lastAutoRootsRef = undefined;
-          lastAutoProjectRoot = undefined;
-          return { ok: false, error: resolved.error };
-        }
-        lastAutoRootsRef = clientRoots;
-        lastAutoProjectRoot = resolved.root;
-        return cache.getOrLoad(resolved.root, loadRoot);
-      }
-
-      if (fixedProjectRoot) {
-        return cache.getOrLoad(fixedProjectRoot, loadRoot);
-      }
-      const start = resolveStart(opts.root, process.cwd());
-      if (start === null) {
-        return {
-          ok: false,
-          error: `--root "${opts.root}" tidak ter-resolve. Isi dengan path absolut repo, mis. \`--root /path/ke/repo\`.`,
-        };
-      }
-      const root = await findProjectRoot(start);
-      if (!root) {
-        return {
-          ok: false,
-          error: `Tidak ada .catenext/config.yaml di ${start} atau folder induknya. Jalankan \`catenext init\` di root repo.`,
-        };
-      }
-      fixedProjectRoot = root;
-      return cache.getOrLoad(root, loadRoot);
-    },
-  });
+  const { server, cache } = await createRuntimeMcpServer(opts);
 
   let shuttingDown = false;
   const runCheckpoint = () => {

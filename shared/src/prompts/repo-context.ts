@@ -26,6 +26,21 @@ export function renderRepoContext(
 
   const { stack, work_style, isolation, commands, folder_map, conventions, docs_index } =
     parsed.data;
+  const docLines =
+    work_style === "lean"
+      ? docs_index.length === 0
+        ? []
+        : [
+            docs_index.length <= 3
+              ? `Docs (${docs_index.length}): ${docs_index.map(({ path }) => quotePromptData(path)).join(", ")}`
+              : `Docs (${docs_index.length}; use get_document/search_context): ${docs_index
+                  .slice(0, 3)
+                  .map(({ path }) => quotePromptData(path))
+                  .join(", ")} (+${docs_index.length - 3} more)`,
+          ]
+      : docs_index.map(
+          ({ path, title }) => `Doc ${quotePromptData(path)}: ${quotePromptData(title)}`,
+        );
   return fitPromptLines("repo_context", header, [
     `Work style: ${work_style}. ${WORK_STYLE_HINTS[work_style]}`,
     `Commit convention: ${conventions.commit}`,
@@ -44,8 +59,6 @@ export function renderRepoContext(
     }),
     ...folder_map.map(({ glob, persona }) => `Owner ${persona}: ${quotePromptData(glob)}`),
     ...stack.slice(1).map((item) => `Stack: ${quotePromptData(item)}`),
-    ...docs_index.map(
-      ({ path, title }) => `Doc ${quotePromptData(path)}: ${quotePromptData(title)}`,
-    ),
+    ...docLines,
   ]);
 }

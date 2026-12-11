@@ -23,17 +23,17 @@ export function formatExplainList(styler: Styler = createStyler({ color: false }
   const errors = EXPLAIN_ENTRIES.filter((e) => e.category === "error");
 
   const lines: string[] = [];
-  lines.push(styler.bold("Glosarium & Kode Error Catenext"));
+  lines.push(styler.bold("Catenext Glossary & Error Codes"));
   lines.push("");
 
-  lines.push(styler.cyan(styler.bold(`Istilah Inti (${glossary.length})`)));
+  lines.push(styler.cyan(styler.bold(`Core Terms (${glossary.length})`)));
   const glossaryPad = Math.max(...glossary.map((e) => e.key.length)) + 2;
   for (const entry of glossary) {
     lines.push(`  ${styler.bold(entry.key.padEnd(glossaryPad))}${entry.summary}`);
   }
 
   lines.push("");
-  lines.push(styler.yellow(styler.bold(`Kode Error CLI (${errors.length})`)));
+  lines.push(styler.yellow(styler.bold(`CLI Error Codes (${errors.length})`)));
   const errorPad = Math.max(...errors.map((e) => e.key.length)) + 2;
   for (const entry of errors) {
     lines.push(`  ${styler.bold(entry.key.padEnd(errorPad))}${entry.summary}`);
@@ -41,9 +41,7 @@ export function formatExplainList(styler: Styler = createStyler({ color: false }
 
   lines.push("");
   lines.push(
-    styler.dim(
-      "Tip: jalankan `catenext explain <istilah|kode_error>` untuk penjelasan & langkah perbaikan.",
-    ),
+    styler.dim("Tip: run `catenext explain <term|error_code>` for details and remediation steps."),
   );
   return lines.join("\n");
 }
@@ -53,19 +51,17 @@ export function formatExplainEntry(
   entry: ExplainEntry,
   styler: Styler = createStyler({ color: false }),
 ): string {
-  const badge = entry.category === "error" ? styler.red("[kode error]") : styler.cyan("[istilah]");
+  const badge = entry.category === "error" ? styler.red("[error]") : styler.cyan("[term]");
   const lines: string[] = [];
   lines.push(`${styler.bold(entry.title)} ${badge}`);
   lines.push(styler.dim(entry.summary));
   lines.push("");
-  lines.push(styler.bold("Penjelasan:"));
+  lines.push(styler.bold("Explanation:"));
   lines.push(`  ${entry.explanation}`);
 
   if (entry.steps.length > 0) {
     lines.push("");
-    lines.push(
-      styler.bold(entry.category === "error" ? "Langkah perbaikan:" : "Cara kerja / langkah:"),
-    );
+    lines.push(styler.bold(entry.category === "error" ? "Remediation:" : "How it works:"));
     entry.steps.forEach((step, idx) => {
       lines.push(`  ${idx + 1}. ${step}`);
     });
@@ -73,7 +69,7 @@ export function formatExplainEntry(
 
   if (entry.related && entry.related.length > 0) {
     lines.push("");
-    lines.push(`${styler.dim("Terkait:")} ${entry.related.join(", ")}`);
+    lines.push(`${styler.dim("Related:")} ${entry.related.join(", ")}`);
   }
 
   return lines.join("\n");
@@ -86,13 +82,11 @@ export function formatExplainNotFound(
   styler: Styler = createStyler({ color: false }),
 ): string {
   const cross = styler.red(getGlyphs().cross);
-  const lines: string[] = [`${cross} Topik atau kode error "${topic}" tidak ditemukan.`];
+  const lines: string[] = [`${cross} Unknown topic or error code: "${topic}".`];
   if (suggestions.length > 0) {
-    lines.push(`  Mungkin maksud Anda: ${suggestions.join(", ")}`);
+    lines.push(`  Did you mean: ${suggestions.join(", ")}`);
   }
-  lines.push(
-    styler.dim("  Jalankan `catenext explain --list` untuk melihat semua istilah dan kode error."),
-  );
+  lines.push(styler.dim("  Run `catenext explain --list` to list all terms and error codes."));
   return lines.join("\n");
 }
 

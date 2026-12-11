@@ -66,6 +66,7 @@ export function claimResponse({
   revision?: ClaimResult["revision"];
   warnings?: string[];
 }): ClaimResult {
+  const normalizedWarnings = [...new Set(warnings.map((w) => w.trim()).filter(Boolean))];
   return {
     task: {
       id: task.id,
@@ -84,7 +85,7 @@ export function claimResponse({
     lease_expires_at: expiry,
     dependencies: claimDependencyHandoffs(task, tasks, compact),
     ...(revision ? { revision } : {}),
-    warnings,
+    warnings: normalizedWarnings,
   };
 }
 

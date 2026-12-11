@@ -6,12 +6,12 @@ import { friendly } from "./shared.js";
 export function registerExplainCommand(program: Command): void {
   program
     .command("explain")
-    .description("Jelaskan kode error CLI atau istilah inti Catenext beserta langkah perbaikan")
-    .argument("[topic]", "Kode error (mis. snapshot_changed) atau istilah (mis. worktree, lease)")
-    .option("-l, --list", "Tampilkan semua daftar istilah dan kode error")
-    .option("--json", "Keluaran JSON (ringkas satu baris)")
-    .option("--pretty", "Format JSON dengan indentasi (bersama --json)")
-    .option("--no-color", "Nonaktifkan warna ANSI pada keluaran")
+    .description("Explain CLI error codes or core Catenext terms with remediation steps")
+    .argument("[topic]", "Error code (e.g. snapshot_changed) or term (e.g. worktree, lease)")
+    .option("-l, --list", "List all terms and error codes")
+    .option("--json", "Compact single-line JSON output")
+    .option("--pretty", "Pretty-print JSON (with --json)")
+    .option("--no-color", "Disable ANSI colors")
     .action((topic: string | undefined, opts: ExplainOptions) =>
       friendly(async () => {
         explainShow(topic, opts);

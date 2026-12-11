@@ -1,5 +1,7 @@
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pathKey } from "../../core/paths.js";
 import {
   JSONRPC_VERSION,
   type JsonRpcErrorResponse,
@@ -102,8 +104,9 @@ export function hasRootsListChangedCapability(
 }
 
 /**
- * Parse an MCP `roots/list` response into deduplicated local filesystem paths.
- * Only valid `file://` URIs without NUL bytes are accepted; invalid or non-file entries are skipped.
+ * Parse an MCP `roots/list` response into deduplicated local directory paths.
+ * Rejects non-local/remote `file://` hostnames (preventing Windows UNC/SMB NTLM leaks),
+ * NUL bytes, non-file URIs, and missing or non-directory paths.
  */
 export function parseRootsListResult(raw: unknown): string[] {
   if (!isPlainObject(raw) || !Array.isArray(raw.roots)) return [];
@@ -116,15 +119,21 @@ export function parseRootsListResult(raw: unknown): string[] {
     try {
       const url = new URL(uri);
       if (url.protocol !== "file:") continue;
+      if (url.username !== "" || url.password !== "") continue;
+      const host = url.hostname.toLowerCase();
+      if (host !== "" && host !== "localhost") continue;
       const fsPath = fileURLToPath(url);
       if (!fsPath || fsPath.includes("\0")) continue;
+      if (fsPath.startsWith("\\\\") || fsPath.startsWith("//")) continue;
       const normalized = resolve(fsPath);
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
+      if (!statSync(normalized).isDirectory()) continue;
+      const dedupeKey = pathKey(normalized);
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
         paths.push(normalized);
       }
     } catch {
-      /* Ignore malformed or unsupported file:// URIs */
+      /* Ignore malformed, remote, missing, or unsupported file:// URIs */
     }
   }
   return paths;

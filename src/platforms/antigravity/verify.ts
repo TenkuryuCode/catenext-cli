@@ -10,6 +10,7 @@ import { readRepoFile } from "../../init/repo-files.js";
 import type { CheckLine } from "../../verify/format.js";
 import {
   ANTIGRAVITY_CODING_REQUIRED_TOOLS,
+  ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS,
   ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS,
 } from "./frontmatter.js";
 import { isManagedGlobalAgent, isManagedGlobalSkill } from "./global-sync.js";
@@ -125,7 +126,24 @@ export function validateAntigravityStubFrontmatter(
   if (!frontmatterField(block, "description")) issues.push("description");
   if (!frontmatterField(block, "model")) issues.push("model");
 
-  if (!opts.isOrchestrator) {
+  if (opts.isOrchestrator) {
+    if (frontmatterField(block, "subagent") !== "false") issues.push("subagent: false");
+    if (frontmatterField(block, "mainAgent") !== "true") issues.push("mainAgent: true");
+
+    const inheritMcp = frontmatterField(block, "inheritMcp");
+    if (inheritMcp !== "true" && inheritMcp !== "false") issues.push("inheritMcp");
+
+    const tools = parseAntigravityTools(content);
+    if (!tools) {
+      issues.push(`tools (${ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS.join(", ")}) tidak ada`);
+    } else {
+      const toolSet = new Set(tools);
+      const missing = ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS.filter((t) => !toolSet.has(t));
+      if (missing.length > 0) {
+        issues.push(`tools kurang ${missing.join(", ")}`);
+      }
+    }
+  } else {
     if (frontmatterField(block, "subagent") !== "true") issues.push("subagent: true");
     if (frontmatterField(block, "mainAgent") !== "false") issues.push("mainAgent: false");
 

@@ -25,14 +25,14 @@ import { registerWorktreeCommands } from "./commands/worktree.js";
 import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
 import { checkpointDatabaseFile } from "./db/open.js";
 
-/** Diisi build.mjs dari package.json; "dev" saat dijalankan lewat tsc/tsx. */
+/** Set by build.mjs from package.json; "0.0.0-dev" when run via tsc/tsx. */
 const VERSION = process.env.CATENEXT_BUILD_VERSION || "0.0.0-dev";
 
 const program = new Command();
 
 program
   .name("catenext")
-  .description("Estafet tugas & konteks antar-agen AI coding")
+  .description("Local task & context handoff for AI coding agents")
   .version(VERSION);
 
 registerInitCommand(program);

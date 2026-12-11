@@ -1,4 +1,5 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { type FileHandle, lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { IdSchema, SlugSchema } from "@catenext/shared";
 import { parse as parseYaml } from "yaml";
@@ -26,11 +27,19 @@ export const MAX_CUSTOM_PROMPTS = 64;
 export const MAX_CUSTOM_PROMPT_FILES_SCANNED = 128;
 /** Maximum number of declared arguments per custom prompt. */
 export const MAX_CUSTOM_PROMPT_ARGUMENTS = 16;
+/** Maximum YAML alias expansions allowed when parsing custom prompt frontmatter. */
+export const MAX_CUSTOM_PROMPT_YAML_ALIASES = 10;
 /** Maximum completion suggestions returned per `completion/complete` response (MCP spec). */
 export const MAX_COMPLETION_VALUES = 100;
+/** Maximum accepted length for `completion/complete` argument values to bound CSV/prefix work. */
+export const MAX_COMPLETION_INPUT_LENGTH = 512;
+/** Short TTL for caching completion candidates per service instance across rapid keystrokes. */
+export const COMPLETION_CACHE_TTL_MS = 1_500;
+const MAX_CUSTOM_PROMPT_CACHE_ROOTS = 16;
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 const PLACEHOLDER_RE = /\{\{\s*([a-z0-9]+(?:[-_][a-z0-9]+)*)\s*\}\}/g;
+const NON_NEGATIVE_INT_RE = /^\d{1,9}$/;
 
 const CustomPromptArgumentSchema = z.object({
   name: SlugSchema.max(48),
@@ -70,10 +79,16 @@ interface PromptSpec {
 }
 
 function renderPrompt(spec: PromptSpec, args: Record<string, string>): GetPromptResult {
-  const text = spec
-    .buildLines(args)
-    .filter((line): line is string => line !== undefined)
-    .join("\n");
+  const scrubbedArgs: Record<string, string> = {};
+  for (const [key, value] of Object.entries(args)) {
+    scrubbedArgs[key] = scrubText(value);
+  }
+  const text = scrubText(
+    spec
+      .buildLines(scrubbedArgs)
+      .filter((line): line is string => line !== undefined)
+      .join("\n"),
+  );
   return {
     description: spec.resultDescription,
     messages: [
@@ -338,10 +353,14 @@ const PROMPT_SPECS: PromptSpec[] = [
       },
     ],
     buildLines: (args) => {
-      const keepFlag = args.keep_recent ? ` --keep ${args.keep_recent}` : "";
+      const keepRecent =
+        args.keep_recent && NON_NEGATIVE_INT_RE.test(args.keep_recent)
+          ? String(Number.parseInt(args.keep_recent, 10))
+          : undefined;
+      const keepFlag = keepRecent !== undefined ? ` --keep ${keepRecent}` : "";
       return [
-        args.keep_recent
-          ? `Preview tidying the Catenext board (keeping ${args.keep_recent} most recent DONE epics).`
+        keepRecent !== undefined
+          ? `Preview tidying the Catenext board (keeping ${keepRecent} most recent DONE epics).`
           : "Preview tidying the Catenext board (DONE epic archiving and GC compaction).",
         "",
         "Steps:",
@@ -366,7 +385,7 @@ function parseCustomPromptSource(raw: string): CustomPromptSpec | null {
 
   let parsedYaml: unknown;
   try {
-    parsedYaml = parseYaml(match[1] ?? "");
+    parsedYaml = parseYaml(match[1] ?? "", { maxAliasCount: MAX_CUSTOM_PROMPT_YAML_ALIASES });
   } catch {
     return null;
   }
@@ -431,17 +450,62 @@ async function promptDirectoryExists(root: string): Promise<boolean> {
   }
 }
 
+interface CachedCustomPromptFile {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  ino: number;
+  spec: CustomPromptSpec | null;
+}
+
+const customPromptFileCache = new Map<string, Map<string, CachedCustomPromptFile>>();
+let customPromptCacheHits = 0;
+let customPromptCacheMisses = 0;
+
+/** Inspect custom prompt stat/mtime cache counters (useful for diagnostics and tests). */
+export function getCustomPromptCacheStats(): { hits: number; misses: number; entries: number } {
+  let entries = 0;
+  for (const files of customPromptFileCache.values()) {
+    entries += files.size;
+  }
+  return { hits: customPromptCacheHits, misses: customPromptCacheMisses, entries };
+}
+
+/** Clear the custom prompt stat/mtime cache and reset counters. */
+export function clearCustomPromptCache(): void {
+  customPromptFileCache.clear();
+  customPromptCacheHits = 0;
+  customPromptCacheMisses = 0;
+}
+
+function getRootPromptCache(root: string): Map<string, CachedCustomPromptFile> {
+  let rootCache = customPromptFileCache.get(root);
+  if (!rootCache) {
+    if (customPromptFileCache.size >= MAX_CUSTOM_PROMPT_CACHE_ROOTS) {
+      const oldestKey = customPromptFileCache.keys().next().value;
+      if (oldestKey !== undefined) customPromptFileCache.delete(oldestKey);
+    }
+    rootCache = new Map();
+    customPromptFileCache.set(root, rootCache);
+  }
+  return rootCache;
+}
+
 /**
  * Discover valid custom markdown prompts from `<root>/.catenext/prompts/*.md`.
  * Enforces symlink safety, per-file byte cap, count cap, strict slug validation,
- * secret scrubbing, and non-overriding built-in protection.
+ * secret scrubbing, non-overriding built-in protection, and mtime/stat caching.
  */
 export async function discoverCustomPrompts(root: string): Promise<CustomPromptSpec[]> {
-  if (!(await promptDirectoryExists(root))) return [];
+  if (!(await promptDirectoryExists(root))) {
+    customPromptFileCache.delete(root);
+    return [];
+  }
   let entries: string[];
   try {
     entries = await readdir(join(root, CUSTOM_PROMPTS_DIR));
   } catch {
+    customPromptFileCache.delete(root);
     return [];
   }
 
@@ -453,23 +517,83 @@ export async function discoverCustomPrompts(root: string): Promise<CustomPromptS
     .sort()
     .slice(0, MAX_CUSTOM_PROMPT_FILES_SCANNED);
 
+  const rootCache = getRootPromptCache(root);
+  const activeFileSet = new Set(mdFiles);
+  for (const cachedFile of rootCache.keys()) {
+    if (!activeFileSet.has(cachedFile)) {
+      rootCache.delete(cachedFile);
+    }
+  }
+
   const prompts: CustomPromptSpec[] = [];
   const seenNames = new Set<string>();
+
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 
   for (const file of mdFiles) {
     if (prompts.length >= MAX_CUSTOM_PROMPTS) break;
     const filePath = join(root, CUSTOM_PROMPTS_DIR, file);
+    let handle: FileHandle | undefined;
     try {
-      const stat = await lstat(filePath);
-      if (!stat.isFile() || stat.size > MAX_CUSTOM_PROMPT_BYTES) continue;
-      const raw = await readFile(filePath, "utf8");
+      const preStat = await lstat(filePath);
+      if (!preStat.isFile() || preStat.size > MAX_CUSTOM_PROMPT_BYTES) {
+        rootCache.delete(file);
+        continue;
+      }
+
+      const cached = rootCache.get(file);
+      if (
+        cached &&
+        cached.mtimeMs === preStat.mtimeMs &&
+        cached.ctimeMs === preStat.ctimeMs &&
+        cached.size === preStat.size &&
+        (preStat.ino === 0 || cached.ino === preStat.ino)
+      ) {
+        customPromptCacheHits += 1;
+        const parsed = cached.spec;
+        if (!parsed) continue;
+        if (PROMPT_BY_NAME.has(parsed.name) || seenNames.has(parsed.name)) continue;
+        seenNames.add(parsed.name);
+        prompts.push(parsed);
+        continue;
+      }
+
+      customPromptCacheMisses += 1;
+      handle = await open(filePath, openFlags);
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > MAX_CUSTOM_PROMPT_BYTES) {
+        rootCache.delete(file);
+        continue;
+      }
+      const buf = Buffer.allocUnsafe(MAX_CUSTOM_PROMPT_BYTES + 1);
+      let offset = 0;
+      while (offset < buf.length) {
+        const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      if (offset > MAX_CUSTOM_PROMPT_BYTES) {
+        rootCache.delete(file);
+        continue;
+      }
+      const raw = buf.subarray(0, offset).toString("utf8");
       const parsed = parseCustomPromptSource(raw);
+      rootCache.set(file, {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        size: stat.size,
+        ino: stat.ino,
+        spec: parsed,
+      });
       if (!parsed) continue;
       if (PROMPT_BY_NAME.has(parsed.name) || seenNames.has(parsed.name)) continue;
       seenNames.add(parsed.name);
       prompts.push(parsed);
     } catch {
-      /* Skip unreadable or malformed custom prompt files safely. */
+      rootCache.delete(file);
+      /* Skip unreadable, symlinked, or malformed custom prompt files safely. */
+    } finally {
+      await handle?.close().catch(() => undefined);
     }
   }
 
@@ -567,6 +691,19 @@ export async function getPrompt(
     args[key] = value.trim();
   }
 
+  if (
+    builtin?.name === "board-tidy" &&
+    args.keep_recent !== undefined &&
+    args.keep_recent.length > 0 &&
+    !NON_NEGATIVE_INT_RE.test(args.keep_recent)
+  ) {
+    return {
+      ok: false,
+      code: JSONRPC_INVALID_PARAMS,
+      message: 'Invalid prompts/get argument "keep_recent": expected a non-negative integer.',
+    };
+  }
+
   return {
     ok: true,
     result: builtin
@@ -592,33 +729,63 @@ function buildCompletionResult(matches: readonly string[]): HandlerResult<McpCom
 }
 
 function filterSingleValues(candidates: readonly string[], rawValue: string): string[] {
+  if (rawValue.length > MAX_COMPLETION_INPUT_LENGTH) return [];
   const needle = rawValue.trim().toLowerCase();
+  if (needle.length === 0) return [...candidates];
   return candidates.filter((candidate) => candidate.toLowerCase().startsWith(needle));
 }
 
 function filterCsvValues(candidates: readonly string[], rawValue: string): string[] {
+  if (rawValue.length > MAX_COMPLETION_INPUT_LENGTH) return [];
   const lastComma = rawValue.lastIndexOf(",");
   if (lastComma === -1) {
     return filterSingleValues(candidates, rawValue);
   }
   const leading = rawValue.slice(0, lastComma + 1);
-  const selected = new Set(
-    rawValue
-      .slice(0, lastComma)
-      .split(",")
-      .map((part) => part.trim().toLowerCase())
-      .filter((part) => part.length > 0),
-  );
+  const selected = new Set<string>();
+  for (const part of rawValue.slice(0, lastComma).split(",")) {
+    const normalized = part.trim().toLowerCase();
+    if (normalized.length > 0) selected.add(normalized);
+  }
   const token = rawValue
     .slice(lastComma + 1)
     .trim()
     .toLowerCase();
-  return candidates
-    .filter((candidate) => {
-      const lower = candidate.toLowerCase();
-      return !selected.has(lower) && lower.startsWith(token);
-    })
-    .map((candidate) => `${leading}${candidate}`);
+  const out: string[] = [];
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    if (!selected.has(lower) && (token.length === 0 || lower.startsWith(token))) {
+      out.push(`${leading}${candidate}`);
+    }
+  }
+  return out;
+}
+
+interface CompletionCacheEntry<T> {
+  expiresAt: number;
+  data: T;
+}
+
+const completionCandidateCache = new WeakMap<object, Map<string, CompletionCacheEntry<unknown>>>();
+
+async function getCachedCompletionData<T>(
+  service: object,
+  key: string,
+  loader: () => Promise<T>,
+): Promise<T> {
+  let cache = completionCandidateCache.get(service);
+  if (!cache) {
+    cache = new Map();
+    completionCandidateCache.set(service, cache);
+  }
+  const now = Date.now();
+  const existing = cache.get(key);
+  if (existing && existing.expiresAt > now) {
+    return existing.data as T;
+  }
+  const data = await loader();
+  cache.set(key, { expiresAt: now + COMPLETION_CACHE_TTL_MS, data });
+  return data;
 }
 
 /** Handle MCP `completion/complete` for prompt and resource template arguments. */
@@ -666,12 +833,13 @@ export async function completePrompt(
   const rawValue = params.argument.value;
 
   if (
-    argName !== "epic_id" &&
-    argName !== "task_id" &&
-    argName !== "personas" &&
-    argName !== "persona" &&
-    argName !== "slugs" &&
-    argName !== "slug"
+    rawValue.length > MAX_COMPLETION_INPUT_LENGTH ||
+    (argName !== "epic_id" &&
+      argName !== "task_id" &&
+      argName !== "personas" &&
+      argName !== "persona" &&
+      argName !== "slugs" &&
+      argName !== "slug")
   ) {
     return buildCompletionResult([]);
   }
@@ -688,42 +856,55 @@ export async function completePrompt(
 
   try {
     if (argName === "epic_id") {
-      const raw: unknown = await ctx.service.callTool("list_epics", {});
-      const epics = isPlainObject(raw) && Array.isArray(raw.epics) ? raw.epics : [];
-      const ids = epics.flatMap((e) =>
-        isPlainObject(e) && typeof e.id === "string" ? [e.id] : [],
-      );
+      const ids = await getCachedCompletionData(ctx.service, "epic_id", async () => {
+        const raw: unknown = await ctx.service.callTool("list_epics", {});
+        const epics = isPlainObject(raw) && Array.isArray(raw.epics) ? raw.epics : [];
+        return epics.flatMap((e) => (isPlainObject(e) && typeof e.id === "string" ? [e.id] : []));
+      });
       return buildCompletionResult(filterSingleValues(ids, rawValue));
     }
 
     if (argName === "task_id") {
-      const raw: unknown = await ctx.service.callTool("get_project_board", {
-        compact: true,
-        limit: 100,
+      const items = await getCachedCompletionData(ctx.service, "task_id", async () => {
+        const raw: unknown = await ctx.service.callTool("get_project_board", {
+          compact: true,
+          limit: 100,
+        });
+        const tasks = isPlainObject(raw) && Array.isArray(raw.tasks) ? raw.tasks : [];
+        return tasks.flatMap((t) =>
+          isPlainObject(t) && typeof t.id === "string"
+            ? [{ id: t.id, status: typeof t.status === "string" ? t.status : undefined }]
+            : [],
+        );
       });
-      const tasks = isPlainObject(raw) && Array.isArray(raw.tasks) ? raw.tasks : [];
-      const items = tasks.flatMap((t) =>
-        isPlainObject(t) && typeof t.id === "string"
-          ? [{ id: t.id, status: typeof t.status === "string" ? t.status : undefined }]
-          : [],
-      );
-      const ordered =
-        refPromptName === "rc-review"
-          ? [
-              ...items.filter((t) => t.status === "NEEDS_REVIEW"),
-              ...items.filter((t) => t.status !== "NEEDS_REVIEW"),
-            ]
-          : items;
-      const ids = ordered.map((t) => t.id);
-      return buildCompletionResult(filterSingleValues(ids, rawValue));
+      const needle = rawValue.trim().toLowerCase();
+      if (refPromptName === "rc-review") {
+        const reviewIds: string[] = [];
+        const otherIds: string[] = [];
+        for (const item of items) {
+          if (needle.length > 0 && !item.id.toLowerCase().startsWith(needle)) continue;
+          if (item.status === "NEEDS_REVIEW") reviewIds.push(item.id);
+          else otherIds.push(item.id);
+        }
+        return buildCompletionResult([...reviewIds, ...otherIds]);
+      }
+      const ids: string[] = [];
+      for (const item of items) {
+        if (needle.length === 0 || item.id.toLowerCase().startsWith(needle)) {
+          ids.push(item.id);
+        }
+      }
+      return buildCompletionResult(ids);
     }
 
     if (argName === "personas" || argName === "persona") {
-      const raw: unknown = await ctx.service.callTool("list_personas", {});
-      const personas = isPlainObject(raw) && Array.isArray(raw.personas) ? raw.personas : [];
-      const aliases = personas.flatMap((p) =>
-        isPlainObject(p) && typeof p.alias === "string" ? [p.alias] : [],
-      );
+      const aliases = await getCachedCompletionData(ctx.service, "personas", async () => {
+        const raw: unknown = await ctx.service.callTool("list_personas", {});
+        const personas = isPlainObject(raw) && Array.isArray(raw.personas) ? raw.personas : [];
+        return personas.flatMap((p) =>
+          isPlainObject(p) && typeof p.alias === "string" ? [p.alias] : [],
+        );
+      });
       return buildCompletionResult(
         argName === "personas"
           ? filterCsvValues(aliases, rawValue)
@@ -732,11 +913,11 @@ export async function completePrompt(
     }
 
     // slug / slugs
-    const raw: unknown = await ctx.service.callTool("get_project_context", {});
-    const docs = isPlainObject(raw) && Array.isArray(raw.documents) ? raw.documents : [];
-    const slugs = docs.flatMap((d) =>
-      isPlainObject(d) && typeof d.slug === "string" ? [d.slug] : [],
-    );
+    const slugs = await getCachedCompletionData(ctx.service, "slugs", async () => {
+      const raw: unknown = await ctx.service.callTool("get_project_context", {});
+      const docs = isPlainObject(raw) && Array.isArray(raw.documents) ? raw.documents : [];
+      return docs.flatMap((d) => (isPlainObject(d) && typeof d.slug === "string" ? [d.slug] : []));
+    });
     return buildCompletionResult(
       argName === "slugs" ? filterCsvValues(slugs, rawValue) : filterSingleValues(slugs, rawValue),
     );

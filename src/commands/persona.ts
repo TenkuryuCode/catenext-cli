@@ -86,21 +86,21 @@ export function normalizeDisplayNameFlag(raw: string): string {
 
 /** Register `persona` subcommands. */
 export function registerPersonaCommands(program: Command) {
-  const persona = program.command("persona").description("Kelola persona agen untuk proyek ini");
+  const persona = program.command("persona").description("Manage project agent personas");
   persona
     .command("list")
-    .description("Daftar persona (alias, role, aturan) yang berlaku di proyek ini")
-    .option("--json", "Keluaran JSON")
+    .description("List active project personas (alias, role, rules)")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) =>
       friendly(async () => personaList(await cliService(), Boolean(opts.json))),
     );
 
   persona
     .command("matrix")
-    .description("Tampilkan matriks Persona × Platform × Model × Permission")
-    .option("--all", "Tampilkan semua platform yang didukung (tidak hanya yang terkonfigurasi)")
+    .description("Show Persona × Platform × Model × Permission matrix")
+    .option("--all", "Show all supported platforms (not just configured)")
     .option(...PLATFORM_OPT)
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((opts: { all?: boolean; json?: boolean } & PlatformOptions) =>
       friendly(async () => {
         const root = await requireRoot();
@@ -132,30 +132,27 @@ export function registerPersonaCommands(program: Command) {
 
   persona
     .command("set")
-    .description("Buat atau perbarui persona khusus proyek ini (aturan lama diganti)")
-    .argument("<alias>", "Nama panggilan, mis. bambang")
-    .option("--role <role>", "Role, mis. backend, ui, architect (wajib untuk persona baru)")
+    .description("Create or update a project persona (replaces existing rules)")
+    .argument("<alias>", "Persona alias, e.g. be")
+    .option("--role <role>", "Role, e.g. backend, ui, architect (required for new persona)")
     .option(
       "--rule <text>",
-      "Aturan kerja (boleh diulang)",
+      "Working rule (repeatable)",
       (v: string, prev: string[]) => [...prev, v],
       [] as string[],
     )
     .option(
       "--repo <name>",
-      "Repo yang dipegang persona di proyek ini, mis. be (boleh diulang)",
+      "Owned repo in this project, e.g. be (repeatable)",
       (v: string, prev: string[] | undefined) => [...(prev ?? []), v],
     )
-    .option(
-      "--model <model>",
-      'Override model untuk platform yang dipilih (atau "inherit" untuk menghapus override)',
-    )
+    .option("--model <model>", 'Model override for selected platforms (or "inherit" to clear)')
     .option(
       "--display-name <name>",
-      'Nama panggilan persona untuk platform yang dipilih (1-40 karakter ASCII; "" atau "inherit" menghapus). Dirender di stub Claude Code',
+      'Display name for selected platforms (1-40 ASCII chars; "" or "inherit" clears). Rendered in Claude Code stubs',
     )
-    .option("--json", "Keluaran JSON")
-    .option("--no-sync", "Lewati regenerasi stub agen IDE setelah perubahan persona")
+    .option("--json", "JSON output")
+    .option("--no-sync", "Skip regenerating IDE agent stubs after persona change")
     .option(...PLATFORM_OPT)
     .action(
       (
@@ -252,10 +249,10 @@ export function registerPersonaCommands(program: Command) {
 
   persona
     .command("remove")
-    .description("Hapus persona dari proyek ini (gagal bila lease aktif atau punya workspace root)")
-    .argument("<alias>", "Alias persona yang dihapus")
-    .option("--json", "Keluaran JSON")
-    .option("--no-sync", "Lewati regenerasi stub agen IDE setelah perubahan persona")
+    .description("Remove project persona (fails if active lease or workspace root exists)")
+    .argument("<alias>", "Persona alias to remove")
+    .option("--json", "JSON output")
+    .option("--no-sync", "Skip regenerating IDE agent stubs after persona change")
     .option(...PLATFORM_OPT)
     .action((alias: string, opts: { json?: boolean; sync?: boolean } & PlatformOptions) =>
       friendly(async () => {

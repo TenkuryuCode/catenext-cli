@@ -15,15 +15,15 @@ export function registerUiCommand(program: Command): void {
   program
     .command("ui")
     .description(
-      "Dashboard web lokal (kanban board, detail task, log agen, serta aksi approve/revise terverifikasi snapshot)",
+      "Local web dashboard (board, task details, agent logs, snapshot-verified approvals)",
     )
     .option(
       "--port <number>",
-      `Port HTTP lokal (default: ${DEFAULT_UI_PORT}, 0 untuk port acak)`,
+      `Local HTTP port (default: ${DEFAULT_UI_PORT}, 0 for random)`,
       (value: string) => {
         const n = Number(value);
         if (!Number.isInteger(n) || n < 0 || n > 65535) {
-          throw new InvalidArgumentError("--port harus bilangan bulat 0..65535");
+          throw new InvalidArgumentError("--port must be an integer in 0..65535");
         }
         return n;
       },
@@ -31,11 +31,11 @@ export function registerUiCommand(program: Command): void {
     )
     .option(
       "--host <host>",
-      `Host loopback lokal (default: ${DEFAULT_UI_HOST})`,
+      `Local loopback host (default: ${DEFAULT_UI_HOST})`,
       (value: string) => {
         if (!isLoopbackHost(value)) {
           throw new InvalidArgumentError(
-            "--host hanya boleh alamat loopback (127.0.0.1, localhost, ::1)",
+            "--host must be a loopback address (127.0.0.1, localhost, ::1)",
           );
         }
         return value.trim();
@@ -44,19 +44,19 @@ export function registerUiCommand(program: Command): void {
     )
     .option(
       "--interval <ms>",
-      `Interval pembaruan SSE dalam milidetik (default: ${DEFAULT_UI_INTERVAL_MS})`,
+      `SSE refresh interval in ms (default: ${DEFAULT_UI_INTERVAL_MS})`,
       (value: string) => {
         const n = Number(value);
         if (!Number.isFinite(n) || n < 250) {
-          throw new InvalidArgumentError("--interval minimal 250 ms");
+          throw new InvalidArgumentError("--interval must be at least 250 ms");
         }
         return Math.floor(n);
       },
       DEFAULT_UI_INTERVAL_MS,
     )
-    .option("--epic <id>", "Filter awal untuk epic tertentu")
-    .option("--open", "Buka URL dashboard di browser default")
-    .option("--no-open", "Jangan buka browser secara otomatis")
+    .option("--epic <id>", "Initial epic filter")
+    .option("--open", "Open dashboard URL in default browser")
+    .option("--no-open", "Do not open browser automatically")
     .action(
       (opts: { port: number; host: string; interval: number; epic?: string; open?: boolean }) =>
         friendly(async () => {

@@ -38,7 +38,7 @@ export async function runApprovalMode(opts: {
   if (!parsedMode.success) {
     throw new LocalServiceError(
       "invalid_input",
-      `Mode persetujuan tidak valid: "${opts.mode}". Gunakan "terminal" atau "chat".`,
+      `Invalid approval mode: "${opts.mode}". Use "terminal" or "chat".`,
     );
   }
   const targetMode = parsedMode.data;
@@ -48,9 +48,7 @@ export async function runApprovalMode(opts: {
 
   const before = await readRepoFile(opts.root, CONFIG_PATH);
   if (before === null) {
-    throw new ConfigError(
-      "Belum ada .catenext/config.yaml. Jalankan `catenext init` di root repo.",
-    );
+    throw new ConfigError("No .catenext/config.yaml found. Run `catenext init` at repo root.");
   }
   // Ensure existing config is valid and compatible before editing.
   parseConfig(before);
@@ -82,20 +80,18 @@ export async function runApprovalMode(opts: {
 export function registerApprovalModeCommand(program: Command): void {
   const approval = program
     .command("approval")
-    .description("Kelola mode persetujuan Catenext (terminal | chat)");
+    .description("Manage approval mode (terminal | chat)");
 
   approval
     .command("mode [mode]")
-    .description(
-      "Lihat atau ubah mode persetujuan (terminal | chat); mengubah mode butuh terminal manusia",
-    )
+    .description("View or change approval mode (terminal | chat); changes require a human terminal")
     .option("--json", "Output JSON")
     .action((mode: string | undefined, opts: { json?: boolean }) =>
       friendly(async () => {
         const root = await findProjectRoot(undefined, { managedWorktree: true });
         if (!root) {
           throw new ConfigError(
-            "Tidak ada .catenext/config.yaml di folder ini atau induknya. Jalankan `catenext init` di root repo.",
+            "No .catenext/config.yaml in this directory or parents. Run `catenext init` at repo root.",
           );
         }
         const res = await runApprovalMode({ root, mode });
@@ -104,11 +100,11 @@ export function registerApprovalModeCommand(program: Command): void {
           return;
         }
         if (mode === undefined) {
-          console.log(`Mode persetujuan saat ini: ${res.mode}`);
+          console.log(`Current approval mode: ${res.mode}`);
         } else if (res.changed) {
-          console.log(`Mode persetujuan diubah ke: ${res.mode}`);
+          console.log(`Approval mode set to: ${res.mode}`);
         } else {
-          console.log(`Mode persetujuan sudah ${res.mode}.`);
+          console.log(`Approval mode is already ${res.mode}.`);
         }
       }),
     );

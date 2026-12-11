@@ -71,6 +71,75 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   },
 ];
 
+function readRawIsolation(source: string): Partial<IsolationConfigInput> | undefined {
+  const doc = parseDocument(source);
+  const raw = doc.get("isolation", true);
+  if (!isMap(raw)) return undefined;
+  const obj = raw.toJSON();
+  return obj && typeof obj === "object" ? (obj as Partial<IsolationConfigInput>) : undefined;
+}
+
+function normalizeIsolationForConfig(input: IsolationConfigInput): IsolationConfigInput {
+  if (input.mode === "inplace") {
+    return {
+      mode: "inplace",
+      ...(input.max_worktrees !== undefined &&
+      input.max_worktrees !== DEFAULT_ISOLATION_MAX_WORKTREES
+        ? { max_worktrees: input.max_worktrees }
+        : {}),
+      max_parallel: input.max_parallel ?? DEFAULT_ISOLATION_MAX_PARALLEL,
+      epic_branch: input.epic_branch ?? true,
+    };
+  }
+  return {
+    mode: input.mode,
+    max_worktrees: input.max_worktrees ?? DEFAULT_ISOLATION_MAX_WORKTREES,
+  };
+}
+
+/**
+ * Resolve `isolation` for `init --reconfigure isolation` without clobbering existing
+ * `max_parallel`, `epic_branch`, or `max_worktrees` with schema defaults when omitted in
+ * `init-answers.yaml`, and only writing `max_parallel`/`epic_branch` for `inplace` mode.
+ */
+export function resolveReconfigureIsolation(
+  configBefore: string,
+  incoming: IsolationConfigInput,
+): IsolationConfigInput {
+  const existing = readRawIsolation(configBefore);
+  const maxWorktrees =
+    existing?.max_worktrees !== undefined &&
+    incoming.max_worktrees === DEFAULT_ISOLATION_MAX_WORKTREES
+      ? existing.max_worktrees
+      : incoming.max_worktrees;
+  if (incoming.mode === "inplace") {
+    const maxParallel =
+      existing?.max_parallel !== undefined &&
+      incoming.max_parallel === DEFAULT_ISOLATION_MAX_PARALLEL
+        ? existing.max_parallel
+        : (incoming.max_parallel ?? DEFAULT_ISOLATION_MAX_PARALLEL);
+    const epicBranch =
+      existing?.epic_branch !== undefined && incoming.epic_branch === true
+        ? existing.epic_branch
+        : (incoming.epic_branch ?? true);
+    return {
+      mode: "inplace",
+      ...(existing?.max_worktrees !== undefined
+        ? { max_worktrees: maxWorktrees }
+        : incoming.max_worktrees !== undefined &&
+            incoming.max_worktrees !== DEFAULT_ISOLATION_MAX_WORKTREES
+          ? { max_worktrees: incoming.max_worktrees }
+          : {}),
+      max_parallel: maxParallel,
+      epic_branch: epicBranch,
+    };
+  }
+  return {
+    mode: incoming.mode,
+    max_worktrees: maxWorktrees ?? DEFAULT_ISOLATION_MAX_WORKTREES,
+  };
+}
+
 /** Render `.catenext/config.yaml` baru; mendukung mode isolasi `epic`, `task`, dan `inplace`. */
 export function renderNewConfig(
   fields: ConfigFields,
@@ -82,9 +151,9 @@ export function renderNewConfig(
       `schema_version: ${CONFIG_SCHEMA_VERSION}\n`,
     {
       ...fields,
-      isolation:
-        isolation ??
-        (isolationMode === "inplace"
+      isolation: isolation
+        ? normalizeIsolationForConfig(isolation)
+        : isolationMode === "inplace"
           ? {
               mode: "inplace",
               max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
@@ -93,7 +162,7 @@ export function renderNewConfig(
           : {
               mode: isolationMode,
               max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-            }),
+            },
     },
   );
   return ensureOptionalConfigComments(rendered);

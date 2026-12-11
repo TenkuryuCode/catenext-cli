@@ -41,6 +41,7 @@ export type ReadOnlyMcpToolName =
   | "symbol_search"
   | "graph_summary"
   | "graph_impact"
+  | "read_symbol"
   | "worktree_status"
   | "session_brief"
   | "interview_setup";
@@ -57,6 +58,7 @@ export const READ_ONLY_MCP_TOOLS = new Set<McpToolName>([
   "symbol_search",
   "graph_summary",
   "graph_impact",
+  "read_symbol",
   "worktree_status",
   "session_brief",
   "interview_setup",
@@ -90,6 +92,7 @@ export type Handlers = {
     | "claim_task"
     | "session_brief"
     | "review_pull_request"
+    | "read_symbol"
   >]: (input: Parsed<N>) => McpToolOutput<N> | Promise<McpToolOutput<N>>;
 };
 

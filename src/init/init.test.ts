@@ -23,10 +23,12 @@ import {
 } from "@catenext/shared";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { parseDocument } from "yaml";
 import { CONFIG_PATH, readConfig } from "../core/config.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
 import { readInitAnswers } from "./answers.js";
+import { inspectContextInputs } from "./detect-project.js";
 import { ensureGitignore } from "./gitignore.js";
 import { applyInit, planInit, renderDiff } from "./index.js";
 import {
@@ -946,4 +948,202 @@ it("init and sync human output for locale id contains no English sentences", asy
   expect(all).toContain("1 kolisi nama skill lintas sumber (dup-skill)");
   expect(verbose.text).toContain('Kolisi nama skill "dup-skill" lintas sumber');
   expect(englishLines(all)).toEqual([]);
+});
+
+it("reconfigure isolation preserves existing max_parallel, epic_branch, and max_worktrees when omitted in answers and only writes max_parallel/epic_branch for inplace mode", async () => {
+  const answersPath = join(root, "answers.yaml");
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: en",
+      "work_style: balanced",
+      "platforms: [cursor]",
+      "persona_seed: matched",
+      "stack: [node]",
+      "commands:",
+      "  test_scoped: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "isolation:",
+      "  mode: inplace",
+      "  max_parallel: 4",
+      "  epic_branch: false",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      answers: await readInitAnswers(answersPath),
+      mcpCommand: { command: "catenext", args: ["mcp"] },
+    }),
+  );
+
+  // Omit max_parallel and epic_branch in answers; existing values must be preserved.
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: en",
+      "work_style: balanced",
+      "platforms: [cursor]",
+      "persona_seed: matched",
+      "stack: [node]",
+      "commands:",
+      "  test_scoped: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "isolation:",
+      "  mode: inplace",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      answers: await readInitAnswers(answersPath),
+      reconfigure: "isolation",
+      mcpCommand: { command: "catenext", args: ["mcp"] },
+    }),
+  );
+  const inplaceYaml = await readFile(join(root, CONFIG_PATH), "utf8");
+  expect(parseDocument(inplaceYaml).toJS().isolation).toEqual({
+    mode: "inplace",
+    max_parallel: 4,
+    epic_branch: false,
+  });
+
+  // Switch to epic mode with custom max_worktrees, then reconfigure to task omitting max_worktrees.
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: en",
+      "work_style: balanced",
+      "platforms: [cursor]",
+      "persona_seed: matched",
+      "stack: [node]",
+      "commands:",
+      "  test_scoped: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "isolation:",
+      "  mode: epic",
+      "  max_worktrees: 5",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      answers: await readInitAnswers(answersPath),
+      reconfigure: "isolation",
+      mcpCommand: { command: "catenext", args: ["mcp"] },
+    }),
+  );
+  const epicYaml = await readFile(join(root, CONFIG_PATH), "utf8");
+  expect(parseDocument(epicYaml).toJS().isolation).toEqual({
+    mode: "epic",
+    max_worktrees: 5,
+  });
+
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: en",
+      "work_style: balanced",
+      "platforms: [cursor]",
+      "persona_seed: matched",
+      "stack: [node]",
+      "commands:",
+      "  test_scoped: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "isolation:",
+      "  mode: task",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      answers: await readInitAnswers(answersPath),
+      reconfigure: "isolation",
+      mcpCommand: { command: "catenext", args: ["mcp"] },
+    }),
+  );
+  const taskYaml = await readFile(join(root, CONFIG_PATH), "utf8");
+  expect(parseDocument(taskYaml).toJS().isolation).toEqual({
+    mode: "task",
+    max_worktrees: 5,
+  });
+});
+
+it("inspectContextInputs hashes only context-relevant package.json fields so version bumps do not cause context_drift", async () => {
+  await write(
+    "package.json",
+    JSON.stringify(
+      {
+        name: "fixture",
+        version: "1.0.0",
+        description: "initial",
+        scripts: { test: "vitest run" },
+        engines: { node: ">=22" },
+      },
+      null,
+      2,
+    ),
+  );
+  const before = (await inspectContextInputs(root)).fingerprint;
+
+  await write(
+    "package.json",
+    JSON.stringify(
+      {
+        name: "fixture",
+        version: "1.0.1",
+        description: "updated description",
+        scripts: { test: "vitest run" },
+        engines: { node: ">=22" },
+      },
+      null,
+      2,
+    ),
+  );
+  const afterBump = (await inspectContextInputs(root)).fingerprint;
+  expect(afterBump).toBe(before);
+
+  await write(
+    "package.json",
+    JSON.stringify(
+      {
+        name: "fixture",
+        version: "1.0.1",
+        scripts: { test: "vitest run", lint: "biome check ." },
+        engines: { node: ">=22" },
+      },
+      null,
+      2,
+    ),
+  );
+  const afterScriptChange = (await inspectContextInputs(root)).fingerprint;
+  expect(afterScriptChange).not.toBe(before);
 });

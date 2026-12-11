@@ -16,6 +16,7 @@ import { planSubagents } from "../agents/subagents.js";
 import {
   CONFIG_PATH,
   ConfigError,
+  configuredPlatforms,
   parseConfig,
   readConfig,
   stateFilePath,
@@ -86,12 +87,22 @@ export function resolveStartMode(opts: {
 }
 
 const LABELS: Record<StartStepId, string> = {
-  init: "Siapkan config, state, dan entri MCP",
-  sync: "Selaraskan entri MCP, petunjuk agen, dan stub",
-  index: "Bangun indeks graf kode lokal",
-  doctor: "Diagnosa lingkungan lokal",
-  verify: "Verifikasi setup",
+  init: "Set up config, state, and MCP entries",
+  sync: "Sync MCP entries, agent instructions, and stubs",
+  index: "Build local code graph index",
+  doctor: "Diagnose local environment",
+  verify: "Verify setup",
 };
+
+async function resolveStartPlatforms(
+  root: string,
+  explicit?: readonly PlatformId[],
+): Promise<PlatformId[] | undefined> {
+  if (explicit?.length) return [...explicit];
+  const config = await readConfig(root).catch(() => null);
+  if (!config?.platforms?.length) return undefined;
+  return configuredPlatforms(config);
+}
 
 /** Plan the five steps in fixed order. Dry-run never writes files or SQLite state. */
 export function planStartSteps(opts: {
@@ -121,13 +132,13 @@ export function planStartSteps(opts: {
       step("verify", ["verify", ...platform], false),
     ];
   }
-  const needsInit = "butuh init yang sudah diterapkan";
+  const needsInit = "requires init to be applied first";
   return [
     step("init", ["init", "--dry-run", ...platform], true),
     opts.configured
       ? step("sync", ["sync", "--dry-run", ...platform], false)
       : step("sync", null, false, needsInit),
-    step("index", null, false, "menulis indeks SQLite; dilewati saat dry-run"),
+    step("index", null, false, "writes SQLite index; skipped in dry-run"),
     opts.configured ? step("doctor", ["doctor"], false) : step("doctor", null, false, needsInit),
     opts.configured
       ? step("verify", ["verify", ...platform], false)
@@ -146,7 +157,7 @@ export function defaultStepRunner(
   cwd: string,
   entry: string | undefined = process.argv[1],
 ): StepRunner {
-  if (!entry) throw new ConfigError("Entri CLI tidak diketahui; jalankan lewat `catenext start`.");
+  if (!entry) throw new ConfigError("Unknown CLI entry; run via `catenext start`.");
   // Keep loaders (e.g. tsx) but never re-open a debugger port per child.
   const execArgv = process.execArgv.filter((arg) => !arg.startsWith("--inspect"));
   return (args) =>
@@ -173,13 +184,13 @@ export async function runStartSteps(
   for (const [index, step] of steps.entries()) {
     const base = { id: step.id, label: step.label };
     if (stopped) {
-      results.push({ ...base, status: "not-run", reason: "langkah sebelumnya gagal" });
+      results.push({ ...base, status: "not-run", reason: "previous step failed" });
       continue;
     }
     const head = `[${index + 1}/${steps.length}] ${step.label}`;
     if (!step.args) {
       log(styler.bold(head));
-      log(`  ${styler.dim("·")} dilewati: ${step.skipReason ?? "tidak diperlukan"}`);
+      log(`  ${styler.dim("·")} skipped: ${step.skipReason ?? "not needed"}`);
       log("");
       results.push({ ...base, status: "skipped", reason: step.skipReason });
       continue;
@@ -258,14 +269,14 @@ export async function applyWorkflowPresetToConfigFile(
   return true;
 }
 
-/** Indonesian summary lines, one per step, plus next steps and First Task Prompt. */
+/** Summary lines, one per step, plus next steps and First Task Prompt. */
 export function formatStartSummary(
   results: readonly StartStepResult[],
   mode: "apply" | "dry-run",
   styler: Styler = createStyler(),
   opts: { preset?: WorkflowPresetId; repoName?: string } = {},
 ): string[] {
-  const lines = [styler.bold("Ringkasan catenext start")];
+  const lines = [styler.bold("catenext start summary")];
   if (opts.preset) {
     const p = resolveWorkflowPreset(opts.preset);
     lines.push(
@@ -281,37 +292,35 @@ export function formatStartSummary(
           : styler.dim("·");
     const detail =
       r.status === "failed"
-        ? `gagal (kode keluar ${r.exitCode})`
+        ? `failed (exit code ${r.exitCode})`
         : r.status === "ok"
-          ? "selesai"
+          ? "done"
           : r.status === "skipped"
-            ? `dilewati: ${r.reason}`
-            : `tidak dijalankan: ${r.reason}`;
+            ? `skipped: ${r.reason}`
+            : `not run: ${r.reason}`;
     lines.push(`  ${badge} ${r.id}: ${detail}`);
   }
   lines.push("");
-  lines.push(styler.bold("Langkah Berikut"));
+  lines.push(styler.bold("Next Steps"));
   const failed = results.find((r) => r.status === "failed");
   if (mode === "dry-run") {
     const presetFlag = opts.preset ? ` --preset ${opts.preset}` : "";
-    lines.push("  (dry-run) Tidak ada yang ditulis.");
+    lines.push("  (dry-run) Nothing written.");
+    lines.push(`  1. Run ${styler.cyan(`catenext start${presetFlag} --yes`)} to apply all steps.`);
     lines.push(
-      `  1. Jalankan ${styler.cyan(`catenext start${presetFlag} --yes`)} untuk menerapkan semua langkah.`,
-    );
-    lines.push(
-      `  2. Atau jalankan per langkah: ${styler.cyan("catenext init --yes")}, lalu ${styler.cyan("catenext sync --yes")}.`,
+      `  2. Or run step by step: ${styler.cyan("catenext init --yes")}, then ${styler.cyan("catenext sync --yes")}.`,
     );
   } else if (failed) {
     lines.push(
-      `  1. Perbaiki langkah ${styler.cyan(failed.id)} sesuai pesan di atas, lalu jalankan ${styler.cyan("catenext start --yes")} lagi (aman diulang).`,
+      `  1. Fix step ${styler.cyan(failed.id)} per the output above, then re-run ${styler.cyan("catenext start --yes")} (safe to repeat).`,
     );
   } else {
-    lines.push(`  1. Mulai ulang klien MCP agar server ${styler.cyan('"catenext"')} dimuat.`);
+    lines.push(`  1. Restart your MCP client to load the ${styler.cyan('"catenext"')} server.`);
     lines.push(
-      `  2. Jalankan ${styler.cyan("catenext brief")} atau buka dashboard lokal lewat ${styler.cyan("catenext ui")}.`,
+      `  2. Run ${styler.cyan("catenext brief")} or open the local dashboard via ${styler.cyan("catenext ui")}.`,
     );
     lines.push("");
-    lines.push(styler.bold("First Task Prompt (siap salin ke chat AI IDE/CLI)"));
+    lines.push(styler.bold("First Task Prompt (ready to paste into AI IDE/CLI chat)"));
     const prompt = buildFirstTaskPrompt({
       repoName: opts.repoName,
       preset: opts.preset,
@@ -381,33 +390,33 @@ function formatBootstrapSummary(
     : null;
   const lines = [
     styler.bold(
-      `Ringkasan catenext start --bootstrap (${report.mode}${report.replayed ? ", replay" : ""})`,
+      `catenext start --bootstrap summary (${report.mode}${report.replayed ? ", replay" : ""})`,
     ),
     ...(presetLine ? [presetLine] : []),
-    `  ${badge} [1/6] Kebutuhan: targets=[${report.requirements.targets.join(", ")}], experience=${report.requirements.experience}, team=${report.requirements.team_size}`,
+    `  ${badge} [1/6] Requirements: targets=[${report.requirements.targets.join(", ")}], experience=${report.requirements.experience}, team=${report.requirements.team_size}`,
     `  ${badge} [2/6] Stack ADR: ${report.stack_choices.map((c) => `${c.target}=${c.stack} (${c.source})`).join("; ")}${report.adr_path ? ` -> ${report.adr_path}` : ""}`,
     `  ${badge} [3/6] Layout: ${report.layout_plan.layout} (folder_map=${report.layout_plan.folder_map.length})`,
-    `  ${badge} [4/6] Persona: ${report.personas.map((p) => p.alias).join(", ")}`,
-    `  ${badge} [5/6] Baseline clean-code: ${report.baseline_draft_tasks.length} task DRAFT (tanpa menulis file scaffold proyek)`,
+    `  ${badge} [4/6] Personas: ${report.personas.map((p) => p.alias).join(", ")}`,
+    `  ${badge} [5/6] Clean-code baseline: ${report.baseline_draft_tasks.length} DRAFT tasks (no project scaffold files written)`,
     report.roadmap
-      ? `  ${badge} [6/6] Roadmap DRAFT: "${report.roadmap.epic_title}" (${report.roadmap.tasks.length} task DRAFT)`
-      : `  ${styler.dim("·")} [6/6] Roadmap DRAFT: dilewati (tidak ada ide fitur)`,
+      ? `  ${badge} [6/6] DRAFT Roadmap: "${report.roadmap.epic_title}" (${report.roadmap.tasks.length} DRAFT tasks)`
+      : `  ${styler.dim("·")} [6/6] DRAFT Roadmap: skipped (no feature idea)`,
     "",
-    styler.bold("Langkah Berikut"),
+    styler.bold("Next Steps"),
   ];
   if (report.mode === "dry-run") {
-    lines.push("  (dry-run) Tidak ada yang ditulis.");
+    lines.push("  (dry-run) Nothing written.");
     lines.push(
-      `  1. Jalankan ${styler.cyan("catenext start --bootstrap --yes")} untuk menerapkan setup Catenext (task scaffold tetap DRAFT).`,
+      `  1. Run ${styler.cyan("catenext start --bootstrap --yes")} to apply Catenext setup (scaffold tasks stay DRAFT).`,
     );
   } else {
     lines.push(
-      `  1. Tinjau dan setujui task DRAFT via ${styler.cyan("catenext brief")} dan ${styler.cyan("catenext task approve <id>")}.`,
+      `  1. Review and approve DRAFT tasks via ${styler.cyan("catenext brief")} and ${styler.cyan("catenext task approve <id>")}.`,
     );
-    lines.push("  2. Belum ada file scaffold proyek yang ditulis sebelum approval manusia.");
+    lines.push("  2. No project scaffold files are written before human approval.");
     if (report.first_task_prompt) {
       lines.push("");
-      lines.push(styler.bold("First Task Prompt (siap salin ke chat AI IDE/CLI)"));
+      lines.push(styler.bold("First Task Prompt (ready to paste into AI IDE/CLI chat)"));
       for (const promptLine of report.first_task_prompt.split("\n")) {
         lines.push(`  ${promptLine}`);
       }
@@ -439,18 +448,15 @@ async function runBootstrapStart(
     isTTY: deps.isTTY ?? Boolean(process.stdin.isTTY),
   });
   if (mode === "dry-run" && !opts.dryRun) {
-    log(
-      styler.yellow(
-        "! Tanpa terminal interaktif dan tanpa --yes: hanya dry-run. Pakai --yes untuk menerapkan.",
-      ),
-    );
+    log(styler.yellow("! Non-TTY without --yes: dry-run only. Use --yes to apply."));
   }
 
+  const startPlatforms = await resolveStartPlatforms(root, opts.platform);
   const interview = await runBootstrapInterview(root, {
     yes: opts.yes,
     isTTY: mode === "ask",
     answersFile: opts.answers,
-    platforms: opts.platform,
+    platforms: startPlatforms,
     featureIdea: opts.idea,
     styler,
     input: deps.input,
@@ -567,11 +573,11 @@ async function runBootstrapStart(
     const askConfirm = deps.confirm ?? confirm;
     if (
       !(await askConfirm(
-        "Terapkan setup Catenext (config, ADR, persona, task DRAFT; tanpa menulis file scaffold proyek)? [y/N] ",
+        "Apply Catenext setup (config, ADR, personas, DRAFT tasks; no project scaffold files written)? [y/N] ",
       ))
     ) {
       process.exitCode = 1;
-      log("Dibatalkan. Tidak ada yang ditulis.");
+      log("Cancelled. Nothing written.");
       return;
     }
   }
@@ -708,32 +714,24 @@ async function runBootstrapStart(
 export function registerStartCommand(program: Command, deps: StartDeps = {}) {
   program
     .command("start")
-    .description(
-      "Satu perintah untuk pemula: init, sync, index, doctor, verify berurutan (dry-run tanpa terminal interaktif)",
-    )
+    .description("Run init, sync, index, doctor, verify in order (defaults to dry-run in non-TTY)")
     .option(...PLATFORM_OPT)
     .option(
       "--preset <preset>",
-      `Preset alur kerja pemula (${WORKFLOW_PRESETS.join(" | ")}): memetakan isolation, mcp.profile, dan persona_seed`,
+      `Workflow preset (${WORKFLOW_PRESETS.join(" | ")}): sets isolation, mcp.profile, and persona_seed`,
     )
     .option(
       "--bootstrap",
-      "Alur setup proyek dari nol: interview -> stack ADR -> layout -> persona -> baseline DRAFT -> roadmap DRAFT",
+      "Greenfield setup: interview -> stack ADR -> layout -> personas -> DRAFT baseline -> DRAFT roadmap",
     )
-    .option("--answers <file>", "File YAML jawaban bootstrap/kebutuhan proyek untuk replay")
-    .option(
-      "--idea <text>",
-      "Ide fitur awal opsional untuk membuat roadmap DRAFT (dengan --bootstrap)",
-    )
-    .option("--dry-run", "Pratinjau saja; tidak menulis file maupun state SQLite")
-    .option(
-      "-y, --yes",
-      "Terapkan semua langkah tanpa konfirmasi (wajib tanpa terminal interaktif)",
-    )
-    .option("--json", "Keluaran JSON terstruktur (khusus --bootstrap)")
+    .option("--answers <file>", "Bootstrap/requirements YAML file for replay")
+    .option("--idea <text>", "Optional initial feature idea for DRAFT roadmap (with --bootstrap)")
+    .option("--dry-run", "Preview only; write no files or SQLite state")
+    .option("-y, --yes", "Apply all steps without confirmation (required in non-TTY)")
+    .option("--json", "Output structured JSON (with --bootstrap)")
     .addHelpText(
       "after",
-      "\nPreset pemula: --preset solo (Solo/Beginner), --preset team (Team/Balanced), --preset strict (Strict).\nTanpa --yes: di terminal interaktif tampil pratinjau lalu konfirmasi [y/N]; tanpa terminal interaktif hanya dry-run (tidak ada yang ditulis).\nDengan --bootstrap: orkestrasi penuh dari nol tanpa menulis file scaffold proyek sebelum approval.\nAman diulang: langkah yang sudah selaras tidak mengubah apa pun.",
+      "\nPresets: --preset solo (Solo/Beginner), --preset team (Team/Balanced), --preset strict (Strict).\nWithout --yes: previews then prompts [y/N] in TTY; dry-run only in non-TTY.\nWith --bootstrap: full greenfield orchestration; no project scaffold files are written before approval.\nIdempotent: already-synced steps make no changes.",
     )
     .action(
       (
@@ -755,7 +753,7 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
             preset = parseWorkflowPreset(opts.preset);
             if (!preset) {
               throw new ConfigError(
-                `Preset tidak dikenal: "${opts.preset}". Pilih salah satu: solo (Solo/Beginner), team (Team/Balanced), atau strict (Strict).`,
+                `Unknown preset: "${opts.preset}". Choose: solo (Solo/Beginner), team (Team/Balanced), or strict (Strict).`,
               );
             }
           }
@@ -764,9 +762,7 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
             return;
           }
           if (opts.answers || opts.idea) {
-            throw new ConfigError(
-              "--answers dan --idea pada `catenext start` butuh flag --bootstrap.",
-            );
+            throw new ConfigError("--answers and --idea on `catenext start` require --bootstrap.");
           }
           const log = (line = "") => console.log(line);
           const baseRun = deps.runner ?? defaultStepRunner(root);
@@ -778,16 +774,13 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
             isTTY: deps.isTTY ?? Boolean(process.stdin.isTTY),
           });
           if (mode === "dry-run" && !opts.dryRun)
-            log(
-              styler.yellow(
-                "! Tanpa terminal interaktif dan tanpa --yes: hanya dry-run. Pakai --yes untuk menerapkan.",
-              ),
-            );
+            log(styler.yellow("! Non-TTY without --yes: dry-run only. Use --yes to apply."));
+          const startPlatforms = await resolveStartPlatforms(root, opts.platform);
           if (mode !== "apply") {
             const preview = planStartSteps({
               apply: false,
               configured: configured(),
-              platforms: opts.platform,
+              platforms: startPlatforms,
             });
             const results = await runStartSteps(preview, baseRun, log, styler);
             if (mode === "dry-run") {
@@ -800,11 +793,9 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
               return;
             }
             const askConfirm = deps.confirm ?? confirm;
-            if (
-              !(await askConfirm("Jalankan init, sync, index, doctor, verify sekarang? [y/N] "))
-            ) {
+            if (!(await askConfirm("Run init, sync, index, doctor, verify now? [y/N] "))) {
               process.exitCode = 1;
-              log("Dibatalkan. Tidak ada yang ditulis.");
+              log("Cancelled. Nothing written.");
               return;
             }
           }
@@ -818,7 +809,7 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
           const steps = planStartSteps({
             apply: true,
             configured: configured(),
-            platforms: opts.platform,
+            platforms: startPlatforms,
           });
           const results = await runStartSteps(steps, applyRun, log, styler);
           for (const line of formatStartSummary(results, "apply", styler, { preset, repoName }))

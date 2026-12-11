@@ -243,3 +243,44 @@ export const WorktreeStatusOutput = z.object({
   merge_conflicts: z.array(WorktreeMergeConflictSchema).optional(),
   planned_overlaps: z.array(PlannedScopeOverlapSchema).max(20).optional(),
 });
+
+// --- read_symbol (graph) ----------------------------------------------------
+
+export const READ_SYMBOL_DEFAULT_MAX_LINES = 120;
+export const READ_SYMBOL_MAX_LINES = 400;
+export const READ_SYMBOL_MAX_BYTES = 8192;
+
+export const ReadSymbolInput = z.object({
+  path: z.string().trim().min(1).max(500),
+  symbol: z.string().trim().min(1).max(160),
+  include_imports: z.boolean().default(true),
+  max_lines: z
+    .number()
+    .int()
+    .min(1)
+    .max(READ_SYMBOL_MAX_LINES)
+    .default(READ_SYMBOL_DEFAULT_MAX_LINES),
+});
+export type ReadSymbolInputType = z.infer<typeof ReadSymbolInput>;
+
+export const ReadSymbolSuggestionSchema = z.object({
+  name: z.string(),
+  kind: z.string(),
+  line: z.number().int().min(1),
+});
+export type ReadSymbolSuggestion = z.infer<typeof ReadSymbolSuggestionSchema>;
+
+export const ReadSymbolOutput = z.object({
+  found: z.boolean(),
+  path: z.string(),
+  symbol: z.string(),
+  kind: z.string().optional(),
+  start_line: z.number().int().min(1).optional(),
+  end_line: z.number().int().min(1).optional(),
+  imports: z.string().optional(),
+  code: z.string().optional(),
+  truncated: z.boolean(),
+  suggestions: z.array(ReadSymbolSuggestionSchema).max(10).optional(),
+  error: z.string().optional(),
+});
+export type ReadSymbolOutputType = z.infer<typeof ReadSymbolOutput>;

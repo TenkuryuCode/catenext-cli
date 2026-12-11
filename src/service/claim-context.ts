@@ -15,6 +15,7 @@ import type { LocalProject, LocalTask } from "../core/state.js";
 import { getGraphCounts, queryClaimGraphSlice, symbolSearch } from "../db/graph-index.js";
 import { type GraphRootDir, mapScopeFilesToTests } from "../db/graph-summary.js";
 import { analyzeGraphImpact } from "../graph/impact.js";
+import { boundSymbolDiffEntries, SYMBOL_DIFF_MAX_BYTES } from "../graph/symbol-diff.js";
 import { resolveEpicSummaryText } from "../retention/index.js";
 import { type DiscoveredSkillEntry, discoverSkillCatalog } from "../skills/index.js";
 import { extractMarkdownOutline, extractMarkdownSection } from "./documents-markdown.js";
@@ -90,7 +91,7 @@ export function resolveClaimSeedPaths({
     const normalized = toPosix(raw).trim().replace(/^\.\//, "");
     if (normalized && !seeds.includes(normalized)) seeds.push(normalized);
   };
-  for (const depId of task.dependencies) {
+  for (const depId of task.dependencies ?? []) {
     const dep = tasks.get(depId);
     for (const file of dep?.handoff?.files_modified ?? []) {
       pushSeed(file);
@@ -202,6 +203,24 @@ export function buildDocHints(
   return fitted.length > 0 ? fitted : undefined;
 }
 
+function collectDependencySymbolDiffs(
+  task: LocalTask,
+  tasks: ReadonlyMap<string, LocalTask>,
+): string[] {
+  const entries: string[] = [];
+  const seenDeps = new Set<string>();
+  for (const depId of task.dependencies ?? []) {
+    if (seenDeps.has(depId)) continue;
+    seenDeps.add(depId);
+    const dep = tasks.get(depId);
+    const diffs = dep?.handoff?.symbol_diff;
+    if (!diffs || diffs.length === 0) continue;
+    entries.push(...diffs);
+  }
+  if (entries.length === 0) return [];
+  return boundSymbolDiffEntries(entries, { maxBytes: SYMBOL_DIFF_MAX_BYTES });
+}
+
 export function snapshotClaimContext({
   project,
   task,
@@ -237,6 +256,8 @@ export function snapshotClaimContext({
   if (docHints) pack.doc_hints = docHints;
 
   const taskMap = tasks ?? new Map(project.tasks.map((item) => [item.id, item]));
+  const depSymbolDiffs = collectDependencySymbolDiffs(task, taskMap);
+  if (depSymbolDiffs.length > 0) pack.symbol_diff = depSymbolDiffs;
   const seedFiles = resolveClaimSeedPaths({ db, projectId, task, tasks: taskMap });
   if (seedFiles.length > 0 && getGraphCounts(db, projectId).files > 0) {
     const files = queryClaimGraphSlice(db, projectId, seedFiles, graphRootDirs());
@@ -440,6 +461,13 @@ export function boundClaimContextPack(pack: ClaimContextPack): ClaimContextPack 
   }
   delete bounded.test_files;
   if (fits(bounded)) return bounded;
+  if (bounded.symbol_diff) {
+    while (bounded.symbol_diff.length > 0 && !fits(bounded)) {
+      bounded.symbol_diff = bounded.symbol_diff.slice(0, -1);
+    }
+    if (bounded.symbol_diff.length === 0) delete bounded.symbol_diff;
+    if (fits(bounded)) return bounded;
+  }
   delete bounded.graph_slice;
   if (fits(bounded)) return bounded;
 

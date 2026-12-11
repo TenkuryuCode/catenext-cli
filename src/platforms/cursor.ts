@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isReadVerifyPersona } from "@catenext/shared";
 import { markdownFrontmatterLines, resolveModel, yamlScalar } from "./shared/serialize.js";
 import type { PlatformAdapter } from "./types.js";
 
@@ -19,7 +20,11 @@ export const cursorAdapter: PlatformAdapter = {
   subagentExtension: "md",
   subagentFrontmatter: (name, description, persona) => {
     const { model } = resolveModel(persona?.platform_models?.cursor);
-    return markdownFrontmatterLines(name, description, [`model: ${yamlScalar(model)}`]);
+    const readVerify = Boolean(persona && isReadVerifyPersona(persona));
+    return markdownFrontmatterLines(name, description, [
+      `model: ${yamlScalar(model)}`,
+      ...(readVerify ? ["readonly: true"] : []),
+    ]);
   },
   mcp: {
     // https://cursor.com/docs/context/mcp

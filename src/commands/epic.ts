@@ -19,7 +19,7 @@ export { formatEpicRunOutput };
 
 /** Register `epic` and its `run` subcommands. */
 export function registerEpicCommands(program: Command) {
-  const epic = program.command("epic").description("Kelola epic proyek ini dari terminal");
+  const epic = program.command("epic").description("Manage project epics");
   const epicRun = epic
     .command("run")
     .description("Bounded local run; needs a human or trusted host to drive each step");
@@ -35,7 +35,7 @@ export function registerEpicCommands(program: Command) {
         "--check <command>",
         "Trusted host's final verification command (not executed by Catenext)",
       )
-      .option("--json", "Keluaran JSON");
+      .option("--json", "JSON output");
     if (action === "start")
       cmd.requiredOption("--if-snapshot <sha256>", "Digest from exact preview shown to human");
     cmd.action(
@@ -72,7 +72,7 @@ export function registerEpicCommands(program: Command) {
     epicRun
       .command(action)
       .argument("<epic_id>")
-      .option("--json", "Keluaran JSON")
+      .option("--json", "JSON output")
       .description(
         action === "resume"
           ? "Reconcile local progress and show eligible steps; does not dispatch workers"
@@ -89,7 +89,7 @@ export function registerEpicCommands(program: Command) {
     .command("pause")
     .argument("<epic_id>")
     .requiredOption("--reason <text>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((id: string, { reason, json }: { reason: string; json?: boolean }) =>
       friendly(async () =>
         runOutput(await (await cliService()).epicRun(id, { action: "pause", reason }), json),
@@ -104,7 +104,7 @@ export function registerEpicCommands(program: Command) {
     .requiredOption("--reviewer <alias>")
     .requiredOption("--decision <accept|request_changes>")
     .requiredOption("--feedback <text>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .description("Record trusted host's delegated review result; not human approval")
     .action(
       (
@@ -134,7 +134,7 @@ export function registerEpicCommands(program: Command) {
     .requiredOption("--path <absolute-checkout>")
     .requiredOption("--attempt <uuid>")
     .requiredOption("--result <pass|fail>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .description("Record trusted host's observed final check result at exact Git HEAD")
     .action(
       (
@@ -158,29 +158,29 @@ export function registerEpicCommands(program: Command) {
 
   epic
     .command("list")
-    .description("Daftar epic beserta jumlah task per status")
+    .description("List epics with task counts by status")
     .option("--include-archived")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean; includeArchived?: boolean }) =>
       friendly(async () => epicList(await cliService(), Boolean(opts.json), opts)),
     );
 
   epic
     .command("templates")
-    .description("Daftar template epic bawaan")
-    .option("--json", "Keluaran JSON")
+    .description("List built-in epic templates")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) => friendly(async () => epicTemplates(Boolean(opts.json))));
 
   epic
     .command("create")
-    .description("Buat epic baru (opsional dari --template)")
-    .argument("[title]", 'Judul epic, mis. "Fitur login" (wajib tanpa --template)')
-    .option("-d, --description <text>", "Deskripsi / kriteria selesai")
+    .description("Create an epic (optionally from --template)")
+    .argument("[title]", 'Epic title, e.g. "Login feature" (required without --template)')
+    .option("-d, --description <text>", "Description / done criteria")
     .option(
       "-t, --template <id>",
-      "Buat epic + draft task dari template (mis. fitur-login, crud-api)",
+      "Create epic + draft tasks from template (e.g. fitur-login, crud-api)",
     )
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action(
       (
         title: string | undefined,
@@ -190,20 +190,20 @@ export function registerEpicCommands(program: Command) {
 
   epic
     .command("update")
-    .description("Perbarui judul atau deskripsi epic")
-    .argument("<epic_id>", "ID epic yang ingin diperbarui")
-    .option("--title <text>", "Judul baru")
-    .option("-d, --description <text>", "Deskripsi baru")
-    .option("--json", "Keluaran JSON")
+    .description("Update epic title or description")
+    .argument("<epic_id>", "Epic ID to update")
+    .option("--title <text>", "New title")
+    .option("-d, --description <text>", "New description")
+    .option("--json", "JSON output")
     .action((epicId: string, opts: { title?: string; description?: string; json?: boolean }) =>
       friendly(async () => epicUpdate(await cliService(), epicId, opts)),
     );
 
   epic
     .command("delete")
-    .description("Hapus epic kosong tanpa riwayat epic run")
-    .argument("<epic_id>", "ID epic yang ingin dihapus")
-    .option("--json", "Keluaran JSON")
+    .description("Delete an empty epic with no run history")
+    .argument("<epic_id>", "Epic ID to delete")
+    .option("--json", "JSON output")
     .action((epicId: string, opts: { json?: boolean }) =>
       friendly(async () => epicDelete(await cliService(), epicId, opts)),
     );
@@ -218,17 +218,17 @@ export function registerEpicCommands(program: Command) {
 
   epic
     .command("archive [id]")
-    .description("Arsipkan satu epic atau semua epic DONE (--done)")
-    .option("--done", "Arsipkan semua epic yang sudah 100% DONE (menyisakan N terbaru)")
-    .option("--keep <n>", "Jumlah epic DONE terbaru yang tetap disimpan", (value: string) => {
+    .description("Archive one epic or all DONE epics (--done)")
+    .option("--done", "Archive all 100% DONE epics (keeping latest N)")
+    .option("--keep <n>", "Number of latest DONE epics to keep", (value: string) => {
       if (!/^\d+$/.test(value.trim())) {
         throw new InvalidArgumentError("--keep harus bilangan bulat >= 0");
       }
       return Number.parseInt(value.trim(), 10);
     })
-    .option("--dry-run", "Pratinjau tanpa menulis ke database")
-    .option("--json", "Keluaran JSON")
-    .option("--pretty", "Format JSON dengan indentasi")
+    .option("--dry-run", "Preview without writing to DB")
+    .option("--json", "JSON output")
+    .option("--pretty", "Pretty-print JSON")
     .action(
       (
         id: string | undefined,

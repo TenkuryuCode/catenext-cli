@@ -166,9 +166,9 @@ describe("terminal multiplexers (send-keys / capture-pane injection)", () => {
       const hint = approvalHostHint(reason);
       expect(hint).toContain("tmux/screen");
       expect(hint).toContain("send-keys");
-      expect(hint).toMatch(/jendela terminal biasa \(Terminal\.app\/iTerm/);
+      expect(hint).toMatch(/plain terminal window \(Terminal\.app\/iTerm/);
     }
-    expect(approvalHostHint("env:CLAUDECODE")).toContain("terminal panel Claude Code");
+    expect(approvalHostHint("env:CLAUDECODE")).toContain("Claude Code terminal panel");
     expect(isMultiplexerReason("process:claude")).toBe(false);
   });
 });
@@ -202,7 +202,7 @@ describe("Claude Code desktop (macOS) process trees", () => {
   it("refuses agent Bash / `!` input (… → claude → disclaimer → Claude) without env markers", () => {
     const rows = parsePsTable(desktop);
     expect(detectAgentHost({}, () => rows, 24181)).toBe("process:claude");
-    expect(approvalHostHint("process:claude")).toContain("input `!`");
+    expect(approvalHostHint("process:claude")).toContain("`!` input");
   });
 
   it("matches Electron helper variants and Windows .exe names", () => {
@@ -332,7 +332,7 @@ describe("Windows process ancestry (CIM Win32_Process, fail closed)", () => {
     );
     const hint = approvalHostHint(UNREADABLE_REASON);
     expect(hint).toContain("Get-CimInstance");
-    expect(hint).toContain("terminal panel Claude Code");
+    expect(hint).toContain("Claude Code terminal panel");
     expect(isMultiplexerReason(UNREADABLE_REASON)).toBe(false);
   });
 

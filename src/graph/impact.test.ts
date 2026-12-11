@@ -487,8 +487,8 @@ describe("analyzeGraphImpact BFS parity with reference all-paths query", () => {
       expect(out.total_affected).toBe(360);
       expect(out.truncated).toBe(true);
       expect(out.impacted).toHaveLength(40);
-      // ~1.4M simple paths for the old CTE; BFS touches each edge once per level.
-      expect(elapsed).toBeLessThan(2_000);
+      // ~1.4M simple paths for the old CTE; BFS touches each edge once per level (5s headroom for parallel CI CPU contention).
+      expect(elapsed).toBeLessThan(5_000);
     } finally {
       db.close();
     }

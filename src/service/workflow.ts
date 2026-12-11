@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   type CatenextConfig,
+  HANDOFF_LIMITS,
   type McpToolName,
   type RuntimeContext,
   resolveLeaseMs,
@@ -8,6 +9,7 @@ import {
 } from "@catenext/shared";
 import type { z } from "zod";
 import type { ApprovalAction } from "../core/approval-policy.js";
+import { DEFAULT_VERIFY_MAX_BYTES, hasAnsi, truncateVerifyOutput } from "../core/log-truncator.js";
 import { scrubText } from "../core/scrubber.js";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import { queryGraphNeighbors, symbolSearch } from "../db/graph-index.js";
@@ -48,6 +50,21 @@ import {
   type Parsed,
   type WorkflowContext,
 } from "./types.js";
+
+/**
+ * Normalize oversized or ANSI-polluted verification evidence (`verification_output` or
+ * `verification_command`) so handoff payloads stay compact, scrubbed, and high-signal.
+ */
+export function normalizeVerificationEvidence(
+  raw: string | null | undefined,
+  maxBytes: number = DEFAULT_VERIFY_MAX_BYTES,
+): string | null {
+  if (raw == null) return null;
+  if (Buffer.byteLength(raw, "utf8") > maxBytes || hasAnsi(raw)) {
+    return truncateVerifyOutput(raw, { maxBytes });
+  }
+  return scrubText(raw);
+}
 
 export class LocalWorkflow {
   readonly tasks: Map<string, LocalTask>;
@@ -155,6 +172,26 @@ export class LocalWorkflow {
         this.dirty();
       }
     }
+  }
+
+  /** Normalize handoff `verification_command` and `verification_output` if oversized or ANSI-polluted. */
+  normalizeHandoffVerifyEvidence<
+    T extends { verification_command?: string | null; verification_output?: string | null },
+  >(handoff: T): T {
+    const next = { ...handoff };
+    if (typeof next.verification_command === "string") {
+      next.verification_command = normalizeVerificationEvidence(
+        next.verification_command,
+        HANDOFF_LIMITS.maxVerificationCommandLength,
+      );
+    }
+    if (typeof next.verification_output === "string") {
+      next.verification_output = normalizeVerificationEvidence(
+        next.verification_output,
+        DEFAULT_VERIFY_MAX_BYTES,
+      );
+    }
+    return next;
   }
 
   approvalPreview(taskId: string, action: ApprovalAction) {

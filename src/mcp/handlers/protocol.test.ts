@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -585,7 +585,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     }
   });
 
-  it("detects MCP client roots capabilities and parses roots/list file URIs safely", () => {
+  it("detects MCP client roots capabilities and parses roots/list file URIs safely", async () => {
     expect(hasRootsCapability(undefined)).toBe(false);
     expect(hasRootsCapability({})).toBe(false);
     expect(hasRootsCapability({ roots: true as unknown as Record<string, unknown> })).toBe(false);
@@ -599,22 +599,47 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     expect(hasRootsListChangedCapability({ roots: { listChanged: false } })).toBe(false);
     expect(hasRootsListChangedCapability({ roots: { listChanged: true } })).toBe(true);
 
-    const dirA = resolve(tmpdir(), "catenext roots a");
-    const dirB = resolve(tmpdir(), "catenext-roots-b");
-    expect(
-      parseRootsListResult({
-        roots: [
-          { uri: pathToFileURL(dirA).href, name: "A" },
-          { uri: pathToFileURL(dirA).href, name: "A-dup" },
-          { uri: "https://example.com/not-local" },
-          { uri: "not-a-valid-uri" },
-          { uri: "file:///bad\0path" },
-          { uri: pathToFileURL(dirB).href },
-        ],
-      }),
-    ).toEqual([dirA, dirB]);
-    expect(parseRootsListResult(null)).toEqual([]);
-    expect(parseRootsListResult({ roots: "invalid" })).toEqual([]);
+    const sandbox = await mkdtemp(join(tmpdir(), "catenext-roots-parse-"));
+    try {
+      const dirA = resolve(sandbox, "catenext roots a");
+      const dirB = resolve(sandbox, "catenext-roots-b");
+      const dirALink = resolve(sandbox, "catenext-roots-a-link");
+      const regularFile = resolve(sandbox, "not-a-dir.txt");
+      const missingDir = resolve(sandbox, "does-not-exist");
+      await mkdir(dirA, { recursive: true });
+      await mkdir(dirB, { recursive: true });
+      await writeFile(regularFile, "hello", "utf8");
+      await symlink(dirA, dirALink);
+
+      const localhostUrl = new URL(pathToFileURL(dirB).href);
+      localhostUrl.hostname = "localhost";
+
+      expect(
+        parseRootsListResult({
+          roots: [
+            { uri: pathToFileURL(dirA).href, name: "A" },
+            { uri: pathToFileURL(dirA).href, name: "A-dup" },
+            { uri: pathToFileURL(dirALink).href, name: "A-symlink-dup" },
+            { uri: "https://example.com/not-local" },
+            { uri: "not-a-valid-uri" },
+            { uri: "file:///bad\0path" },
+            { uri: "file://attacker/share" },
+            { uri: "file://10.0.0.1/share" },
+            { uri: "file://evil.example.com/tmp" },
+            { uri: `file://user@localhost${dirB}` },
+            { uri: "file:////attacker/share" },
+            { uri: "file:///%5C%5Cattacker%5Cshare" },
+            { uri: pathToFileURL(regularFile).href, name: "file-not-dir" },
+            { uri: pathToFileURL(missingDir).href, name: "missing" },
+            { uri: localhostUrl.href, name: "B-localhost" },
+          ],
+        }),
+      ).toEqual([dirA, dirB]);
+      expect(parseRootsListResult(null)).toEqual([]);
+      expect(parseRootsListResult({ roots: "invalid" })).toEqual([]);
+    } finally {
+      await rmTemp(sandbox);
+    }
   });
 
   it("queries roots/list after initialize and refreshes on notifications/roots/list_changed", async () => {

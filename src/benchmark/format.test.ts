@@ -161,6 +161,6 @@ describe("catenext benchmark CLI", () => {
     const root = await createCliTempRepo();
     await expect(
       exec("node", [CLI_DIST, "benchmark", "--root", root, "--iterations", "0"]),
-    ).rejects.toThrow(/antara 1 dan 100/);
+    ).rejects.toThrow(/between 1 and 100/);
   });
 });

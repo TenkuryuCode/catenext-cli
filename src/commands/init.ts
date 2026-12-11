@@ -60,50 +60,47 @@ import {
 export function registerInitCommand(program: Command) {
   program
     .command("init")
-    .description("Siapkan orkestrasi lokal dan pasang entri MCP untuk platform pilihan")
+    .description("Set up local orchestration and MCP entries for selected platforms")
     .option(...PLATFORM_OPT)
-    .option("--project <id>", "UUID proyek yang sudah ada (opsional; default: buat ID lokal baru)")
-    .option("--project-name <name>", "Nama proyek untuk konteks/ringkasan lokal (opsional)")
-    .option("--repo <name>", "repo_name untuk repo ini (default: nama folder)")
+    .option("--project <id>", "Existing project UUID (default: generate new local ID)")
+    .option("--project-name <name>", "Project name for local context/summary")
+    .option("--repo <name>", "repo_name for this repo (default: folder name)")
     .option(
       "--mcp-command <program>",
-      'Satu program untuk menjalankan CLI ini, mis. "catenext"; dipakai apa adanya (spasi di path aman, tanpa shell)',
+      'Executable to launch this CLI (e.g. "catenext"); used verbatim without shell',
     )
     .option(
       "--mcp-arg <arg>",
-      "Argumen untuk --mcp-command; ulangi per argumen (mis. path skrip dengan spasi)",
+      "Arg for --mcp-command (repeatable)",
       (value: string, prev: string[] = []) => [...prev, value],
     )
-    .option("--no-agents-md", "Jangan tulis blok Catenext di AGENTS.md")
-    .option(
-      "--user-skills",
-      "Sertakan penemuan read-only skill global pengguna untuk platform pilihan",
-    )
+    .option("--no-agents-md", "Skip writing Catenext block in AGENTS.md")
+    .option("--user-skills", "Include read-only discovery of user-global skills")
     .option(
       "--global",
-      "Pasang juga global agents & skills Antigravity ke ~/.gemini/config/ (opt-in; override workspace tetap dibuat)",
+      "Also install Antigravity global agents & skills to ~/.gemini/config/ (opt-in)",
     )
     .option(
       "--global-agents",
-      "Pasang juga global agents Antigravity ke ~/.gemini/config/agents/ (opt-in; override workspace tetap dibuat)",
+      "Also install Antigravity global agents to ~/.gemini/config/agents/ (opt-in)",
     )
     .option(
       "--global-skills",
-      "Pasang juga global skills Antigravity ke ~/.gemini/config/skills/ (opt-in; override workspace tetap dibuat)",
+      "Also install Antigravity global skills to ~/.gemini/config/skills/ (opt-in)",
     )
-    .option("--answers <file>", "Pakai file jawaban YAML berversi tanpa interview")
+    .option("--answers <file>", "Use versioned YAML answers file (skip interview)")
     .addOption(
-      new Option("--reconfigure <slice>", "Perbarui satu bagian setup saja").choices(
+      new Option("--reconfigure <slice>", "Update a single setup slice").choices(
         RECONFIGURE_SLICES,
       ),
     )
-    .option("--dry-run", "Tampilkan daftar file dan estimasi token tanpa menulis ke disk")
-    .option("-y, --yes", "Lewati interview TTY dan konfirmasi; pakai rekomendasi / flag")
-    .option("--json", "Keluaran JSON (rencana dan hasil); tanpa teks lain")
-    .option("--verbose", "Tampilkan detail tiap kolisi nama skill (default: ringkasan satu baris)")
+    .option("--dry-run", "Preview files and token estimates without writing")
+    .option("-y, --yes", "Skip TTY interview and prompts; apply defaults/flags")
+    .option("--json", "Output JSON report only")
+    .option("--verbose", "Show details for each skill name collision")
     .addHelpText(
       "after",
-      "\nUntuk layout monorepo atau state bersama lintas repo, atur layout dan state_file di .catenext/config.yaml. Path state_file relatif terhadap root repo. State default: .catenext/catenext.sqlite.\nInit baru memakai isolasi epic secara default; init ulang tidak mengubah isolasi yang ada.",
+      "\nFor monorepo or shared multi-repo state, set layout and state_file in .catenext/config.yaml (relative to repo root; default: .catenext/catenext.sqlite).\nFresh init uses epic isolation by default; re-init preserves existing isolation.",
     )
     .action(
       (

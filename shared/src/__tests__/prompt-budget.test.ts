@@ -223,4 +223,44 @@ describe("canonical prompt budgets", () => {
       }
     }
   });
+
+  it("renders compact docs_index summary in lean work_style and full lines in balanced/thorough", () => {
+    const manyDocs = [
+      { path: "README.md", title: "README" },
+      { path: "docs/STATUS.md", title: "STATUS" },
+      { path: "docs/blueprint.md", title: "blueprint" },
+      { path: "docs/benchmark.md", title: "benchmark" },
+      { path: "docs/release-cli.md", title: "release-cli" },
+    ];
+    const leanCtx = ProjectContextSchema.parse({
+      ...fixture,
+      ...repos[0],
+      platforms: ["cursor"],
+      work_style: "lean",
+      docs_index: manyDocs,
+    });
+    const balancedCtx = ProjectContextSchema.parse({
+      ...fixture,
+      ...repos[0],
+      platforms: ["cursor"],
+      work_style: "balanced",
+      docs_index: manyDocs,
+    });
+    const leanText = renderRepoContext(leanCtx);
+    const balancedText = renderRepoContext(balancedCtx);
+
+    expect(leanText).toContain(
+      'Docs (5; use get_document/search_context): "README.md", "docs/STATUS.md", "docs/blueprint.md" (+2 more)',
+    );
+    expect(leanText).not.toContain('Doc "README.md":');
+    expect(balancedText).toContain('Doc "README.md": "README"');
+    expect(balancedText).toContain('Doc "docs/release-cli.md": "release-cli"');
+    expect(estimateTokens(leanText)).toBeLessThan(estimateTokens(balancedText));
+
+    const fewDocsLean = ProjectContextSchema.parse({
+      ...leanCtx,
+      docs_index: manyDocs.slice(0, 2),
+    });
+    expect(renderRepoContext(fewDocsLean)).toContain('Docs (2): "README.md", "docs/STATUS.md"');
+  });
 });

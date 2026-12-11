@@ -4,8 +4,8 @@ import { detectProject } from "../init/detect.js";
 export function registerDetectCommand(program: Command): void {
   program
     .command("detect")
-    .description("Inspect repository indicators without writing files or running project commands")
-    .option("--json", "Print one JSON object")
+    .description("Inspect repo indicators without writing files or running commands")
+    .option("--json", "Output compact JSON")
     .action(async ({ json }: { json?: boolean }) => {
       try {
         const facts = await detectProject(process.cwd());

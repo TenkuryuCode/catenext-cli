@@ -3,10 +3,12 @@ import {
   isMcpCrudTool,
   ManageTaskAgentInput,
   MCP_CRUD_TOOLS,
+  MCP_PROFILES,
   MCP_TOOL_NAMES,
   MCP_TOOLS,
   type McpConfig,
   type McpModuleName,
+  type McpProfile,
   type McpToolName,
 } from "@catenext/shared";
 import { z } from "zod";
@@ -44,6 +46,7 @@ export const ROLE_TOOLS: Record<McpRole, readonly McpToolName[]> = {
     "graph_impact",
     "code_map",
     "find_files",
+    "read_symbol",
     "review_pull_request",
     "worktree_status",
     "epic_run",
@@ -67,6 +70,7 @@ export const ROLE_TOOLS: Record<McpRole, readonly McpToolName[]> = {
     "graph_impact",
     "code_map",
     "find_files",
+    "read_symbol",
   ],
   reviewer: [
     "get_project_board",
@@ -82,6 +86,7 @@ export const ROLE_TOOLS: Record<McpRole, readonly McpToolName[]> = {
     "graph_impact",
     "code_map",
     "find_files",
+    "read_symbol",
     "review_pull_request",
   ],
 };
@@ -126,6 +131,7 @@ export const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
   graph_impact: "Analyze reverse transitive dependents of a file before editing.",
   code_map: "Bundle symbols, imports, impact, tests, and code hits within byte cap.",
   find_files: "Find indexed files by prefix, pattern, or extension with symbol counts.",
+  read_symbol: "Read one indexed symbol body and optional imports within byte cap.",
   worktree_status: "Inspect git worktrees, dirty/ahead counts, leases, and overlaps.",
   epic_run: "Preview, start, resume, pause, or close a local stepped epic run.",
   request_approval: "Orchestrator-only: request human approval or revision via chat elicitation.",
@@ -211,6 +217,7 @@ export const TOOL_ANNOTATIONS: Record<McpToolName, McpToolAnnotations> = {
   graph_impact: READ_ONLY,
   code_map: READ_ONLY,
   find_files: READ_ONLY,
+  read_symbol: READ_ONLY,
   worktree_status: READ_ONLY,
   epic_run: MUTATE,
   request_approval: MUTATE,
@@ -247,6 +254,7 @@ export const MCP_MODULE_TOOLS: Record<McpModuleName, readonly McpToolName[]> = {
     "graph_impact",
     "code_map",
     "find_files",
+    "read_symbol",
   ],
   docs: ["get_document", "save_document", "archive_document", "restore_document", "search_context"],
   review: ["review_pull_request"],
@@ -283,6 +291,60 @@ const CODE_INTEL_PROFILE_TOOLS = new Set<McpToolName>([
   "session_brief",
 ]);
 
+/** Infrequent administrative/setup tools excluded from the `standard` profile by default. */
+export const STANDARD_PROFILE_EXCLUDED_TOOLS: ReadonlySet<McpToolName> = new Set<McpToolName>([
+  "interview_setup",
+  "epic_run",
+  "upsert_persona",
+  "remove_persona",
+  "archive_document",
+  "restore_document",
+  "manage_roots",
+  "save_repo_skill",
+]);
+
+export type McpToolCatalogModule = "core" | McpModuleName;
+
+export interface McpToolCatalogSummaryItem {
+  name: McpToolName;
+  description: string;
+  module: McpToolCatalogModule;
+  default_profiles: readonly McpProfile[];
+  read_only: boolean;
+}
+
+const TOOL_MODULE_MAP = new Map<McpToolName, McpModuleName>(
+  (Object.entries(MCP_MODULE_TOOLS) as Array<[McpModuleName, readonly McpToolName[]]>).flatMap(
+    ([mod, tools]) => tools.map((name) => [name, mod] as const),
+  ),
+);
+
+function defaultProfilesForTool(name: McpToolName): McpProfile[] {
+  return MCP_PROFILES.filter((profile) => {
+    if (profile === "minimal") return MINIMAL_PROFILE_TOOLS.has(name);
+    if (profile === "code-intel") return CODE_INTEL_PROFILE_TOOLS.has(name);
+    if (profile === "standard") return !STANDARD_PROFILE_EXCLUDED_TOOLS.has(name);
+    return true;
+  });
+}
+
+/**
+ * Read-only metadata summary of MCP tools for UI pickers and diagnostics.
+ * Excludes launch-gated CRUD tools by default since they cannot be enabled via config.yaml alone.
+ */
+export function listMcpToolCatalogSummary(opts?: {
+  includeCrud?: boolean;
+}): McpToolCatalogSummaryItem[] {
+  const includeCrud = opts?.includeCrud === true;
+  return MCP_TOOL_NAMES.filter((name) => includeCrud || !isMcpCrudTool(name)).map((name) => ({
+    name,
+    description: TOOL_DESCRIPTIONS[name],
+    module: TOOL_MODULE_MAP.get(name) ?? "core",
+    default_profiles: defaultProfilesForTool(name),
+    read_only: TOOL_ANNOTATIONS[name].readOnlyHint,
+  }));
+}
+
 /** Only trusted launch options grant CRUD; role can narrow but never grant it. */
 export function mcpCrudEnabled(role?: McpRole, allowCrud = false): boolean {
   return allowCrud === true && role !== "worker" && role !== "reviewer";
@@ -307,14 +369,24 @@ export function toolsForRole(
       : [...ROLE_TOOLS[role]];
   if (!mcpConfig) return roleAllowed;
 
+  const hasFilter =
+    mcpConfig.profile !== undefined ||
+    (mcpConfig.modules !== undefined && Object.keys(mcpConfig.modules).length > 0) ||
+    (mcpConfig.include_tools !== undefined && mcpConfig.include_tools.length > 0) ||
+    (mcpConfig.exclude_tools !== undefined && mcpConfig.exclude_tools.length > 0);
+  if (!hasFilter) return roleAllowed;
+
   const roleAllowedSet = new Set<McpToolName>(roleAllowed);
   let active: Set<McpToolName>;
-  switch (mcpConfig.profile) {
+  switch (mcpConfig.profile ?? "standard") {
     case "minimal":
       active = new Set(roleAllowed.filter((name) => MINIMAL_PROFILE_TOOLS.has(name)));
       break;
     case "code-intel":
       active = new Set(roleAllowed.filter((name) => CODE_INTEL_PROFILE_TOOLS.has(name)));
+      break;
+    case "standard":
+      active = new Set(roleAllowed.filter((name) => !STANDARD_PROFILE_EXCLUDED_TOOLS.has(name)));
       break;
     default:
       active = new Set(roleAllowed);
@@ -499,6 +571,9 @@ export interface ToolsListPage<T> {
 
 export type ToolsListPageResult<T> = { ok: true; page: ToolsListPage<T> } | { ok: false };
 
+const TOOLS_LIST_ENVELOPE_BYTES = Buffer.byteLength('{"tools":[]}');
+const TOOLS_LIST_NEXT_CURSOR_OVERHEAD_BYTES = Buffer.byteLength(',"nextCursor":""');
+
 /**
  * Cursor pagination over a fixed catalog: each page's JSON result stays within `maxBytes`
  * (a single tool larger than the budget is emitted alone). Never adds or reorders tools.
@@ -522,13 +597,21 @@ export function paginateToolsList<T extends { name: string }>(
     start = decoded;
   }
   const page: T[] = [];
+  let itemsBytes = 0;
   let end = start;
   while (end < tools.length) {
-    const candidate = [...page, tools[end] as T];
-    const nextCursor = end + 1 < tools.length ? encodeToolsCursor(scope, end + 1) : undefined;
-    const bytes = Buffer.byteLength(JSON.stringify({ tools: candidate, nextCursor }));
+    const tool = tools[end] as T;
+    const toolBytes = Buffer.byteLength(JSON.stringify(tool));
+    const candidateItemsBytes = itemsBytes + toolBytes + (page.length > 0 ? 1 : 0);
+    const nextCursorBytes =
+      end + 1 < tools.length
+        ? TOOLS_LIST_NEXT_CURSOR_OVERHEAD_BYTES +
+          Buffer.byteLength(encodeToolsCursor(scope, end + 1))
+        : 0;
+    const bytes = TOOLS_LIST_ENVELOPE_BYTES + candidateItemsBytes + nextCursorBytes;
     if (page.length > 0 && bytes > opts.maxBytes) break;
-    page.push(tools[end] as T);
+    page.push(tool);
+    itemsBytes = candidateItemsBytes;
     end += 1;
   }
   return {

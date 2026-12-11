@@ -23,6 +23,10 @@
 [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)
 
 <p align="center">
+  <img src="docs/assets/catenext-demo.gif" alt="Catenext 17-second workflow demo: catenext start, session_brief delegation, and 1/2/3 human approval" width="760" />
+</p>
+
+<p align="center">
   <img src="docs/assets/catenext-agent-flow.jpg" alt="Catenext workflow: You, orchestrator, and specialist agents" width="720" />
 </p>
 
@@ -325,7 +329,12 @@ Keep in mind:
 
 ---
 
-## 9. Upgrading from earlier versions through v0.26.5
+## 9. Upgrading from earlier versions through v0.26.6
+
+### What changed in `0.26.6` (and since `0.26.5`)
+
+- **Token intelligence (`read_symbol`, smart verify log truncator, structural `symbol_diff`):** added the read-only `read_symbol` MCP tool for bounded AST/symbol-level code reading (`<= 8192 B` with optional leading imports), smart failing test/build log truncation (`truncateVerifyOutput` stripping ANSI, passing lines, and `node_modules/` stack frames), and compact structural symbol diffs (`<300` tokens) automatically attached to handoffs and dependent `context_pack` payloads.
+- **Parallel `inplace` safety & orchestrator delegation:** `claim_task` in parallel `inplace` mode now blocks hard-conflicting `verify_command`s (package installs, DB migrations) and warns on unscoped full suites; Antigravity and VS Code `orchestrator.md` stubs now explicitly include subagent delegation tools (`invoke_subagent` / `'agent'`), alongside Visual MCP Tool Picker + `work_style` in `catenext ui` and concise English CLI `--help`.
 
 ### What changed in `0.26.5` (and since `0.26.4`)
 

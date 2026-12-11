@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import {
-  type CatenextConfig,
   DEFAULT_PLATFORMS,
   DEFAULT_VERIFY_MAX_WORKERS,
   IdSchema,
@@ -24,7 +23,12 @@ import {
 import { AGENTS_MD, BLOCK_START, upsertAgentsBlock } from "./agents-md.js";
 import { buildProjectContext, type ReconfigureSlice, selectContextSlice } from "./answers.js";
 import { planClaudeSettings } from "./claude-settings.js";
-import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
+import {
+  ensureOptionalConfigComments,
+  renderNewConfig,
+  resolveReconfigureIsolation,
+  updateConfig,
+} from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { inspectContextInputs } from "./detect-project.js";
 import { ensureGitignore } from "./gitignore.js";
@@ -109,7 +113,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     );
   }
   const selected =
-    opts.platforms ?? answers?.platforms ?? (previous.length ? previous : DEFAULT_PLATFORMS);
+    (opts.platforms?.length ? opts.platforms : undefined) ??
+    answers?.platforms ??
+    (previous.length ? previous : DEFAULT_PLATFORMS);
   const platforms =
     reconfigure === "platforms"
       ? [...(answers?.platforms ?? [])]
@@ -151,16 +157,23 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     project_context: projectContext,
     verify,
   };
-  const scopedFields: Partial<CatenextConfig> = {
-    project_context: reconfigure === "locale" ? undefined : projectContext,
-    ...(reconfigure === "platforms" ? { platforms } : {}),
-    ...(reconfigure === "isolation" ? { isolation: answers?.isolation } : {}),
-    ...(verify ? { verify } : {}),
-  };
   if (reconfigure === "isolation" && !answers?.isolation)
     throw new ConfigError(
       "Reconfigure isolation butuh blok isolation (mis. isolation: { mode: epic }) di file jawaban. Contoh: catenext init --reconfigure isolation --answers .catenext/init-answers.yaml",
     );
+  const scopedFields: Parameters<typeof updateConfig>[1] = {
+    project_context: reconfigure === "locale" ? undefined : projectContext,
+    ...(reconfigure === "platforms" ? { platforms } : {}),
+    ...(reconfigure === "isolation" && answers?.isolation
+      ? {
+          isolation:
+            configBefore !== null
+              ? resolveReconfigureIsolation(configBefore, answers.isolation)
+              : answers.isolation,
+        }
+      : {}),
+    ...(verify ? { verify } : {}),
+  };
   const configAfter =
     configBefore !== null
       ? reconfigure

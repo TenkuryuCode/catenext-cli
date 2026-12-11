@@ -3,6 +3,7 @@ export type RenderDashboardHtmlOptions = {
   initialEpic?: string | null;
   intervalMs?: number;
   csrfToken?: string;
+  cspNonce?: string;
 };
 
 /** Render self-contained multi-menu local web dashboard HTML with safe human approvals. */
@@ -13,6 +14,9 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
     intervalMs: options.intervalMs ?? 2000,
     csrfToken: options.csrfToken ?? "",
   }).replace(/</g, "\\u003c");
+  const scriptTag = options.cspNonce
+    ? `<script nonce="${options.cspNonce.replace(/[^A-Za-z0-9+/=_-]/g, "")}">`
+    : "<script>";
 
   return `<!doctype html>
 <html lang="id">
@@ -698,6 +702,115 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       flex-wrap: wrap;
       gap: 8px;
     }
+    .field-hint {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .advanced-details {
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: var(--panel-2);
+      overflow: hidden;
+    }
+    .advanced-summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      font-weight: 700;
+      font-size: 14px;
+      user-select: none;
+    }
+    .advanced-summary::-webkit-details-marker { display: none; }
+    .advanced-summary::before {
+      content: "▸";
+      display: inline-block;
+      margin-right: 6px;
+      transition: transform 0.12s ease;
+    }
+    .advanced-details[open] > .advanced-summary::before {
+      transform: rotate(90deg);
+    }
+    .advanced-body {
+      padding: 0 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 14px;
+    }
+    .tool-picker-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .tool-picker-toolbar input[type="search"] {
+      flex: 1 1 220px;
+    }
+    .tool-picker-groups {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-height: 460px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .tool-group {
+      background: var(--panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tool-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .tool-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--panel-2);
+    }
+    .tool-row-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1 1 260px;
+    }
+    .tool-row-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .tool-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .hint-list {
       margin: 6px 0 0;
       padding-left: 18px;
@@ -953,92 +1066,101 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           <div id="settings-health-hints"></div>
         </div>
 
-        <div class="panel-box" style="margin-bottom:14px;">
+        <div class="panel-box" id="settings-primary-section">
           <div class="section-head">
-            <h2>Preset Alur Kerja Cepat</h2>
-            <span class="muted">Isi otomatis form di bawah, lalu klik Pratinjau sebelum menyimpan.</span>
+            <h2>Pengaturan Utama</h2>
+            <span class="muted">Divalidasi via <code>CatenextConfigSchema</code> dengan pratinjau diff sebelum disimpan ke <code>.catenext/config.yaml</code>.</span>
           </div>
-          <div id="settings-presets" class="cards-grid"></div>
-        </div>
 
-        <div class="panel-box">
-          <div class="section-head">
-            <h2>Pengaturan .catenext/config.yaml (MCP, Isolation, Approval)</h2>
-            <span class="muted">Divalidasi via <code>CatenextConfigSchema</code> dengan pratinjau diff sebelum disimpan.</span>
+          <div style="margin-bottom:16px;">
+            <div class="section-head" style="margin-bottom:8px;">
+              <h3>Preset Alur Kerja Cepat</h3>
+              <span class="muted">Pilih preset untuk mengisi pengaturan di bawah secara otomatis, lalu klik Pratinjau Perubahan.</span>
+            </div>
+            <div id="settings-presets" class="cards-grid"></div>
           </div>
 
           <form id="settings-form" style="display:flex;flex-direction:column;gap:14px;">
             <div class="settings-grid">
               <div class="item-card">
-                <h3 class="item-title">MCP Server</h3>
+                <h3 class="item-title">Gaya Kerja Agent (Work Style)</h3>
                 <div class="form-field">
-                  <label for="set-mcp-profile">MCP Profile</label>
-                  <select id="set-mcp-profile">
-                    <option value="minimal">minimal</option>
-                    <option value="standard">standard</option>
-                    <option value="full">full</option>
-                    <option value="code-intel">code-intel</option>
+                  <label for="set-work-style">Work Style</label>
+                  <select id="set-work-style">
+                    <option value="lean">lean — Ringkas &amp; hemat token (jawaban singkat, fokus eksekusi)</option>
+                    <option value="balanced">balanced — Seimbang (penjelasan cukup, langkah jelas)</option>
+                    <option value="thorough">thorough — Mendalam (analisis rinci, verifikasi ekstra)</option>
                   </select>
-                </div>
-                <div class="form-field">
-                  <label for="set-mcp-root-strategy">Root Strategy</label>
-                  <select id="set-mcp-root-strategy">
-                    <option value="auto">auto</option>
-                    <option value="client_roots">client_roots</option>
-                    <option value="fixed">fixed</option>
-                  </select>
-                </div>
-                <div class="form-field">
-                  <label for="set-mcp-compact">Compact Mode</label>
-                  <select id="set-mcp-compact">
-                    <option value="auto">auto</option>
-                    <option value="always">always</option>
-                    <option value="off">off</option>
-                  </select>
-                </div>
-                <div class="form-field">
-                  <label>Modul MCP Aktif</label>
-                  <div class="settings-checks">
-                    <label class="toggle-pill"><input id="set-mod-graph" type="checkbox" checked /><span>graph</span></label>
-                    <label class="toggle-pill"><input id="set-mod-docs" type="checkbox" checked /><span>docs</span></label>
-                    <label class="toggle-pill"><input id="set-mod-review" type="checkbox" checked /><span>review</span></label>
-                    <label class="toggle-pill"><input id="set-mod-worktree" type="checkbox" checked /><span>worktree</span></label>
-                    <label class="toggle-pill"><input id="set-mod-personas" type="checkbox" checked /><span>personas</span></label>
-                    <label class="toggle-pill"><input id="set-mod-skills" type="checkbox" checked /><span>skills</span></label>
+                  <div class="field-hint">
+                    Mengatur seberapa ringkas atau detail instruksi kerja agent. Perubahan <code>work_style</code> berlaku penuh pada <code>AGENTS.md</code> / stubs setelah menjalankan <code>catenext sync</code>.
                   </div>
-                </div>
-                <div class="form-field">
-                  <label for="set-mcp-include">Include Tools (pisahkan koma, snake_case)</label>
-                  <input id="set-mcp-include" type="text" placeholder="contoh: session_brief, graph_impact" />
-                </div>
-                <div class="form-field">
-                  <label for="set-mcp-exclude">Exclude Tools (pisahkan koma, snake_case)</label>
-                  <input id="set-mcp-exclude" type="text" placeholder="contoh: review_pull_request" />
+                  <div id="set-work-style-note" class="alert-box warn hidden"></div>
                 </div>
               </div>
 
               <div class="item-card">
-                <h3 class="item-title">Isolation</h3>
+                <h3 class="item-title">MCP Server</h3>
+                <div class="form-field">
+                  <label for="set-mcp-profile">MCP Profile</label>
+                  <select id="set-mcp-profile">
+                    <option value="minimal">minimal — Tool inti saja (paling hemat token)</option>
+                    <option value="standard">standard — Paket default lengkap untuk kerja harian</option>
+                    <option value="full">full — Semua tool aktif tanpa pembatasan profil</option>
+                    <option value="code-intel">code-intel — Fokus peta kode &amp; analisis simbol</option>
+                  </select>
+                  <div class="field-hint">
+                    Menentukan paket tool MCP bawaan yang langsung terlihat oleh agent.
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="set-mcp-root-strategy">Root Strategy</label>
+                  <select id="set-mcp-root-strategy">
+                    <option value="auto">auto — Ikuti workspace IDE otomatis, fallback ke repo lokal</option>
+                    <option value="client_roots">client_roots — Gunakan daftar folder dari IDE/client</option>
+                    <option value="fixed">fixed — Kunci ke satu folder repo tempat MCP dijalankan</option>
+                  </select>
+                  <div class="field-hint">
+                    Mengatur cara server MCP mendeteksi folder proyek yang sedang dibuka.
+                  </div>
+                </div>
+              </div>
+
+              <div class="item-card">
+                <h3 class="item-title">Isolation (Isolasi Git)</h3>
                 <div class="form-field">
                   <label for="set-iso-mode">Isolation Mode</label>
                   <select id="set-iso-mode">
-                    <option value="inplace">inplace (langsung di checkout)</option>
-                    <option value="epic">epic (1 worktree per epic)</option>
-                    <option value="task">task (worktree per task)</option>
+                    <option value="inplace">inplace — Langsung di checkout utama (mudah untuk pemula)</option>
+                    <option value="epic">epic — 1 git worktree per epic (aman &amp; terisolasi)</option>
+                    <option value="task">task — 1 git worktree per task (cocok untuk kerja paralel)</option>
                   </select>
+                  <div class="field-hint">
+                    Menentukan apakah agent mengedit langsung di folder repo utama atau di git worktree terpisah.
+                  </div>
                 </div>
                 <div class="form-field">
                   <label for="set-iso-max-parallel">Max Parallel (inplace, 1–8)</label>
                   <input id="set-iso-max-parallel" type="number" min="1" max="8" value="2" />
+                  <div class="field-hint">
+                    Batas jumlah agent coding yang boleh bekerja bersamaan pada mode <code>inplace</code>.
+                  </div>
                 </div>
                 <div class="form-field">
                   <label for="set-iso-max-worktrees">Max Worktrees (1–32)</label>
                   <input id="set-iso-max-worktrees" type="number" min="1" max="32" value="2" />
+                  <div class="field-hint">
+                    Batas maksimal folder git worktree aktif secara bersamaan (untuk mode <code>epic</code>/<code>task</code>).
+                  </div>
                 </div>
-                <label class="toggle-pill">
-                  <input id="set-iso-epic-branch" type="checkbox" checked />
-                  <span>Gunakan epic container branch (inplace)</span>
-                </label>
+                <div class="form-field">
+                  <label class="toggle-pill">
+                    <input id="set-iso-epic-branch" type="checkbox" checked />
+                    <span>Gunakan epic container branch (inplace)</span>
+                  </label>
+                  <div class="field-hint">
+                    Mengelompokkan commit satu epic ke dalam satu branch khusus sebelum digabung ke branch utama.
+                  </div>
+                </div>
               </div>
 
               <div class="item-card">
@@ -1046,15 +1168,92 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
                 <div class="form-field">
                   <label for="set-approval-mode">Approval Mode</label>
                   <select id="set-approval-mode">
-                    <option value="terminal">terminal (default aman)</option>
-                    <option value="chat">chat (request_approval + fallback 1/2/3)</option>
+                    <option value="terminal">terminal — Default aman lewat CLI atau dashboard ini</option>
+                    <option value="chat">chat — Minta persetujuan di chat (fallback 1 / 2 / 3)</option>
                   </select>
-                </div>
-                <div class="muted">
-                  Persetujuan <code>DRAFT → TODO</code> dan <code>NEEDS_REVIEW → DONE</code> selalu membutuhkan konfirmasi eksplisit manusia.
+                  <div class="field-hint">
+                    Persetujuan <code>DRAFT → TODO</code> dan <code>NEEDS_REVIEW → DONE</code> selalu membutuhkan konfirmasi eksplisit manusia, tidak pernah otomatis.
+                  </div>
                 </div>
               </div>
             </div>
+
+            <details id="settings-advanced" class="advanced-details">
+              <summary class="advanced-summary">
+                <span>Pengaturan Lanjutan (Opsional)</span>
+                <span class="muted">Compact mode, modul MCP, dan Visual MCP Tool Picker</span>
+              </summary>
+              <div class="advanced-body">
+                <div class="settings-grid">
+                  <div class="item-card">
+                    <h3 class="item-title">Compact Mode (Paginasi Tool)</h3>
+                    <div class="form-field">
+                      <label for="set-mcp-compact">Compact Mode</label>
+                      <select id="set-mcp-compact">
+                        <option value="auto">auto — Paginasi otomatis sesuai budget role (rekomendasi)</option>
+                        <option value="always">always — Selalu pecah daftar tool agar hemat token</option>
+                        <option value="off">off — Kirim seluruh daftar tool sekaligus tanpa paginasi</option>
+                      </select>
+                      <div class="field-hint">
+                        Mengatur pemecahan daftar tool MCP agar tidak membebani jendela konteks awal agent.
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="item-card">
+                    <h3 class="item-title">Modul MCP Aktif</h3>
+                    <div class="form-field">
+                      <div class="settings-checks">
+                        <label class="toggle-pill"><input id="set-mod-graph" type="checkbox" checked /><span>graph (peta kode)</span></label>
+                        <label class="toggle-pill"><input id="set-mod-docs" type="checkbox" checked /><span>docs (dokumen)</span></label>
+                        <label class="toggle-pill"><input id="set-mod-review" type="checkbox" checked /><span>review (antrean review)</span></label>
+                        <label class="toggle-pill"><input id="set-mod-worktree" type="checkbox" checked /><span>worktree (git worktree)</span></label>
+                        <label class="toggle-pill"><input id="set-mod-personas" type="checkbox" checked /><span>personas (tim agent)</span></label>
+                        <label class="toggle-pill"><input id="set-mod-skills" type="checkbox" checked /><span>skills (skill repo)</span></label>
+                      </div>
+                      <div class="field-hint">
+                        Matikan satu grup fitur MCP sekaligus jika tidak dipakai. Status tiap tool di bawah akan langsung diperbarui.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="item-card" id="mcp-tool-picker">
+                  <div class="section-head" style="margin-bottom:4px;">
+                    <div>
+                      <h3 class="item-title">Visual MCP Tool Picker</h3>
+                      <div class="field-hint">
+                        Klik tombol pada tiap tool untuk menambahkan (<code>include_tools</code>) atau mematikan (<code>exclude_tools</code>) tanpa perlu menghafal nama tool.
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span id="mcp-tool-summary" class="badge">Memuat katalog tool...</span>
+                      <button id="mcp-tool-reset-btn" type="button">Reset Pilihan Manual</button>
+                    </div>
+                  </div>
+                  <div class="tool-picker-toolbar">
+                    <input id="mcp-tool-search" type="search" placeholder="Cari nama tool atau fungsi..." aria-label="Cari tool MCP" />
+                    <select id="mcp-tool-module-filter" aria-label="Filter modul tool MCP">
+                      <option value="">Semua Modul</option>
+                      <option value="core">core</option>
+                      <option value="graph">graph</option>
+                      <option value="docs">docs</option>
+                      <option value="review">review</option>
+                      <option value="worktree">worktree</option>
+                      <option value="personas">personas</option>
+                      <option value="skills">skills</option>
+                    </select>
+                    <select id="mcp-tool-state-filter" aria-label="Filter status tool MCP">
+                      <option value="">Semua Status</option>
+                      <option value="active">Aktif</option>
+                      <option value="inactive">Nonaktif / Dimatikan</option>
+                      <option value="override">Override Manual</option>
+                    </select>
+                  </div>
+                  <div id="mcp-tool-picker-list" class="tool-picker-groups"></div>
+                </div>
+              </div>
+            </details>
 
             <div class="approval-actions">
               <button id="settings-preview-btn" type="button" class="btn-primary">Pratinjau Perubahan</button>
@@ -1113,7 +1312,7 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
     </div>
   </dialog>
 
-  <script>
+  ${scriptTag}
     const BOOT = ${bootstrap};
     const STATUS_ICONS = {
       DRAFT: "✎",
@@ -1149,7 +1348,13 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       pendingRevise: null,
       mutating: false,
       settingsData: null,
-      settingsPreviewOk: false
+      settingsPreviewOk: false,
+      workStyleAvailable: false,
+      mcpIncludeTools: new Set(),
+      mcpExcludeTools: new Set(),
+      toolSearch: "",
+      toolModuleFilter: "",
+      toolStateFilter: ""
     };
 
     function esc(v) {
@@ -1662,35 +1867,217 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           ).join("");
     }
 
-    function parseToolList(raw) {
-      return String(raw || "")
-        .split(/[,\\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+    const MODULE_ORDER = ["core", "graph", "docs", "review", "worktree", "personas", "skills"];
+    const MODULE_LABELS = {
+      core: { title: "Core", desc: "Alur kerja task, epic, handoff, dan approval" },
+      graph: { title: "Graph", desc: "Peta kode, simbol, dependensi, dan analisis dampak" },
+      docs: { title: "Docs", desc: "Dokumen proyek lokal dan pencarian konteks" },
+      review: { title: "Review", desc: "Antrean review lokal sebelum persetujuan manusia" },
+      worktree: { title: "Worktree", desc: "Inspeksi status git worktree dan lease" },
+      personas: { title: "Personas", desc: "Manajemen persona dan aturan tim agent" },
+      skills: { title: "Skills", desc: "Muat dan simpan panduan skill repo" }
+    };
+
+    function getCurrentMcpModules() {
+      return {
+        graph: document.getElementById("set-mod-graph").checked,
+        docs: document.getElementById("set-mod-docs").checked,
+        review: document.getElementById("set-mod-review").checked,
+        worktree: document.getElementById("set-mod-worktree").checked,
+        personas: document.getElementById("set-mod-personas").checked,
+        skills: document.getElementById("set-mod-skills").checked
+      };
+    }
+
+    function getToolEffectiveState(tool) {
+      const profile = document.getElementById("set-mcp-profile").value || "standard";
+      const mods = getCurrentMcpModules();
+      const inProfile = Array.isArray(tool.default_profiles) && tool.default_profiles.includes(profile);
+      const moduleDisabled = tool.module !== "core" && mods[tool.module] === false;
+      const baseEnabled = inProfile && !moduleDisabled;
+      const excluded = state.mcpExcludeTools.has(tool.name);
+      const included = state.mcpIncludeTools.has(tool.name);
+
+      if (excluded) {
+        return {
+          code: "excluded",
+          label: "Dimatikan",
+          active: false,
+          override: true,
+          baseEnabled,
+          badgeClass: "badge blocked",
+          actionLabel: baseEnabled ? "Aktifkan Kembali" : "Hapus Override"
+        };
+      }
+      if (baseEnabled) {
+        return {
+          code: "profile",
+          label: "Aktif dari profil",
+          active: true,
+          override: false,
+          baseEnabled,
+          badgeClass: "badge ready",
+          actionLabel: "Matikan"
+        };
+      }
+      if (included) {
+        return {
+          code: "included",
+          label: "Ditambah manual",
+          active: true,
+          override: true,
+          baseEnabled,
+          badgeClass: "badge status-TODO",
+          actionLabel: "Batalkan"
+        };
+      }
+      return {
+        code: "inactive",
+        label: "Nonaktif",
+        active: false,
+        override: false,
+        baseEnabled,
+        badgeClass: "badge",
+        actionLabel: "Tambahkan"
+      };
+    }
+
+    function toggleMcpTool(name) {
+      const catalog = (state.settingsData && state.settingsData.tool_catalog) || [];
+      const tool = catalog.find((t) => t.name === name);
+      if (!tool) return;
+      const eff = getToolEffectiveState(tool);
+      if (eff.code === "excluded") {
+        state.mcpExcludeTools.delete(name);
+      } else if (eff.code === "included") {
+        state.mcpIncludeTools.delete(name);
+      } else if (eff.code === "profile") {
+        state.mcpIncludeTools.delete(name);
+        state.mcpExcludeTools.add(name);
+      } else {
+        state.mcpExcludeTools.delete(name);
+        state.mcpIncludeTools.add(name);
+      }
+      invalidateSettingsPreview();
+      renderToolPicker();
+    }
+
+    function renderToolPicker() {
+      const listEl = document.getElementById("mcp-tool-picker-list");
+      const summaryEl = document.getElementById("mcp-tool-summary");
+      const resetBtn = document.getElementById("mcp-tool-reset-btn");
+      if (!listEl || !summaryEl) return;
+
+      const catalog = (state.settingsData && state.settingsData.tool_catalog) || [];
+      if (catalog.length === 0) {
+        summaryEl.textContent = "Katalog tool kosong";
+        listEl.innerHTML = '<div class="muted">Belum ada katalog tool MCP yang dimuat.</div>';
+        return;
+      }
+
+      let activeCount = 0;
+      let includedCount = 0;
+      let excludedCount = 0;
+      const enriched = catalog.map((tool) => {
+        const eff = getToolEffectiveState(tool);
+        if (eff.active) activeCount += 1;
+        if (eff.code === "included") includedCount += 1;
+        if (eff.code === "excluded") excludedCount += 1;
+        return { tool, eff };
+      });
+
+      summaryEl.textContent =
+        "Aktif: " + activeCount + " / " + catalog.length +
+        " · Ditambah manual: " + includedCount +
+        " · Dimatikan: " + excludedCount;
+      if (resetBtn) {
+        resetBtn.disabled = state.mcpIncludeTools.size === 0 && state.mcpExcludeTools.size === 0;
+      }
+
+      const q = state.toolSearch.trim().toLowerCase();
+      const modFilter = state.toolModuleFilter;
+      const stateFilter = state.toolStateFilter;
+
+      const filtered = enriched.filter(({ tool, eff }) => {
+        if (modFilter && tool.module !== modFilter) return false;
+        if (stateFilter === "active" && !eff.active) return false;
+        if (stateFilter === "inactive" && eff.active) return false;
+        if (stateFilter === "override" && !eff.override) return false;
+        if (q && !(tool.name.toLowerCase().includes(q) || tool.description.toLowerCase().includes(q) || tool.module.toLowerCase().includes(q))) {
+          return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div class="muted">Tidak ada tool MCP yang cocok dengan filter saat ini.</div>';
+        return;
+      }
+
+      const grouped = new Map();
+      for (const item of filtered) {
+        const mod = item.tool.module || "core";
+        if (!grouped.has(mod)) grouped.set(mod, []);
+        grouped.get(mod).push(item);
+      }
+
+      const groupsHtml = [];
+      for (const mod of MODULE_ORDER) {
+        const items = grouped.get(mod);
+        if (!items || items.length === 0) continue;
+        const meta = MODULE_LABELS[mod] || { title: mod, desc: "" };
+        const modActive = items.filter((i) => i.eff.active).length;
+        const rowsHtml = items.map(({ tool, eff }) =>
+          '<div class="tool-row" data-tool-name="' + esc(tool.name) + '">' +
+            '<div class="tool-row-info">' +
+              '<div class="tool-row-name">' +
+                '<span class="mono">' + esc(tool.name) + '</span>' +
+                '<span class="' + esc(eff.badgeClass) + '">' + esc(eff.label) + '</span>' +
+              '</div>' +
+              '<div class="muted">' + esc(tool.description) + '</div>' +
+            '</div>' +
+            '<div class="tool-row-actions">' +
+              '<button type="button" data-toggle-tool="' + esc(tool.name) + '">' + esc(eff.actionLabel) + '</button>' +
+            '</div>' +
+          '</div>'
+        ).join("");
+        groupsHtml.push(
+          '<div class="tool-group" data-tool-module="' + esc(mod) + '">' +
+            '<div class="tool-group-head">' +
+              '<div><strong>' + esc(meta.title) + '</strong> <span class="muted">— ' + esc(meta.desc) + '</span></div>' +
+              '<span class="badge">' + modActive + ' / ' + items.length + ' aktif</span>' +
+            '</div>' +
+            rowsHtml +
+          '</div>'
+        );
+      }
+      listEl.innerHTML = groupsHtml.join("");
     }
 
     function readSettingsFormPayload() {
-      const includeTools = parseToolList(document.getElementById("set-mcp-include").value);
-      const excludeTools = parseToolList(document.getElementById("set-mcp-exclude").value);
+      const mods = getCurrentMcpModules();
+      const disabledMods = {};
+      let hasDisabledMod = false;
+      for (const [k, v] of Object.entries(mods)) {
+        if (v === false) {
+          disabledMods[k] = false;
+          hasDisabledMod = true;
+        }
+      }
+      const includeTools = Array.from(state.mcpIncludeTools).sort();
+      const excludeTools = Array.from(state.mcpExcludeTools).sort();
       const mcp = {
         profile: document.getElementById("set-mcp-profile").value,
         root_strategy: document.getElementById("set-mcp-root-strategy").value,
-        compact: document.getElementById("set-mcp-compact").value,
-        modules: {
-          graph: document.getElementById("set-mod-graph").checked,
-          docs: document.getElementById("set-mod-docs").checked,
-          review: document.getElementById("set-mod-review").checked,
-          worktree: document.getElementById("set-mod-worktree").checked,
-          personas: document.getElementById("set-mod-personas").checked,
-          skills: document.getElementById("set-mod-skills").checked
-        }
+        compact: document.getElementById("set-mcp-compact").value
       };
+      if (hasDisabledMod) mcp.modules = disabledMods;
       if (includeTools.length > 0) mcp.include_tools = includeTools;
       if (excludeTools.length > 0) mcp.exclude_tools = excludeTools;
 
       const maxParallel = Number(document.getElementById("set-iso-max-parallel").value);
       const maxWorktrees = Number(document.getElementById("set-iso-max-worktrees").value);
-      return {
+      const payload = {
         mcp,
         isolation: {
           mode: document.getElementById("set-iso-mode").value,
@@ -1702,6 +2089,10 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           mode: document.getElementById("set-approval-mode").value
         }
       };
+      if (state.workStyleAvailable) {
+        payload.work_style = document.getElementById("set-work-style").value;
+      }
+      return payload;
     }
 
     function invalidateSettingsPreview() {
@@ -1712,6 +2103,24 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
 
     function populateSettingsForm(settings) {
       if (!settings) return;
+      const ws = settings.work_style || { value: null, available: false };
+      state.workStyleAvailable = Boolean(ws.available);
+      const wsSelect = document.getElementById("set-work-style");
+      const wsNote = document.getElementById("set-work-style-note");
+      if (wsSelect) {
+        wsSelect.value = ws.value || "balanced";
+        wsSelect.disabled = !state.workStyleAvailable;
+      }
+      if (wsNote) {
+        if (state.workStyleAvailable) {
+          wsNote.classList.add("hidden");
+          wsNote.textContent = "";
+        } else {
+          wsNote.innerHTML = "Bagian <code>project_context</code> belum ada di <code>.catenext/config.yaml</code>. Jalankan <code>catenext init --reconfigure</code> terlebih dahulu agar <code>work_style</code> dapat diubah dari sini.";
+          wsNote.classList.remove("hidden");
+        }
+      }
+
       document.getElementById("set-mcp-profile").value = settings.mcp.profile || "standard";
       document.getElementById("set-mcp-root-strategy").value = settings.mcp.root_strategy || "auto";
       document.getElementById("set-mcp-compact").value = settings.mcp.compact || "auto";
@@ -1722,8 +2131,9 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       document.getElementById("set-mod-worktree").checked = mods.worktree !== false;
       document.getElementById("set-mod-personas").checked = mods.personas !== false;
       document.getElementById("set-mod-skills").checked = mods.skills !== false;
-      document.getElementById("set-mcp-include").value = (settings.mcp.include_tools || []).join(", ");
-      document.getElementById("set-mcp-exclude").value = (settings.mcp.exclude_tools || []).join(", ");
+
+      state.mcpIncludeTools = new Set(settings.mcp.include_tools || []);
+      state.mcpExcludeTools = new Set(settings.mcp.exclude_tools || []);
 
       document.getElementById("set-iso-mode").value = settings.isolation.mode || "inplace";
       document.getElementById("set-iso-max-parallel").value = String(settings.isolation.max_parallel ?? 2);
@@ -1731,6 +2141,7 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
       document.getElementById("set-iso-epic-branch").checked = settings.isolation.epic_branch !== false;
 
       document.getElementById("set-approval-mode").value = settings.approval.mode || "terminal";
+      renderToolPicker();
       invalidateSettingsPreview();
     }
 
@@ -1779,6 +2190,7 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           '<div class="meta">' +
             '<span class="badge">isolation=' + esc(p.isolation.mode) + '</span>' +
             '<span class="badge">mcp=' + esc(p.mcp.profile) + '</span>' +
+            (p.work_style ? '<span class="badge">style=' + esc(p.work_style) + '</span>' : '') +
             '<span class="badge">seed=' + esc(p.persona_seed) + '</span>' +
           '</div>' +
           '<div class="approval-actions">' +
@@ -2157,19 +2569,55 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
     });
     document.getElementById("settings-form").addEventListener("input", invalidateSettingsPreview);
     document.getElementById("settings-form").addEventListener("change", invalidateSettingsPreview);
+    document.getElementById("set-mcp-profile").addEventListener("change", renderToolPicker);
+    for (const modId of ["set-mod-graph", "set-mod-docs", "set-mod-review", "set-mod-worktree", "set-mod-personas", "set-mod-skills"]) {
+      document.getElementById(modId).addEventListener("change", renderToolPicker);
+    }
+    document.getElementById("mcp-tool-search").addEventListener("input", (e) => {
+      state.toolSearch = e.target.value;
+      renderToolPicker();
+    });
+    document.getElementById("mcp-tool-module-filter").addEventListener("change", (e) => {
+      state.toolModuleFilter = e.target.value;
+      renderToolPicker();
+    });
+    document.getElementById("mcp-tool-state-filter").addEventListener("change", (e) => {
+      state.toolStateFilter = e.target.value;
+      renderToolPicker();
+    });
+    document.getElementById("mcp-tool-reset-btn").addEventListener("click", () => {
+      state.mcpIncludeTools.clear();
+      state.mcpExcludeTools.clear();
+      invalidateSettingsPreview();
+      renderToolPicker();
+    });
 
     document.addEventListener("click", (e) => {
+      const toggleToolBtn = e.target.closest("[data-toggle-tool]");
+      if (toggleToolBtn) {
+        const toolName = toggleToolBtn.getAttribute("data-toggle-tool");
+        if (toolName) toggleMcpTool(toolName);
+        return;
+      }
+
       const presetBtn = e.target.closest("[data-apply-preset]");
       if (presetBtn && state.settingsData && state.settingsData.presets) {
         const pid = presetBtn.getAttribute("data-apply-preset");
         const found = state.settingsData.presets.find((p) => p.id === pid);
         if (found) {
+          const curWs = state.settingsData.settings.work_style || { value: null, available: false };
           populateSettingsForm({
+            work_style: {
+              value: found.work_style || curWs.value || "balanced",
+              available: Boolean(curWs.available)
+            },
             mcp: {
-              ...state.settingsData.settings.mcp,
               profile: found.mcp.profile,
               root_strategy: found.mcp.root_strategy,
-              compact: found.mcp.compact
+              compact: found.mcp.compact,
+              modules: {},
+              include_tools: [],
+              exclude_tools: []
             },
             isolation: found.isolation,
             approval: found.approval

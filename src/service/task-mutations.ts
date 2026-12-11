@@ -29,7 +29,7 @@ import { readManagedCheckout } from "../worktrees/index.js";
 import { updateEpic } from "./epic.js";
 import { advance, endLease, epicLeaseCheckout, returnClaim } from "./lease.js";
 import { cancelTask, setTaskDependencies, updateTask } from "./task-crud.js";
-import { collectInplaceHandoffScopeWarnings } from "./tasks.js";
+import { collectInplaceHandoffScopeWarnings, enrichHandoffWithSymbolDiff } from "./tasks.js";
 import {
   assertHeldTask,
   ensurePrivateStateFile,
@@ -256,10 +256,11 @@ export async function callSingleTaskMutation(
               resolveIsolationMode(ctx.config) === "inplace" && !task.lease?.worktree
                 ? await collectInplaceHandoffScopeWarnings(ctx.repoRoot, task.scope_files, handoff)
                 : [];
+            const enrichedHandoff = await enrichHandoffWithSymbolDiff(ctx.repoRoot, handoff);
             const fromStatus = task.status;
             const actor = task.lease?.alias ?? task.persona ?? ctx.caller;
             advance(task, "complete");
-            task.handoff = handoff;
+            task.handoff = enrichedHandoff;
             if (handoff.pull_request) {
               task.review = {
                 ref: handoff.pull_request,

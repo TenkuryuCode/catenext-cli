@@ -246,6 +246,54 @@ describe("Antigravity frontmatter & stub validation", () => {
     expect(forbiddenReadVerify).toEqual([
       ".agents/agents/reviewer.md: tools tidak boleh memuat run_command",
     ]);
+
+    const missingOrchestratorFields = validateAntigravityStubFrontmatter(
+      ".agents/agents/orchestrator.md",
+      "---\nname: orchestrator\ndescription: Orchestrator\nmodel: inherit\n---\n",
+      { alias: "orchestrator", isOrchestrator: true },
+    );
+    expect(missingOrchestratorFields).toEqual([
+      ".agents/agents/orchestrator.md: subagent: false",
+      ".agents/agents/orchestrator.md: mainAgent: true",
+      ".agents/agents/orchestrator.md: inheritMcp",
+      ".agents/agents/orchestrator.md: tools (read_file, run_command, invoke_subagent, send_message) tidak ada",
+    ]);
+
+    const partialOrchestratorTools = validateAntigravityStubFrontmatter(
+      ".agents/agents/orchestrator.md",
+      [
+        "---",
+        "name: orchestrator",
+        "description: Orchestrator",
+        "model: inherit",
+        "subagent: false",
+        "mainAgent: true",
+        "tools: [read_file, send_message]",
+        "inheritMcp: true",
+        "---",
+      ].join("\n"),
+      { alias: "orchestrator", isOrchestrator: true },
+    );
+    expect(partialOrchestratorTools).toEqual([
+      ".agents/agents/orchestrator.md: tools kurang run_command, invoke_subagent",
+    ]);
+
+    const validOrchestrator = validateAntigravityStubFrontmatter(
+      ".agents/agents/orchestrator.md",
+      [
+        "---",
+        "name: orchestrator",
+        "description: Orchestrator",
+        "model: inherit",
+        "subagent: false",
+        "mainAgent: true",
+        "tools: [read_file, run_command, invoke_subagent, send_message]",
+        "inheritMcp: true",
+        "---",
+      ].join("\n"),
+      { alias: "orchestrator", isOrchestrator: true },
+    );
+    expect(validOrchestrator).toEqual([]);
   });
 });
 

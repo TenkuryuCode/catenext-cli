@@ -78,6 +78,7 @@ describe("registry tool MCP", () => {
         "load_skill",
         "manage_roots",
         "manage_task",
+        "read_symbol",
         "report_blocker",
         "release_task",
         "request_approval",

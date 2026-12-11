@@ -250,16 +250,16 @@ catenext search "login handler" --source code --path src/auth --compact
 
 `catenext index` skips rebuilding when fresh (pass `--force` to rebuild). Graph queries automatically run a git-aware **micro-reindex** for small dirty-file sets; when a full rebuild is needed, `catenext brief` prints `Code graph index is stale (…) — run catenext index`.
 
-Graph MCP tools (`graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, `symbol_references`, `code_map`, `find_files`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`). `graph_impact` traverses one or several seed paths with a level-by-level BFS (depth ≤ 3). Nested `workspace_roots` are indexed once under their `@<label>/...` prefix, and `search_context` local snippets are capped at 280 characters. `graph_neighbors` supports `direction` and deduplicates `files` for single-path requests. The `catenext benchmark` baseline counts additional files discovered from graph edges and resolves `@<prefix>/...` paths to their physical files.
+Graph MCP tools (`read_symbol`, `graph_summary`, `graph_impact`, `graph_neighbors`, `symbol_search`, `symbol_references`, `code_map`, `find_files`) and `search_context` are read-only across all roles (`orchestrator`, `worker`, `reviewer`). `read_symbol` extracts a single symbol body (plus optional leading imports) bounded to `max_lines` (default 120) and `8192 B` UTF-8. `graph_impact` traverses one or several seed paths with a level-by-level BFS (depth ≤ 3). Nested `workspace_roots` are indexed once under their `@<label>/...` prefix, and `search_context` local snippets are capped at 280 characters. `graph_neighbors` supports `direction` and deduplicates `files` for single-path requests. The `catenext benchmark` baseline counts additional files discovered from graph edges and resolves `@<prefix>/...` paths to their physical files.
 
 **MCP tools per role** (`catenext mcp --role <role>`):
 
 | Role | Tools | With `--allow-crud` |
 | --- | --- | --- |
-| `orchestrator` | 30 | 34 |
-| `worker` | 17 | 17 (CRUD unavailable for workers) |
-| `reviewer` | 14 | 14 (CRUD unavailable for reviewers) |
-| without `--role` | 35 | 39 |
+| `orchestrator` | 31 | 35 |
+| `worker` | 18 | 18 (CRUD unavailable for workers) |
+| `reviewer` | 15 | 15 (CRUD unavailable for reviewers) |
+| without `--role` | 36 | 40 |
 
 Role-scoped `tools/list` is cursor-paginated within byte budgets (`4096 B` orchestrator, `2560 B` worker/reviewer); set `CATENEXT_MCP_COMPACT=0` to restore the legacy unpaginated list.
 

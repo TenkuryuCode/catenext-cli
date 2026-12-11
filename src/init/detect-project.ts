@@ -529,6 +529,29 @@ function suggestedCommands(
   return commands;
 }
 
+const PACKAGE_JSON_CONTEXT_FIELDS = ["scripts", "workspaces", "packageManager", "engines"] as const;
+
+function packageJsonContextDigest(text: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const pkg = object(parsed);
+  if (
+    Object.keys(pkg).length === 0 &&
+    (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+  ) {
+    return undefined;
+  }
+  const relevant: Record<string, unknown> = {};
+  for (const key of PACKAGE_JSON_CONTEXT_FIELDS) {
+    if (Object.hasOwn(pkg, key)) relevant[key] = pkg[key];
+  }
+  return createHash("sha256").update(JSON.stringify(relevant)).digest("hex");
+}
+
 /** Scan exactly the supplied directory; no state DB, init files, source reads, or project commands. */
 /** Bounded manifest inventory for persisted context. No subprocesses, source or credentials. */
 export async function inspectContextInputs(directory: string) {
@@ -546,9 +569,13 @@ export async function inspectContextInputs(directory: string) {
       /^(?:mvnw|gradlew)$/.test(name)
     )
       continue;
-    const { digest } = await readIndicator(root, path);
+    const { text, digest } = await readIndicator(root, path);
     if (!digest) incomplete = true;
-    hash.update(JSON.stringify([path, digest ?? null])).update("\n");
+    const effectiveDigest =
+      name === "package.json" && text !== undefined
+        ? (packageJsonContextDigest(text) ?? digest)
+        : digest;
+    hash.update(JSON.stringify([path, effectiveDigest ?? null])).update("\n");
   }
   return { fingerprint: hash.digest("hex"), folders, incomplete, scanTruncated: truncated };
 }

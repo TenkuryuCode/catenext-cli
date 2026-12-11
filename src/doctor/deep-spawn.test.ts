@@ -68,7 +68,7 @@ describe("doctor and third-party MCP servers", () => {
     });
     // Positive control: the tripwire really runs under --deep, so the test above is meaningful.
     expect(existsSync(marker)).toBe(true);
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     const check = report.checks.find(({ id }) => id === "deep.mcp.tripwire");
     expect(check).toMatchObject({ status: "warning", path: ".mcp.json" });
     expect(check?.message).toContain("failed to connect");

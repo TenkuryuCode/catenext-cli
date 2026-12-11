@@ -84,6 +84,12 @@ describe("antigravity global paths & renderers", () => {
     const content = renderGlobalAntigravityOrchestrator();
     expect(content).toContain("name: orchestrator");
     expect(content).toContain("model: inherit");
+    expect(content).toContain("subagent: false");
+    expect(content).toContain("mainAgent: true");
+    expect(content).toContain(
+      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
+    );
+    expect(content).toContain("inheritMcp: true");
     expect(content).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(content).toContain(ANTIGRAVITY_GLOBAL_ORCHESTRATOR_MARKER);
     expect(content).toContain("session_brief");

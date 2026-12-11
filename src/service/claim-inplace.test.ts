@@ -7,6 +7,7 @@ import { CatenextConfigSchema, epicIntegrationBranch, LOCK_LEASE_MS } from "@cat
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalStore } from "../db/store.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { detectInplaceVerifyConflict } from "./claim-worktree.js";
 import { LocalService } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -77,7 +78,7 @@ async function inplaceFixture(
     ref: string,
     persona?: string,
     target_repo?: string,
-    extra?: { scope_files?: string[]; epic_id?: string },
+    extra?: { scope_files?: string[]; epic_id?: string; verify_command?: string },
   ) {
     const { created } = await service.callTool("create_tasks", {
       epic_id: extra?.epic_id ?? epic.id,
@@ -89,6 +90,7 @@ async function inplaceFixture(
           persona,
           target_repo,
           ...(extra?.scope_files !== undefined ? { scope_files: extra.scope_files } : {}),
+          ...(extra?.verify_command !== undefined ? { verify_command: extra.verify_command } : {}),
         },
       ],
     });
@@ -612,5 +614,178 @@ describe("inplace isolation mode", () => {
       agent_alias: "be",
     });
     expect(ngClaim.task.status).toBe("IN_PROGRESS");
+  });
+
+  describe("parallel inplace verify_command conflict detector", () => {
+    it("classifies targeted commands as clean, unscoped suites as soft warnings, and installs/migrations as hard conflicts", () => {
+      const activeTargeted = [
+        { id: "active-1", verify_command: "pnpm --filter catenext test src/a.test.ts" },
+      ];
+
+      // No active tasks -> always clean.
+      expect(detectInplaceVerifyConflict("pnpm install", [])).toEqual({
+        severity: "none",
+        warnings: [],
+      });
+
+      // Targeted tests / filtered builds -> clean.
+      for (const cmd of [
+        "pnpm --filter catenext test src/service/claim-inplace.test.ts",
+        "pnpm test src/auth.test.ts",
+        "npm test -- src/auth.test.ts",
+        "vitest run src/billing.test.ts",
+        "pnpm --filter @catenext/shared build",
+      ]) {
+        expect(detectInplaceVerifyConflict(cmd, activeTargeted)).toEqual({
+          severity: "none",
+          warnings: [],
+        });
+      }
+
+      // Unscoped full test/build suites -> soft warning.
+      for (const cmd of ["pnpm test", "npm test", "pnpm run build", "vitest run"]) {
+        const res = detectInplaceVerifyConflict(cmd, activeTargeted);
+        expect(res.severity).toBe("soft");
+        expect(res.category).toBe("unscoped_verify");
+        expect(res.warnings).toHaveLength(1);
+        expect(res.warnings[0]).toContain("isolation.mode: epic");
+        expect(res.warnings[0]).toContain("targeted test command");
+      }
+
+      // Package install / lockfile mutations -> hard conflict.
+      for (const cmd of [
+        "pnpm install",
+        "npm ci",
+        "yarn install",
+        "pnpm install --frozen-lockfile && pnpm test src/a.test.ts",
+      ]) {
+        const res = detectInplaceVerifyConflict(cmd, activeTargeted);
+        expect(res.severity).toBe("hard");
+        expect(res.category).toBe("package_install");
+        expect(res.conflicting_task_id).toBe("active-1");
+        expect(res.reason).toContain("isolation.mode: epic");
+        expect(res.reason).toContain("sequentially");
+      }
+
+      // DB migrations -> hard conflict.
+      for (const cmd of [
+        "npx prisma migrate dev",
+        "pnpm exec prisma db push",
+        "pnpm db:push",
+        "npx drizzle-kit push",
+      ]) {
+        const res = detectInplaceVerifyConflict(cmd, activeTargeted);
+        expect(res.severity).toBe("hard");
+        expect(res.category).toBe("db_migration");
+        expect(res.conflicting_task_id).toBe("active-1");
+        expect(res.reason).toContain("isolation.mode: epic");
+      }
+
+      // Active task holding a hard-conflict command also rejects incoming parallel claim.
+      const activeMigration = [{ id: "active-db", verify_command: "npx drizzle-kit push" }];
+      const vsActiveHard = detectInplaceVerifyConflict(
+        "vitest run src/auth.test.ts",
+        activeMigration,
+      );
+      expect(vsActiveHard.severity).toBe("hard");
+      expect(vsActiveHard.category).toBe("db_migration");
+      expect(vsActiveHard.conflicting_task_id).toBe("active-db");
+    });
+
+    it("allows disjoint targeted parallel claims cleanly without verify_command warnings", async () => {
+      const { service, newTask } = await inplaceFixture();
+      const t1 = await newTask("targeted-1", "be", undefined, {
+        scope_files: ["src/auth.ts"],
+        verify_command: "pnpm --filter catenext test src/auth.test.ts",
+      });
+      const t2 = await newTask("targeted-2", "be", undefined, {
+        scope_files: ["src/billing.ts"],
+        verify_command: "pnpm --filter catenext test src/billing.test.ts",
+      });
+
+      const c1 = await service.callTool("claim_task", { task_id: t1, agent_alias: "be" });
+      expect(c1.warnings).toEqual([]);
+
+      const c2 = await service.callTool("claim_task", { task_id: t2, agent_alias: "be" });
+      expect(c2.task.status).toBe("IN_PROGRESS");
+      expect(c2.warnings).toHaveLength(1);
+      expect(c2.warnings[0]).toContain("Parallel inplace claim (2/2)");
+    });
+
+    it("attaches a non-blocking warning on parallel inplace claims with unscoped pnpm test", async () => {
+      const { service, newTask } = await inplaceFixture();
+      const t1 = await newTask("targeted-active", "be", undefined, {
+        scope_files: ["src/auth.ts"],
+        verify_command: "vitest run src/auth.test.ts",
+      });
+      const t2 = await newTask("unscoped-test", "be", undefined, {
+        scope_files: ["src/billing.ts"],
+        verify_command: "pnpm test",
+      });
+
+      await service.callTool("claim_task", { task_id: t1, agent_alias: "be" });
+      const c2 = await service.callTool("claim_task", { task_id: t2, agent_alias: "be" });
+
+      expect(c2.task.status).toBe("IN_PROGRESS");
+      expect(c2.warnings.length).toBeGreaterThanOrEqual(2);
+      expect(
+        c2.warnings.some((w) => w.includes("verify_command warning") && w.includes("pnpm test")),
+      ).toBe(true);
+      expect(c2.warnings.some((w) => w.includes("isolation.mode: epic"))).toBe(true);
+    });
+
+    it("rejects parallel inplace claims running pnpm install or DB migrations with actionable hint", async () => {
+      const { service, newTask } = await inplaceFixture({ maxParallel: 4 });
+      const tActive = await newTask("active-ok", "be", undefined, {
+        scope_files: ["src/auth.ts"],
+        verify_command: "vitest run src/auth.test.ts",
+      });
+      const tInstall = await newTask("parallel-install", "be", undefined, {
+        scope_files: ["src/deps.ts"],
+        verify_command: "pnpm install",
+      });
+      const tMigrate = await newTask("parallel-migrate", "be", undefined, {
+        scope_files: ["src/schema.ts"],
+        verify_command: "npx prisma migrate dev",
+      });
+      const tDrizzle = await newTask("parallel-drizzle", "be", undefined, {
+        scope_files: ["src/drizzle.ts"],
+        verify_command: "npx drizzle-kit push",
+      });
+
+      const cActive = await service.callTool("claim_task", { task_id: tActive, agent_alias: "be" });
+
+      await expect(
+        service.callTool("claim_task", { task_id: tInstall, agent_alias: "be" }),
+      ).rejects.toMatchObject({
+        code: "verify_command_conflict",
+        message: expect.stringMatching(/isolation\.mode: epic.*sequentially/i),
+        details: { task_id: tActive, category: "package_install", command: "pnpm install" },
+      });
+
+      await expect(
+        service.callTool("claim_task", { task_id: tMigrate, agent_alias: "be" }),
+      ).rejects.toMatchObject({
+        code: "verify_command_conflict",
+        message: expect.stringMatching(/isolation\.mode: epic.*sequentially/i),
+        details: { task_id: tActive, category: "db_migration", command: "npx prisma migrate dev" },
+      });
+
+      await expect(
+        service.callTool("claim_task", { task_id: tDrizzle, agent_alias: "be" }),
+      ).rejects.toMatchObject({
+        code: "verify_command_conflict",
+        details: { task_id: tActive, category: "db_migration", command: "npx drizzle-kit push" },
+      });
+
+      // Rejected tasks remain TODO and can be claimed sequentially once the active lease is released.
+      await service.callTool("release_task", { task_id: tActive, lease_id: cActive.lease_id });
+      const cSequential = await service.callTool("claim_task", {
+        task_id: tInstall,
+        agent_alias: "be",
+      });
+      expect(cSequential.task.status).toBe("IN_PROGRESS");
+      expect(cSequential.warnings).toEqual([]);
+    });
   });
 });

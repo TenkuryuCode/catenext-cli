@@ -316,15 +316,16 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       const orch = getProfile("orchestrator_no_crud");
       const def = getProfile("default_no_crud");
       const all = getProfile("all_with_crud");
-      expect(worker.toolCount).toBe(17);
-      expect(reviewer.toolCount).toBe(14);
-      expect(orch.toolCount).toBe(30);
-      expect(def.toolCount).toBe(35);
-      expect(all.toolCount).toBe(39);
+      expect(worker.toolCount).toBe(18);
+      expect(reviewer.toolCount).toBe(15);
+      expect(orch.toolCount).toBe(31);
+      expect(def.toolCount).toBe(36);
+      expect(all.toolCount).toBe(40);
       for (const roleSummary of [worker, reviewer, orch]) {
         expect(roleSummary.toolNames).toContain("symbol_references");
         expect(roleSummary.toolNames).toContain("code_map");
         expect(roleSummary.toolNames).toContain("find_files");
+        expect(roleSummary.toolNames).toContain("read_symbol");
       }
       expect(worker.responseBytes).toBeLessThan(def.responseBytes * 0.65);
       expect(reviewer.responseBytes).toBeLessThan(def.responseBytes * 0.65);

@@ -92,7 +92,26 @@ When an AI coding agent seems slow or "stuck thinking", the bottleneck is rarely
 
 ---
 
-## 4. Test it on your own project
+## 4. Proxy tokens vs real session token usage
+
+`catenext benchmark` and `pnpm bench` report **proxy tokens** (`ceil(bytes / 4)`) so results stay fast, offline, and reproducible across models. Because real tokenizers vary on dense code symbols or non-English chat (such as Indonesian), it helps to pair proxy savings with **actual provider token logs**.
+
+On Catenext's own 485-file monorepo, six real end-to-end Antigravity `@be` worker sessions (claim → read → edit → test → lint/typecheck → commit → handoff) recorded:
+
+| Real task | Turns | Uncached input tokens | Cache read tokens | Prompt cache hit | Output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MCP profiles & prompt trimming (`B1`) | 28 | 125,112 | 1,846,936 | **93.7%** | 28,913 |
+| SSE broadcaster & prompt cache (`B2`) | 19 | 142,384 | 1,763,780 | **92.5%** | 27,172 |
+| Cross-platform permissions (`C1`) | 25 | 124,236 | 1,765,869 | **93.4%** | 22,898 |
+| Cross-platform lean stubs (`C2`) | 28 | 130,521 | 2,168,512 | **94.3%** | 28,588 |
+| Workflow CLI English help (`E2`) | 18 | 116,966 | 1,176,793 | **91.0%** | 32,195 |
+| Guard & explain CLI help (`E3`) | 13 | 68,135 | 488,006 | **87.7%** | 12,643 |
+
+Deterministic compact stubs and tight `<= 8`-file scopes keep the prompt prefix stable across turns (**87.7%–94.3% cache hit rate**), which directly translates into lower real-world cost and faster turn latency.
+
+---
+
+## 5. Test it on your own project
 
 After running `catenext init` and `catenext index` in your repository, run:
 

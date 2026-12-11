@@ -10,8 +10,34 @@ export const HANDOFF_LIMITS = {
   maxKeyDecisionLength: 150,
   maxVerificationCommandLength: 300,
   maxNotesLength: 500,
+  maxSymbolDiffEntries: 20,
+  maxSymbolDiffEntryLength: 160,
+  maxSymbolDiffBytes: 1200,
   maxTokens: 600,
 } as const;
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 const CODE_FENCE = /```/;
 const CODE_DECLARATION = /^(?:const|let|var)\s+[$\p{ID_Start}][$\p{ID_Continue}]*\s*=/u;
@@ -53,6 +79,14 @@ export const HandoffSummarySchema = z
       .max(HANDOFF_LIMITS.maxVerificationCommandLength)
       .nullable(),
     notes_for_next_agent: NoCodeText(HANDOFF_LIMITS.maxNotesLength),
+    symbol_diff: z
+      .array(NoCodeText(HANDOFF_LIMITS.maxSymbolDiffEntryLength))
+      .max(HANDOFF_LIMITS.maxSymbolDiffEntries)
+      .refine(
+        (entries) => utf8ByteLength(JSON.stringify(entries)) <= HANDOFF_LIMITS.maxSymbolDiffBytes,
+        `symbol_diff melebihi ${HANDOFF_LIMITS.maxSymbolDiffBytes} byte`,
+      )
+      .optional(),
     pull_request: PullRequestRefSchema.optional(),
     git_branch: z.string().min(1).max(255),
     last_commit_hash: z.string().regex(/^[0-9a-f]{7,64}$/, "Hash commit git (hex, 7–64 karakter)"),
@@ -71,10 +105,12 @@ export function estimateHandoffTokens(h: {
   key_decisions: string[];
   verification_command: string | null;
   notes_for_next_agent: string;
+  symbol_diff?: string[];
   git_branch: string;
   last_commit_hash: string;
 }): number {
-  return estimateTokens(JSON.stringify(h));
+  const { symbol_diff: _symbolDiff, ...core } = h;
+  return estimateTokens(JSON.stringify(core));
 }
 
 /**

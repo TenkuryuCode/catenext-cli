@@ -33,36 +33,33 @@ import { approveWithHumanGate, collect, confirm, friendly } from "./shared.js";
 
 /** Register `task` subcommands and `unblock`. */
 export function registerTaskCommands(program: Command) {
-  const task = program.command("task").description("Ajukan dan kelola rencana task (masuk DRAFT)");
+  const task = program.command("task").description("Propose and manage task plans (DRAFT)");
   task
     .command("templates")
-    .description("Daftar template task rutin bawaan")
-    .option("--json", "Keluaran JSON")
+    .description("List built-in task templates")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) => friendly(async () => taskTemplates(Boolean(opts.json))));
 
   task
     .command("create")
     .description(
-      "Ajukan task berdependensi dari file JSON (--file / '-' stdin), --template <nama>, atau inline (--title & --prompt)",
+      "Create tasks from JSON file (--file / '-' stdin), --template <name>, or inline (--title & --prompt)",
     )
-    .requiredOption("--epic <id>", "epic_id tujuan (lihat `catenext epic list`)")
-    .option("-f, --file <path>", "File rencana JSON, atau '-' untuk stdin")
+    .requiredOption("--epic <id>", "Target epic_id (see `catenext epic list`)")
+    .option("-f, --file <path>", "JSON plan file, or '-' for stdin")
     .option(
       "-t, --template <name>",
-      "Buat DRAFT task lengkap dari template rutin (migration, crud-endpoint, permission, page-component)",
+      "Create DRAFT task from template (migration, crud-endpoint, permission, page-component)",
     )
-    .option("--title <text>", "Judul task (mode inline atau override template)")
-    .option("--prompt <text>", "Instruksi task (mode inline atau override template)")
-    .option(
-      "--ref <ref>",
-      "Referensi task lokal untuk mode inline/template (default: t1 / id template)",
-    )
-    .option("--persona <alias>", "Alias persona penanggung jawab (mode inline/template)")
-    .option("--role <role>", "Role task (mode inline/template)")
-    .option("--repo <name>", "Target repo (mode inline/template)")
-    .option("--depends-on <ids...>", "Daftar UUID dependensi (mode inline/template)")
-    .option("--requires-approval", "Wajibkan persetujuan (mode inline/template)")
-    .option("--json", "Keluaran JSON")
+    .option("--title <text>", "Task title (inline or template override)")
+    .option("--prompt <text>", "Task instruction (inline or template override)")
+    .option("--ref <ref>", "Local task ref for inline/template (default: t1 / template id)")
+    .option("--persona <alias>", "Owner persona alias (inline/template)")
+    .option("--role <role>", "Task role (inline/template)")
+    .option("--repo <name>", "Target repo (inline/template)")
+    .option("--depends-on <ids...>", "Dependency UUIDs (inline/template)")
+    .option("--requires-approval", "Require approval (inline/template)")
+    .option("--json", "JSON output")
     .action(
       (opts: {
         epic: string;
@@ -82,27 +79,21 @@ export function registerTaskCommands(program: Command) {
 
   task
     .command("update")
-    .description("Perbarui detail task (judul, prompt, persona, role, repo, atau hapus stale)")
+    .description("Update task fields (title, prompt, persona, role, repo, or clear stale)")
     .argument("<task_id>")
-    .option("--title <text>", "Judul baru")
-    .option("--prompt <text>", "Instruksi baru")
-    .option("--persona <alias>", "Alias persona baru")
-    .option("--role <role>", "Role baru")
-    .option("--repo <name>", "Target repo baru")
-    .option("--clear-stale", "Bersihkan flag stale (is_stale=false)")
-    .option(
-      "--scope-files <paths...>",
-      "Ganti seluruh daftar scope_files (maks 20 path; menimpa daftar lama)",
-    )
-    .option("--clear-scope-files", "Kosongkan scope_files (tidak boleh bersama --scope-files)")
-    .option("--verify <cmd>", "Ganti verify_command (1-300 karakter)")
-    .option("--clear-verify", "Hapus verify_command (tidak boleh bersama --verify)")
-    .option(
-      "--doc-refs <refs...>",
-      "Ganti seluruh daftar doc_refs (maks 10 referensi; menimpa daftar lama)",
-    )
-    .option("--clear-doc-refs", "Kosongkan doc_refs (tidak boleh bersama --doc-refs)")
-    .option("--json", "Keluaran JSON")
+    .option("--title <text>", "New title")
+    .option("--prompt <text>", "New instruction")
+    .option("--persona <alias>", "New persona alias")
+    .option("--role <role>", "New role")
+    .option("--repo <name>", "New target repo")
+    .option("--clear-stale", "Clear stale flag (is_stale=false)")
+    .option("--scope-files <paths...>", "Replace scope_files list (max 20 paths)")
+    .option("--clear-scope-files", "Clear scope_files (incompatible with --scope-files)")
+    .option("--verify <cmd>", "Replace verify_command (1-300 chars)")
+    .option("--clear-verify", "Clear verify_command (incompatible with --verify)")
+    .option("--doc-refs <refs...>", "Replace doc_refs list (max 10 refs)")
+    .option("--clear-doc-refs", "Clear doc_refs (incompatible with --doc-refs)")
+    .option("--json", "JSON output")
     .action(
       (
         taskId: string,
@@ -126,44 +117,42 @@ export function registerTaskCommands(program: Command) {
 
   task
     .command("cancel")
-    .description("Batalkan (hapus) task yang belum/tidak dikunci dan tanpa task dependen")
+    .description("Cancel (delete) an unlocked task with no dependents")
     .argument("<task_id>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { json?: boolean }) =>
       friendly(async () => taskCancel(await cliService(), taskId, opts)),
     );
 
   task
     .command("deps")
-    .description("Atur ulang daftar UUID dependensi task (validasi eksistensi & siklus DAG)")
+    .description("Replace task dependency UUIDs (validates existence & DAG cycles)")
     .argument("<task_id>")
-    .argument("[dep_ids...]", "Daftar UUID dependensi baru (kosongkan untuk menghapus semua)")
-    .option("--json", "Keluaran JSON")
+    .argument("[dep_ids...]", "New dependency UUIDs (omit to clear all)")
+    .option("--json", "JSON output")
     .action((taskId: string, depIds: string[], opts: { json?: boolean }) =>
       friendly(async () => taskDeps(await cliService(), taskId, depIds, opts)),
     );
 
   task
     .command("approve")
-    .description(
-      "Setujui rencana satu task lokal (DRAFT menjadi TODO); langsung dijalankan dengan --if-snapshot",
-    )
+    .description("Approve local task plan (DRAFT -> TODO); executes directly with --if-snapshot")
     .argument("<task_id>")
     .requiredOption(
       "--if-snapshot <sha256>",
-      "approval_snapshot dari kartu catenext brief; ditolak bila task sudah berubah",
+      "approval_snapshot from catenext brief; rejected if task changed",
     )
-    .option("-y, --yes", "No-op; persetujuan langsung dijalankan tanpa prompt")
-    .option("--json", "Keluaran JSON")
+    .option("-y, --yes", "No-op; executes without prompt")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { json?: boolean; ifSnapshot: string; yes?: boolean }) =>
       friendly(async () => approveWithHumanGate(await cliService(), "approve_plan", taskId, opts)),
     );
 
   task
     .command("brief")
-    .description("Hasilkan brief delegasi siap-tempel untuk satu task (goal, scope, graf, verify)")
+    .description("Generate copy-ready delegation brief for a task (goal, scope, graph, verify)")
     .argument("<task_id>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
@@ -174,9 +163,9 @@ export function registerTaskCommands(program: Command) {
 
   program
     .command("unblock")
-    .description("Buka kembali task BLOCKED setelah hambatan teratasi")
+    .description("Reopen a BLOCKED task after blocker is resolved")
     .argument("<task_id>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { json?: boolean }) =>
       friendly(async () =>
         taskManage(await cliService(), { action: "unblock", task_id: taskId }, Boolean(opts.json)),
@@ -188,40 +177,34 @@ export function registerTaskCommands(program: Command) {
 export function registerNextClaimCommands(program: Command) {
   program
     .command("next")
-    .description("Daftar task siap untuk repo ini (setara get_ready_tasks)")
-    .option("-n, --limit <n>", "Jumlah maksimal", (v) => Number.parseInt(v, 10), 10)
-    .option("--as <alias>", "Bekerja sebagai persona ini: hanya task miliknya (mis. adel)")
-    .option("--lease <id>", "Perpanjang lease worktree yang aktif")
-    .option("--json", "Keluaran JSON")
+    .description("List ready tasks for this repo (equivalent to get_ready_tasks)")
+    .option("-n, --limit <n>", "Max results", (v) => Number.parseInt(v, 10), 10)
+    .option("--as <alias>", "Act as persona: only its tasks (e.g. be)")
+    .option("--lease <id>", "Renew active worktree lease")
+    .option("--json", "JSON output")
     .action((opts: { limit: number; as?: string; json?: boolean; lease?: string }) =>
       friendly(async () => taskNext(await cliService(), opts)),
     );
 
   program
     .command("claim")
-    .description("Kunci task dan cetak instruksi + handoff dependensinya (setara claim_task)")
+    .description("Lock task and print instructions + dependency handoffs (claim_task)")
     .argument("<task_id>")
-    .option("--as <alias>", "Bekerja sebagai persona ini; task milik persona lain ditolak")
+    .option("--as <alias>", "Act as persona; rejects tasks owned by another persona")
     .addOption(
-      new Option("--isolation <mode>", "Timpa mode isolasi proyek untuk claim ini").choices([
+      new Option("--isolation <mode>", "Override project isolation mode for this claim").choices([
         ...ISOLATION_MODES,
       ]),
     )
-    .option("--worktree", "Mode task: reservasi branch checkout dan lease sesi")
+    .option("--worktree", "Task mode: reserve checkout branch and session lease")
     .option(
       "--create-worktree",
-      "Mode task: buat checkout per task; mode epic: checkout dikelola layanan secara otomatis",
+      "Task mode: create per-task checkout; epic mode: managed automatically",
     )
-    .option(
-      "--branch <branch>",
-      "Branch baru untuk --create-worktree (default: catenext/<task_id>)",
-    )
-    .option(
-      "--path <path>",
-      "Path checkout baru untuk --create-worktree (relatif terhadap root utama)",
-    )
-    .option("--base <branch>", "Base branch untuk --worktree atau --create-worktree")
-    .option("--json", "Keluaran JSON")
+    .option("--branch <branch>", "New branch for --create-worktree (default: catenext/<task_id>)")
+    .option("--path <path>", "New checkout path for --create-worktree (relative to main root)")
+    .option("--base <branch>", "Base branch for --worktree or --create-worktree")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: ClaimOptions) =>
       friendly(async () => {
         const root = await requireRoot(true);
@@ -238,30 +221,20 @@ export function registerNextClaimCommands(program: Command) {
 export function registerHandoffCommands(program: Command) {
   program
     .command("done")
-    .description("Selesaikan task dengan handoff terstruktur (setara complete_handoff)")
+    .description("Complete task with structured handoff (complete_handoff)")
     .argument("<task_id>")
-    .option("--notes <text>", "Ringkasan untuk agen berikutnya (maks. 500 karakter)")
-    .option(
-      "--decision <text>",
-      "Keputusan penting (boleh diulang, maks. 5)",
-      collect,
-      [] as string[],
-    )
-    .option(
-      "--file <path>",
-      "File yang diubah (boleh diulang; default dari git)",
-      collect,
-      [] as string[],
-    )
+    .option("--notes <text>", "Summary for next agent (max 500 chars)")
+    .option("--decision <text>", "Key decision (repeatable, max 5)", collect, [] as string[])
+    .option("--file <path>", "Changed file (repeatable; defaults to git)", collect, [] as string[])
     .option(
       "--verify <cmd>",
-      "Perintah verifikasi + ringkasan hasil test nyata, mis. 'pnpm test: 42 passed, 0 failed'",
+      "Verify command + real test output, e.g. 'pnpm test: 42 passed, 0 failed'",
     )
-    .option("--pr <url>", "URL pull/merge request (opsional, harus bersama --base)")
-    .option("--base <branch>", "Branch tujuan PR (opsional, harus bersama --pr)")
-    .option("--lease <id>", "Lease worktree dari claim")
-    .option("--handoff <file>", "File JSON handoff_summary lengkap, atau '-' untuk stdin")
-    .option("--json", "Keluaran JSON")
+    .option("--pr <url>", "Pull/merge request URL (optional, requires --base)")
+    .option("--base <branch>", "PR target branch (optional, requires --pr)")
+    .option("--lease <id>", "Worktree lease from claim")
+    .option("--handoff <file>", "Full handoff_summary JSON file, or '-' for stdin")
+    .option("--json", "JSON output")
     .action(
       (
         taskId: string,
@@ -282,12 +255,12 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("block")
-    .description("Lepas lock dan tandai task BLOCKED (setara report_blocker)")
+    .description("Release lock and mark task BLOCKED (report_blocker)")
     .argument("<task_id>")
-    .requiredOption("--category <category>", `Salah satu: ${BLOCKER_CATEGORIES.join(", ")}`)
-    .requiredOption("--reason <text>", "Alasan spesifik (min. 10 karakter)")
-    .option("--lease <id>", "Lease worktree dari claim")
-    .option("--json", "Keluaran JSON")
+    .requiredOption("--category <category>", `One of: ${BLOCKER_CATEGORIES.join(", ")}`)
+    .requiredOption("--reason <text>", "Specific reason (min 10 chars)")
+    .option("--lease <id>", "Worktree lease from claim")
+    .option("--json", "JSON output")
     .action(
       (
         taskId: string,
@@ -297,21 +270,16 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("release")
-    .description(
-      "Lepas task untuk sesi lain (--stale: lease mati; --force: paksa lepas lease aktif)",
-    )
+    .description("Release task for another session (--stale: dead lease; --force: active lease)")
     .argument("<task_id>")
-    .option("--lease <id>", "Lease worktree dari claim")
+    .option("--lease <id>", "Worktree lease from claim")
     .option(
       "--stale",
-      "Lepas lease kedaluwarsa / worktree hilang tanpa token (manusia/orchestrator)",
+      "Release expired lease / missing worktree without token (human/orchestrator)",
     )
-    .option(
-      "--force",
-      "Paksa lepas lease aktif tanpa token dan tanpa tunggu kedaluwarsa (manusia/orchestrator)",
-    )
-    .option("--yes", "Lewati konfirmasi y/N (hanya dengan --stale atau --force)")
-    .option("--json", "Keluaran JSON (hanya dengan --stale atau --force)")
+    .option("--force", "Force-release active lease without token (human/orchestrator)")
+    .option("--yes", "Skip y/N prompt (only with --stale or --force)")
+    .option("--json", "JSON output (only with --stale or --force)")
     .action(
       (
         taskId: string,
@@ -346,13 +314,11 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("revise")
-    .description(
-      "Orchestrator: kembalikan task NEEDS_REVIEW/DONE ke kolom Revisi (bukan task baru; setara manage_task)",
-    )
+    .description("Orchestrator: return NEEDS_REVIEW/DONE task to Revision (manage_task)")
     .argument("<task_id>")
-    .requiredOption("--feedback <text>", "Apa yang harus diperbaiki (min. 5 karakter)")
-    .option("--to <alias>", "Ganti persona penanggung jawab revisi")
-    .option("--json", "Keluaran JSON")
+    .requiredOption("--feedback <text>", "What needs fixing (min 5 chars)")
+    .option("--to <alias>", "Reassign revision to persona")
+    .option("--json", "JSON output")
     .action((taskId: string, opts: { feedback: string; to?: string; json?: boolean }) =>
       friendly(async () =>
         taskManage(
@@ -370,14 +336,12 @@ export function registerHandoffCommands(program: Command) {
 
   program
     .command("assign")
-    .description(
-      "Orchestrator: tetapkan persona atau role penanggung jawab task (setara manage_task)",
-    )
+    .description("Orchestrator: assign persona or role to task (manage_task)")
     .argument("<task_id>")
-    .option("--to <alias>", "Persona penanggung jawab")
-    .option("--role <role>", "Role task tanpa persona tertentu")
-    .option("--unassign", "Lepas persona (task diambil berdasarkan role)")
-    .option("--json", "Keluaran JSON")
+    .option("--to <alias>", "Owner persona")
+    .option("--role <role>", "Task role without specific persona")
+    .option("--unassign", "Unassign persona (claimed by role)")
+    .option("--json", "JSON output")
     .action(
       (taskId: string, opts: { to?: string; role?: string; unassign?: boolean; json?: boolean }) =>
         friendly(async () =>

@@ -22,7 +22,7 @@ import { getGlyphs } from "../ui/color.js";
 import { WorktreeError } from "../worktrees/index.js";
 import { approvalHostHint, detectAgentHost } from "./approval-host.js";
 
-/** Error yang ditulis untuk manusia: cetak tanpa stack trace. */
+/** Human-friendly errors: print without stack trace. */
 export async function friendly(fn: () => Promise<void>) {
   try {
     await fn();
@@ -50,7 +50,7 @@ export async function friendly(fn: () => Promise<void>) {
   }
 }
 
-/** Perintah default untuk entri MCP: node (dari PATH bila bisa) + path absolut build CLI ini. */
+/** Default MCP entry command: node (from PATH when available) + absolute path to this CLI build. */
 export function defaultMcpCommand(): { command: string; args: string[] } {
   const self = fileURLToPath(import.meta.url);
   const entry = self.endsWith(".ts") ? resolve(dirname(self), "../../dist/index.js") : self;
@@ -61,7 +61,7 @@ export function defaultMcpCommand(): { command: string; args: string[] } {
   }
   if (!existsSync(entry)) {
     console.error(
-      `! ${entry} belum ada. Jalankan \`pnpm --filter catenext build\` agar IDE bisa menjalankan server MCP.`,
+      `! ${entry} not found. Run \`pnpm --filter catenext build\` so IDEs can start the MCP server.`,
     );
   }
   const command = stableNodeCommand(process.execPath, process.env.PATH);
@@ -72,7 +72,7 @@ export function defaultMcpCommand(): { command: string; args: string[] } {
 
 export const PLATFORM_OPT = [
   "--platform <id[,id...]>",
-  `Platform MCP (boleh diulang): ${SUPPORTED_PLATFORMS.join(", ")}`,
+  `MCP platforms (repeatable): ${SUPPORTED_PLATFORMS.join(", ")}`,
   (values: string, previous: PlatformId[] = []) => {
     const ids = values.split(",").map((value) => {
       const parsed = PlatformIdSchema.safeParse(value.trim());
@@ -92,11 +92,11 @@ export type PlatformOptions = { platform?: PlatformId[] };
 export function parseIntRange(flag: string, min: number, max: number) {
   return (value: string): number => {
     if (!/^\d+$/.test(value.trim())) {
-      throw new InvalidArgumentError(`${flag} harus bilangan bulat ${min}..${max}.`);
+      throw new InvalidArgumentError(`${flag} must be an integer in ${min}..${max}.`);
     }
     const n = Number.parseInt(value, 10);
     if (n < min || n > max) {
-      throw new InvalidArgumentError(`${flag} harus antara ${min} dan ${max}.`);
+      throw new InvalidArgumentError(`${flag} must be between ${min} and ${max}.`);
     }
     return n;
   };
@@ -245,7 +245,7 @@ export function assertHumanTty(tty: ApprovalTty): void {
   if (agent)
     gateError(
       "approval_requires_human",
-      `Persetujuan butuh manusia: perintah ini berjalan di lingkungan yang bisa dikendalikan agent (${agent}), jadi tidak bisa menyetujui. ${approvalHostHint(agent)} Status tidak berubah.`,
+      `Human approval required: running under an agent-controlled host (${agent}). ${approvalHostHint(agent)} Status unchanged.`,
     );
   if (!tty.isTTY)
     gateError(
@@ -270,23 +270,23 @@ export async function approveWithHumanGate(
 ): Promise<void> {
   try {
     if (!IdSchema.safeParse(taskId).success)
-      gateError("invalid_input", "task_id harus UUID task yang ditampilkan di kartu persetujuan.");
+      gateError("invalid_input", "task_id must be the task UUID shown on the approval card.");
     const snapshot = opts.ifSnapshot;
     if (snapshot === undefined || !ApprovalSnapshotSchema.safeParse(snapshot).success)
       gateError(
         "invalid_input",
-        "--if-snapshot wajib: 64 hex huruf kecil dari approval_snapshot kartu `catenext brief --json`.",
+        "--if-snapshot required: 64-char lowercase hex from approval_snapshot in `catenext brief --json`.",
       );
     const card = await service.approvalPreview(taskId, action);
     if (card.stale || card.snapshot !== snapshot)
       gateError(
         "snapshot_changed",
-        "Task berubah sejak kartu ditampilkan. Tinjau ulang kartu terbaru dan minta persetujuan baru.",
+        "Task changed since card was shown. Review the latest card and request fresh approval.",
       );
     if (card.archived) gateError("already_archived", "Restore epic before editing archived task.");
     const { from } = APPROVAL_TRANSITIONS[action];
     if (card.status !== from)
-      gateError("invalid_transition", `Aksi ${action} tidak berlaku untuk status ${card.status}.`);
+      gateError("invalid_transition", `Action ${action} is not valid for status ${card.status}.`);
     await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
   } catch (err) {
     if (opts.json && err instanceof LocalServiceError) {

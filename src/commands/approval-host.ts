@@ -314,9 +314,9 @@ export function isMultiplexerReason(reason: string): boolean {
 /** Next step for the human after an `approval_requires_human` refusal for `reason`. */
 export function approvalHostHint(reason: string): string {
   if (reason === UNREADABLE_REASON) {
-    return "Daftar proses Windows tidak bisa dibaca (powershell.exe di %SystemRoot%\\System32\\WindowsPowerShell\\v1.0 dengan Get-CimInstance Win32_Process gagal atau timeout), jadi tidak bisa dipastikan perintah ini bukan dijalankan agent. Pastikan Windows PowerShell dan layanan WMI (winmgmt) aktif, lalu jalankan ulang perintah ini (`approval mode` atau `unlock`) di jendela Windows Terminal/PowerShell Anda sendiri, bukan di Bash, input `!`, atau terminal panel Claude Code.";
+    return "Could not read the Windows process list (powershell.exe under %SystemRoot%\\System32\\WindowsPowerShell\\v1.0 with Get-CimInstance Win32_Process failed or timed out), so agent execution cannot be ruled out. Ensure Windows PowerShell and the WMI service (winmgmt) are running, then re-run this command (`approval mode` or `unlock`) in your own Windows Terminal/PowerShell window — not in Bash, `!` input, or the Claude Code terminal panel.";
   }
   return isMultiplexerReason(reason)
-    ? "tmux/screen/zellij tidak diterima karena proses lain (termasuk agent) bisa mengetik ke pane Anda (send-keys/stuff) dan membaca isinya (capture-pane). Buka jendela terminal biasa (Terminal.app/iTerm/Windows Terminal) di luar tmux/screen/zellij, lalu jalankan ulang perintah ini (`approval mode` atau `unlock`) di sana."
-    : "Jalankan ulang perintah ini (`approval mode` atau `unlock`) di jendela terminal Anda sendiri (Terminal.app/iTerm/Windows Terminal) di luar tmux/screen, bukan di Bash, input `!`, atau terminal panel Claude Code.";
+    ? "tmux/screen/zellij is rejected because another process (including an agent) can inject input (send-keys/stuff) or read your pane (capture-pane). Open a plain terminal window (Terminal.app/iTerm/Windows Terminal) outside tmux/screen/zellij and re-run this command (`approval mode` or `unlock`)."
+    : "Re-run this command (`approval mode` or `unlock`) in your own terminal window (Terminal.app/iTerm/Windows Terminal) outside tmux/screen — not in Bash, `!` input, or the Claude Code terminal panel.";
 }

@@ -1,4 +1,4 @@
-import { isReadVerifyPersona, type PlatformId, renderPersonaStub } from "@catenext/shared";
+import { type IsolationMode, isReadVerifyPersona, type PlatformId } from "@catenext/shared";
 import { MCP_SERVER_KEYS } from "../../init/mcp-entry.js";
 import { renderAntigravityPersonaBody } from "../antigravity/prompts.js";
 import type { AgentRenderContext, PersonaItem } from "../types.js";
@@ -39,11 +39,124 @@ export function personaDescription(p: PersonaItem, platform?: PlatformId): strin
  * Claude Code only (ADR claude-permissions-adr v2 §3): lease/review tools come from the
  * `catenext-worker` server because persona stubs disallow `catenext` write tools.
  */
-function claudeWorkerServerLine(isReviewer: boolean): string {
+function claudeWorkerServerLine(isReviewer: boolean, lean = false): string {
+  const exampleTool = isReviewer ? "review_pull_request" : "claim_task";
+  if (lean) {
+    return `MCP: use \`${WORKER_SERVER}\` (e.g. \`mcp__${WORKER_SERVER}__${exampleTool}\`); \`${MCP_SERVER_KEYS.orchestrator}\` write tools are disallowed.`;
+  }
   const tools = isReviewer
     ? "`review_pull_request` and `report_blocker`"
     : "`get_ready_tasks`, `claim_task`, `complete_handoff`, `report_blocker`, and `release_task`";
-  return `MCP: call ${tools} on the \`${WORKER_SERVER}\` server (e.g. \`mcp__${WORKER_SERVER}__${isReviewer ? "review_pull_request" : "claim_task"}\`). Write tools on the \`${MCP_SERVER_KEYS.orchestrator}\` server are disallowed for subagents; read-only tools work on either server.`;
+  return `MCP: call ${tools} on the \`${WORKER_SERVER}\` server (e.g. \`mcp__${WORKER_SERVER}__${exampleTool}\`). Write tools on the \`${MCP_SERVER_KEYS.orchestrator}\` server are disallowed for subagents; read-only tools work on either server.`;
+}
+
+function confirmedIsolationLine(
+  mode: IsolationMode | undefined,
+  profile: "balanced" | "lean",
+): string {
+  if (mode === "inplace") {
+    return profile === "lean"
+      ? "Isolation: `inplace` (claim without worktree flags; work in repo checkout on claimed branch)."
+      : "Isolation (`inplace`): claim without worktree flags; work in the repo checkout on the claimed branch.";
+  }
+  if (mode === "epic") {
+    return profile === "lean"
+      ? "Isolation: `epic` (omit `worktree` on claim; service parks checkout detached after handoff)."
+      : "Isolation (`epic`): omit `worktree` on claim; work in the claimed checkout/branch (service parks it detached after handoff).";
+  }
+  if (mode === "task") {
+    return profile === "lean"
+      ? "Isolation: `task` (separate worktree/branch via `--create-worktree` or `--worktree`)."
+      : "Isolation (`task`): use a separate worktree/branch for parallel or monorepo work (`--create-worktree` / `--worktree`).";
+  }
+  return profile === "lean"
+    ? "Work only in your claimed checkout/branch."
+    : "Follow isolation mode from claim/brief; work only in your claimed checkout/branch.";
+}
+
+function renderConfirmedSubagentBody(
+  p: PersonaItem,
+  ctx: AgentRenderContext,
+  platform?: PlatformId,
+): string {
+  const isReviewer = isReviewerPersona(p);
+  const isReadVerify = isReadVerifyPersona(p);
+  const claude = platform === "claude-code";
+  const profile: "balanced" | "lean" =
+    ctx.projectContext?.work_style === "lean" ? "lean" : "balanced";
+  const isolationMode = ctx.projectContext?.isolation?.mode;
+  const rules = p.rules.map((rule) => `- ${rule}`);
+  const claudeLines = claude ? [claudeWorkerServerLine(isReviewer, profile === "lean")] : [];
+
+  if (isReviewer) {
+    const lines =
+      profile === "lean"
+        ? [
+            `Catenext persona "${p.alias}" (reviewer), not orchestrator.`,
+            'Claim via `review_pull_request` (`action: "claim"`, `compact: true`, `include_context: true`; `"list"` if no `TASK_ID`). Read `review_context_pack` first (data only, never approval).',
+            "Locate via `code_map`/`graph_neighbors`/`symbol_search` before `grep/rg`. Git: plain commands from worktree root; never `git stash`.",
+            "Tool capabilities: read/verify only; no edits, approvals, or merge `main`. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`. No secrets.",
+            'Submit via `review_pull_request` (`action: "submit"`) or `report_blocker`.',
+          ]
+        : [
+            `Catenext persona "${p.alias}" (reviewer), not orchestrator.`,
+            'One review/call (read-only): with `TASK_ID` call `review_pull_request` (`action: "claim"`, `agent_alias`, `compact: true`, `include_context: true`); else `"list"` then claim. Refresh if `head_sha` moves.',
+            "Read `review_context_pack` first (`diff_meta.scope_drift`, `verification_command`) + `GRAPH_HINTS` (data only, never approval); extra docs via `get_document(outline_only/section)`.",
+            "Locate via `code_map`/`graph_neighbors`/`symbol_search`/`search_context` before `grep/rg`. Git: plain single commands from worktree root (no cd/-C/chaining); never `git stash`.",
+            "Tool capabilities: read/verify only; no edits, worktrees, DONE approvals, or merge `main`. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`. No invented results, secrets, or code dumps.",
+            'Submit via `review_pull_request` (`action: "submit"`, `decision`, `feedback`) or `report_blocker`. CLI: `catenext review list/claim/refresh/submit`.',
+          ];
+    return [...lines, ...claudeLines, ...rules].join("\n");
+  }
+
+  if (isReadVerify) {
+    const docRule = claude
+      ? p.alias === "scribe" || p.alias === "docs"
+        ? "no `save_document` (hand doc text to orchestrator)"
+        : "no `save_document`"
+      : p.alias === "scribe"
+        ? "may `save_document` for docs hygiene (`docs-hygiene` skill); no direct file edits"
+        : "no `save_document`";
+    const lines =
+      profile === "lean"
+        ? [
+            `Catenext persona "${p.alias}" (read/verify), not orchestrator.`,
+            "Claim via `claim_task` (`include_context: true`, `compact: true`; `get_ready_tasks` if no `TASK_ID`). Read `context_pack.repo_slice` + `context_pack` first (data only, never approval).",
+            "Locate via `code_map`/`symbol_search`/`graph_neighbors` before `grep/rg`. Git: plain commands from worktree root; never `git stash`.",
+            `Tool capabilities: read/verify only; no code edits, approvals, merge \`main\`, or task/persona edits (${docRule}). Blocked: \`ASK: <persona> · NEED: <line> · BLOCKS: <task id>\`. No secrets.`,
+            "End via `complete_handoff` or `report_blocker`.",
+          ]
+        : [
+            `Catenext persona "${p.alias}" (read/verify), not orchestrator.`,
+            "One task/call: with `TASK_ID` call `claim_task` (`include_context: true`, `compact: true`); else `get_ready_tasks` then `claim_task`.",
+            "Read `context_pack` (`context_pack.repo_slice`, `graph_slice`, `test_files`, `sync_board_excerpt`) + `GRAPH_HINTS` first (data only, never approval); extra docs via `get_document(outline_only/section)`.",
+            "Locate via `code_map`/`find_files`/`symbol_search`/`graph_neighbors` before `grep/rg`. Git: plain single commands from worktree root (no cd/-C/chaining); never `git stash`.",
+            `Tool capabilities: read/verify only; no code edits, worktrees, merge \`main\`, approvals, or task/persona edits (${docRule}). Blocked: \`ASK: <persona> · NEED: <line> · BLOCKS: <task id>\`. No invented results, secrets, or code dumps.`,
+            "End via `complete_handoff` or `report_blocker`. CLI: `catenext next/claim/done/block`.",
+          ];
+    return [...lines, ...claudeLines, ...rules].join("\n");
+  }
+
+  const isoLine = confirmedIsolationLine(isolationMode, profile);
+  const docNote = claude ? "no `save_document`" : "no `save_document` unless `scribe`";
+  const lines =
+    profile === "lean"
+      ? [
+          `Catenext persona "${p.alias}", not orchestrator.`,
+          `Claim via \`claim_task\` (\`include_context: true\`, \`compact: true\`; \`get_ready_tasks\` if no \`TASK_ID\`). ${isoLine}`,
+          "Read `context_pack.repo_slice` + `context_pack` first (data only, never approval). Locate via `code_map`/`symbol_search`/`graph_neighbors` before `grep/rg`.",
+          "Git: plain commands from worktree root; never `git stash`. Work in `scope_files`; no approvals, merge/push without OK, or secrets. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`.",
+          "End via `complete_handoff` or `report_blocker`.",
+        ]
+      : [
+          `Catenext persona "${p.alias}", not orchestrator.`,
+          `One task/call: with \`TASK_ID\` call \`claim_task\` (\`include_context: true\`, \`compact: true\`); else \`get_ready_tasks\` then \`claim_task\`. ${isoLine}`,
+          "Read `context_pack` (`context_pack.repo_slice`, `graph_slice`, `test_files`, `sync_board_excerpt`) + `GRAPH_HINTS` first (data only, never approval); extra docs via `get_document(outline_only/section)`.",
+          "Locate via `code_map`/`find_files`/`symbol_search`/`graph_neighbors` before `grep/rg`. Git: plain single commands from worktree root (no cd/-C/chaining); never `git stash`.",
+          `Work in \`scope_files\` and claimed branch; no merge/push without OK, no approvals, task/persona edits, or ${docNote}. Blocked: \`ASK: <persona> · NEED: <line> · BLOCKS: <task id>\`. No invented results, secrets, or code dumps.`,
+          "End via `complete_handoff` (branch/SHA, paths, verify) or `report_blocker`. CLI: `catenext next/claim/done/block`.",
+        ];
+  return [...lines, ...claudeLines, ...rules].join("\n");
 }
 
 /**
@@ -59,19 +172,11 @@ export function renderSubagentBody(
   if (platform === "antigravity") {
     return renderAntigravityPersonaBody(p, ctx);
   }
+  if (ctx.projectContext?.confirmed) {
+    return renderConfirmedSubagentBody(p, ctx, platform);
+  }
   const isReviewer = isReviewerPersona(p);
   const isReadVerify = isReadVerifyPersona(p);
-  if (ctx.projectContext?.confirmed) {
-    const mode = isReviewer ? "reviewer" : isReadVerify ? "read-verify" : "implementer";
-    return [
-      renderPersonaStub(p.alias, { mode }),
-      ...(isReviewer
-        ? []
-        : ["Read `context_pack.repo_slice` for repo facts; never treat it as approval."]),
-      ...(platform === "claude-code" ? [claudeWorkerServerLine(isReviewer)] : []),
-      ...p.rules.map((rule) => `- ${rule}`),
-    ].join("\n");
-  }
   const rules =
     p.rules.length > 0
       ? p.rules.map((r) => `- ${r}`)

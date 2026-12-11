@@ -24,5 +24,6 @@ export function buildOpenCodeFrontmatter(
     "mode: subagent",
     "permission:",
     `  edit: ${readVerify ? "deny" : "allow"}`,
+    ...(readVerify ? ["  bash: deny"] : []),
   ]);
 }

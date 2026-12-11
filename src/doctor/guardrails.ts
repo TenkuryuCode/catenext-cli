@@ -118,53 +118,42 @@ function summarizeList(items: readonly string[]): string {
 
 async function listNonTestSourceFiles(
   root: string,
+  walkFiles: typeof walkWorkspaceFiles = walkWorkspaceFiles,
 ): Promise<{ realRoot: string; files: WalkedFile[] }> {
-  const { realRoot, files } = await walkWorkspaceFiles(root, { extensions: SOURCE_EXTENSIONS });
+  const { realRoot, files } = await walkFiles(root, { extensions: SOURCE_EXTENSIONS });
   return {
     realRoot,
     files: files.filter((file) => !isTestFilePath(file.rel)),
   };
 }
 
-/**
- * Scan controller/route/handler and UI files for direct DB/SQL/ORM access that bypasses
- * repository or service boundaries.
- */
-export async function checkArchitectureBoundaries(root: string): Promise<Finding> {
-  const id = "arch.boundaries";
-  const { realRoot, files } = await listNonTestSourceFiles(root);
-  const violations: BoundaryViolation[] = [];
+function findBoundaryViolation(rel: string, lines: readonly string[]): BoundaryViolation | null {
+  const controller = isControllerOrRoute(rel);
+  const ui = !controller && isUiPresentationFile(rel);
+  if (!controller && !ui) return null;
 
-  for (const file of files) {
-    const controller = isControllerOrRoute(file.rel);
-    const ui = !controller && isUiPresentationFile(file.rel);
-    if (!controller && !ui) continue;
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i] ?? "";
+    if (COMMENT_LINE_RE.test(lineText)) continue;
 
-    const content = await readBoundedUtf8File(file.full, realRoot);
-    if (content === null) continue;
-
-    const lines = content.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i] ?? "";
-      if (COMMENT_LINE_RE.test(lineText)) continue;
-
-      if (controller) {
-        const match = CONTROLLER_DB_PATTERNS.find(({ re }) => re.test(lineText));
-        if (match) {
-          violations.push({ file: toPosix(file.rel), line: i + 1, reason: match.label });
-          break;
-        }
-      } else if (ui && DB_IMPORT_RE.test(lineText)) {
-        violations.push({
-          file: toPosix(file.rel),
-          line: i + 1,
-          reason: "direct DB client/ORM import in UI layer",
-        });
-        break;
+    if (controller) {
+      const match = CONTROLLER_DB_PATTERNS.find(({ re }) => re.test(lineText));
+      if (match) {
+        return { file: rel, line: i + 1, reason: match.label };
       }
+    } else if (ui && DB_IMPORT_RE.test(lineText)) {
+      return {
+        file: rel,
+        line: i + 1,
+        reason: "direct DB client/ORM import in UI layer",
+      };
     }
   }
+  return null;
+}
 
+function formatBoundaryFinding(violations: readonly BoundaryViolation[]): Finding {
+  const id = "arch.boundaries";
   if (!violations.length) {
     return finding(
       id,
@@ -180,6 +169,28 @@ export async function checkArchitectureBoundaries(root: string): Promise<Finding
     `Architecture boundary violation(s): ${examples}. Fix: move DB/SQL/ORM queries into a repository or service layer (e.g. src/repositories/ or src/services/) and call that service from the controller/route.`,
     violations[0]?.file,
   );
+}
+
+/**
+ * Scan controller/route/handler and UI files for direct DB/SQL/ORM access that bypasses
+ * repository or service boundaries.
+ */
+export async function checkArchitectureBoundaries(root: string): Promise<Finding> {
+  const { realRoot, files } = await listNonTestSourceFiles(root);
+  const violations: BoundaryViolation[] = [];
+
+  for (const file of files) {
+    const rel = toPosix(file.rel);
+    if (!isControllerOrRoute(rel) && !isUiPresentationFile(rel)) continue;
+
+    const content = await readBoundedUtf8File(file.full, realRoot);
+    if (content === null) continue;
+
+    const violation = findBoundaryViolation(rel, content.split(/\r?\n/));
+    if (violation) violations.push(violation);
+  }
+
+  return formatBoundaryFinding(violations);
 }
 
 function countBraceDelta(line: string): number {
@@ -255,30 +266,26 @@ function findOversizedClasses(
   return out;
 }
 
-/**
- * Warn on oversized source files or classes with actionable split suggestions.
- */
-export async function checkCodeSize(
-  root: string,
-  opts: { maxFileLines?: number; maxClassLines?: number } = {},
-): Promise<Finding> {
-  const id = "arch.size";
-  const maxFileLines = opts.maxFileLines ?? DEFAULT_MAX_FILE_LINES;
-  const maxClassLines = opts.maxClassLines ?? DEFAULT_MAX_CLASS_LINES;
-  const { realRoot, files } = await listNonTestSourceFiles(root);
-  const violations: SizeViolation[] = [];
-
-  for (const file of files) {
-    const content = await readBoundedUtf8File(file.full, realRoot);
-    if (content === null) continue;
-    const rel = toPosix(file.rel);
-    const lines = content.split(/\r?\n/);
-    if (lines.length > maxFileLines) {
-      violations.push({ kind: "file", file: rel, lines: lines.length, limit: maxFileLines });
-    }
-    violations.push(...findOversizedClasses(rel, file.ext, lines, maxClassLines));
+function collectFileSizeViolations(
+  rel: string,
+  ext: string,
+  lines: readonly string[],
+  maxFileLines: number,
+  maxClassLines: number,
+  out: SizeViolation[],
+): void {
+  if (lines.length > maxFileLines) {
+    out.push({ kind: "file", file: rel, lines: lines.length, limit: maxFileLines });
   }
+  out.push(...findOversizedClasses(rel, ext, lines, maxClassLines));
+}
 
+function formatCodeSizeFinding(
+  violations: readonly SizeViolation[],
+  maxFileLines: number,
+  maxClassLines: number,
+): Finding {
+  const id = "arch.size";
   if (!violations.length) {
     return finding(
       id,
@@ -300,6 +307,74 @@ export async function checkCodeSize(
     `Oversized module(s) detected: ${examples}. Fix: split large files into focused modules (types/schemas, validation, service helpers, handlers) and break large classes into smaller single-responsibility classes or pure functions.`,
     violations[0]?.file,
   );
+}
+
+/**
+ * Warn on oversized source files or classes with actionable split suggestions.
+ */
+export async function checkCodeSize(
+  root: string,
+  opts: { maxFileLines?: number; maxClassLines?: number } = {},
+): Promise<Finding> {
+  const maxFileLines = opts.maxFileLines ?? DEFAULT_MAX_FILE_LINES;
+  const maxClassLines = opts.maxClassLines ?? DEFAULT_MAX_CLASS_LINES;
+  const { realRoot, files } = await listNonTestSourceFiles(root);
+  const violations: SizeViolation[] = [];
+
+  for (const file of files) {
+    const content = await readBoundedUtf8File(file.full, realRoot);
+    if (content === null) continue;
+    const rel = toPosix(file.rel);
+    const lines = content.split(/\r?\n/);
+    collectFileSizeViolations(rel, file.ext, lines, maxFileLines, maxClassLines, violations);
+  }
+
+  return formatCodeSizeFinding(violations, maxFileLines, maxClassLines);
+}
+
+export interface SourceGuardrailOptions {
+  maxFileLines?: number;
+  maxClassLines?: number;
+  /** Optional injectable workspace walker (primarily for tests). */
+  walkFiles?: typeof walkWorkspaceFiles;
+  /** Optional injectable bounded UTF-8 file reader (primarily for tests). */
+  readFile?: typeof readBoundedUtf8File;
+}
+
+/**
+ * Run both `arch.boundaries` and `arch.size` in a single workspace file walk and
+ * a single file content read per source file.
+ */
+export async function checkSourceGuardrails(
+  root: string,
+  opts: SourceGuardrailOptions = {},
+): Promise<[Finding, Finding]> {
+  const maxFileLines = opts.maxFileLines ?? DEFAULT_MAX_FILE_LINES;
+  const maxClassLines = opts.maxClassLines ?? DEFAULT_MAX_CLASS_LINES;
+  const walkFiles = opts.walkFiles ?? walkWorkspaceFiles;
+  const readFile = opts.readFile ?? readBoundedUtf8File;
+
+  const { realRoot, files } = await listNonTestSourceFiles(root, walkFiles);
+  const boundaryViolations: BoundaryViolation[] = [];
+  const sizeViolations: SizeViolation[] = [];
+
+  for (const file of files) {
+    const content = await readFile(file.full, realRoot);
+    if (content === null) continue;
+
+    const rel = toPosix(file.rel);
+    const lines = content.split(/\r?\n/);
+
+    const boundaryViolation = findBoundaryViolation(rel, lines);
+    if (boundaryViolation) boundaryViolations.push(boundaryViolation);
+
+    collectFileSizeViolations(rel, file.ext, lines, maxFileLines, maxClassLines, sizeViolations);
+  }
+
+  return [
+    formatBoundaryFinding(boundaryViolations),
+    formatCodeSizeFinding(sizeViolations, maxFileLines, maxClassLines),
+  ];
 }
 
 function staticGlobPrefix(glob: string): string {

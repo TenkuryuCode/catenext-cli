@@ -21,6 +21,7 @@ import { isMissingFile } from "../core/config.js";
 import { isWithin, samePath, toPosix } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
 import { acceptedReview, assertRunHealthy, readRun } from "../epic-run/index.js";
+import { computeCommitSymbolDiff } from "../graph/symbol-diff.js";
 import { archiveDoneEpicsInProject, filterVisibleTasks } from "../retention/index.js";
 import { reviseTask } from "../review/workflow.js";
 import { readManagedCheckout } from "../worktrees/create.js";
@@ -750,4 +751,27 @@ export async function collectInplaceHandoffScopeWarnings(
       ? ` (+${outOfScope.length - MAX_SCOPE_WARNING_PREVIEW} more)`
       : "";
   return [`Changed file(s) outside scope_files: ${preview}${more}`];
+}
+
+/**
+ * Best-effort, non-blocking enrichment of handoff `symbol_diff` from the commit diff.
+ * Preserves any caller-supplied non-empty `symbol_diff`; otherwise computes from git.
+ */
+export async function enrichHandoffWithSymbolDiff(
+  repoRoot: string,
+  handoff: HandoffSummary,
+): Promise<HandoffSummary> {
+  if (handoff.symbol_diff && handoff.symbol_diff.length > 0) return handoff;
+  if (handoff.files_modified.length === 0) return handoff;
+  try {
+    const symbolDiff = await computeCommitSymbolDiff(
+      repoRoot,
+      handoff.last_commit_hash,
+      handoff.files_modified,
+    );
+    if (symbolDiff.length === 0) return handoff;
+    return { ...handoff, symbol_diff: symbolDiff };
+  } catch {
+    return handoff;
+  }
 }

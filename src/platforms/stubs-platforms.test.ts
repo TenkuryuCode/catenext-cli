@@ -143,11 +143,17 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     expect(renderCodexSubagent(aliasArchitect, ctx)).toContain('sandbox_mode = "read-only"');
   });
 
-  it("omits subagent: true and mainAgent: false from Antigravity orchestrator stub", () => {
+  it("emits mainAgent: true, subagent: false, inheritMcp: true, and default delegation tools on Antigravity orchestrator stub", () => {
     const ctx = { stack: ["ts"], personas: [adel] };
     const orch = renderOrchestratorStub(ctx, "antigravity");
     expect(orch).toContain("name: orchestrator");
     expect(orch).toContain("model: inherit");
+    expect(orch).toContain("subagent: false");
+    expect(orch).toContain("mainAgent: true");
+    expect(orch).toContain("inheritMcp: true");
+    expect(orch).toContain(
+      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
+    );
     expect(orch).not.toContain("subagent: true");
     expect(orch).not.toContain("mainAgent: false");
     expect(orch).not.toContain("disallowedTools:");
@@ -258,13 +264,13 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Frozen after adding epic isolation & Fase 1 GRAPH_HINTS/code_map orchestrator guidance; budgets verified below.
+  // Frozen after Paket C1/C2 (cross-platform permissions/frontmatter & slim OpenCode orchestrator); budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "1e85734f18091417a098c0c09ca1a0f7db2b5e382d808cb00c2def79e702e7ee",
-    antigravity: "56ef083604d530b9be799033cffeed863c51ca75b8048f26d6347ae6456add38",
-    opencode: "7b34eeb823d059579124c24d278b4b16fdd6c477fd048c1ef740ecc8fa4cad97",
-    codex: "18c75227b7b48bfa00cee812ec3c3d482b2e114de78ca58e9f15c070be61401e",
-    vscode: "dacc5a0996fa9e5b278d1dc2d71cfc8a7abb64065d4477c6ba5f0e151e4dfef7",
+    cursor: "a1bd44441ed8ddce78694e11fe62e686cd6f3af1ef7a6d8f51355547573699ea",
+    antigravity: "15135fe75840f693f572d7a09d9fd9e49b5a0af87d3c346ce9ad90a7bfc81621",
+    opencode: "37f222b6c93af1572e596a5ee337012213f5c0b60454b7d464b923a3c5eb151a",
+    codex: "25280c76b8827227e8bf68fc93635764c162c74a0fdce2797ce792ced10632f9",
+    vscode: "75d1e4ac124865e3ade0f6fec4a78e05ead057672d33bb225b4d28055502f1a3",
     windsurf: "30986fa83bdb9d20ea479660da51d02051863f3c5bc3a8912018ff5f7edfbaae",
   };
 
@@ -470,6 +476,143 @@ describe("persona stub token budgets with confirmed projectContext", () => {
     const revBody = renderSubagentBody(reviewer, confirmedCtx, "cursor");
     expect(revBody).toContain("review_context_pack");
     expect(revBody).not.toContain("context_pack.repo_slice");
+  });
+
+  it.each(platforms)(
+    "renders dual-profile lean stubs strictly smaller than balanced and within tight budget on %s",
+    (platform) => {
+      const lean = ProjectContextSchema.parse({
+        ...confirmed,
+        work_style: "lean",
+        isolation: { mode: "inplace", max_worktrees: 2 },
+      });
+      const balancedCtx = {
+        stack: ["node", "typescript"],
+        personas: [...confirmedPersonas],
+        projectContext: ProjectContextSchema.parse({
+          ...confirmed,
+          isolation: { mode: "inplace", max_worktrees: 2 },
+        }),
+      };
+      const leanCtx = {
+        stack: ["node", "typescript"],
+        personas: [...confirmedPersonas],
+        projectContext: lean,
+      };
+      for (const persona of confirmedPersonas) {
+        const balancedBody = renderPersonaStubBody(persona, balancedCtx, platform);
+        const leanBody = renderPersonaStubBody(persona, leanCtx, platform);
+        const balancedTokens = measurePromptBudget("persona_stub", balancedBody).estimatedTokens;
+        const leanTokens = measurePromptBudget("persona_stub", leanBody).estimatedTokens;
+        expect(
+          leanTokens,
+          `${platform}/${persona.alias} lean=${leanTokens} balanced=${balancedTokens}`,
+        ).toBeLessThan(balancedTokens);
+        expect(leanTokens).toBeLessThanOrEqual(250);
+      }
+    },
+  );
+
+  it.each(["cursor", "codex", "opencode", "vscode", "claude-code"] as const)(
+    "renders active-only isolation mode on confirmed implementer stubs for %s",
+    (platform) => {
+      const makeCtx = (mode: "inplace" | "epic" | "task", work_style: "balanced" | "lean") => ({
+        stack: ["node"],
+        personas: [adel],
+        projectContext: ProjectContextSchema.parse({
+          ...confirmed,
+          work_style,
+          isolation: { mode, max_worktrees: 2 },
+        }),
+      });
+      for (const style of ["balanced", "lean"] as const) {
+        const inplace = renderSubagentBody(adel, makeCtx("inplace", style), platform);
+        expect(inplace).toContain("inplace");
+        expect(inplace).not.toContain("`epic`");
+        expect(inplace).not.toContain("--create-worktree");
+
+        const epic = renderSubagentBody(adel, makeCtx("epic", style), platform);
+        expect(epic).toContain("epic");
+        expect(epic).not.toContain("inplace");
+        expect(epic).not.toContain("--create-worktree");
+
+        const task = renderSubagentBody(adel, makeCtx("task", style), platform);
+        expect(task).toContain("--create-worktree");
+        expect(task).not.toContain("inplace");
+        expect(task).not.toContain("`epic`");
+      }
+    },
+  );
+
+  it("aligns confirmed scribe/docs instructions with read-only MCP tool denials", () => {
+    const scribe = {
+      alias: "scribe",
+      role: "docs",
+      rules: ["Keep docs tidy"],
+      repos: [],
+      scope: "project" as const,
+    };
+    const docs = {
+      alias: "docs",
+      role: "writer",
+      rules: ["Maintain docs"],
+      repos: [],
+      scope: "project" as const,
+    };
+    for (const work_style of ["balanced", "lean"] as const) {
+      const ctx = {
+        stack: ["node"],
+        personas: [adel, scribe, docs, arch],
+        projectContext: { ...confirmed, work_style },
+      };
+      // Claude Code denies mcp__catenext__save_document for all subagents (including scribe).
+      for (const persona of [scribe, docs]) {
+        const claudeBody = renderSubagentBody(persona, ctx, "claude-code");
+        expect(claudeBody).toContain("no `save_document` (hand doc text to orchestrator)");
+        expect(claudeBody).not.toContain("may `save_document`");
+        expect(claudeBody).not.toContain("unless scribe");
+      }
+      // Non-Claude platforms allow scribe to use save_document while denying direct file edits.
+      for (const platform of ["cursor", "codex", "opencode", "vscode"] as const) {
+        const scribeBody = renderSubagentBody(scribe, ctx, platform);
+        expect(scribeBody).toContain("may `save_document`");
+        expect(scribeBody).toContain("no direct file edits");
+        const docsBody = renderSubagentBody(docs, ctx, platform);
+        expect(docsBody).toContain("no `save_document`");
+        expect(docsBody).not.toContain("may `save_document`");
+      }
+    }
+  });
+
+  it("keeps trimmed OpenCode renderOrchestratorAgent within ~1-1.5 KB and renders active-only isolation", () => {
+    const baseCtx = { stack: ["node", "ts"], personas: [adel] };
+    const agent = renderOrchestratorAgent(baseCtx);
+    expect(Buffer.byteLength(agent, "utf8")).toBeLessThanOrEqual(1536);
+    expect(agent).toContain("AGENTS.md");
+    expect(agent).toContain("Isolation: follow `session_brief`");
+
+    const inplaceAgent = renderOrchestratorAgent({
+      ...baseCtx,
+      projectContext: ProjectContextSchema.parse({
+        ...confirmed,
+        isolation: { mode: "inplace", max_worktrees: 2 },
+      }),
+    });
+    expect(inplaceAgent).toContain("Isolation (`inplace`)");
+    expect(inplaceAgent).not.toContain("Isolation (`epic`)");
+    expect(inplaceAgent).not.toContain("Isolation (`task`)");
+    expect(Buffer.byteLength(inplaceAgent, "utf8")).toBeLessThanOrEqual(1536);
+
+    const epicAgent = renderOrchestratorAgent({
+      ...baseCtx,
+      projectContext: ProjectContextSchema.parse({
+        ...confirmed,
+        isolation: { mode: "epic", max_worktrees: 2 },
+      }),
+    });
+    expect(epicAgent).toContain("Isolation (`epic`)");
+    expect(epicAgent).not.toContain("Isolation (`inplace`)");
+    expect(epicAgent).not.toContain("Isolation (`task`)");
   });
 });
 

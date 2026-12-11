@@ -66,9 +66,9 @@ export async function runValidate(root: string, answersFile?: string): Promise<V
 export function registerValidateCommand(program: Command): void {
   program
     .command("validate")
-    .description("Validasi owner folder_map (config dan --answers) terhadap persona terdaftar")
-    .option("--answers <file>", "Periksa juga file init answers (YAML) sebelum init/reconfigure")
-    .option("--json", "Keluaran JSON")
+    .description("Validate folder_map owners against registered personas")
+    .option("--answers <file>", "Also validate init answers YAML before init/reconfigure")
+    .option("--json", "Output JSON")
     .action((opts: { answers?: string; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot();

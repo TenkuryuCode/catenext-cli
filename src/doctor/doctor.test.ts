@@ -37,7 +37,9 @@ import { ensureDefaultSkills } from "../skills/seed-skills.js";
 import { testAcl } from "../test-helpers/acl-probe.js";
 import { doctorProbes } from "../test-helpers/doctor-probe.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { readBoundedUtf8File, walkWorkspaceFiles } from "../workspace/index.js";
 import { buildRepoLayoutPlan } from "../workspace/layout.js";
+import { checkArchitectureBoundaries, checkCodeSize, checkSourceGuardrails } from "./guardrails.js";
 import { checkWin32, formatDoctorReport, runDoctor } from "./index.js";
 import { checkMcp } from "./mcp.js";
 import { checkSqlite } from "./sqlite.js";
@@ -279,7 +281,7 @@ describe("doctor", () => {
       }),
     );
     const report = await doctor();
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     expect(report.checks).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: "artifacts.master", status: "warning" }),
@@ -354,7 +356,7 @@ describe("doctor", () => {
     await writeFile(join(root, ".catenext/skills/raw.md"), "No frontmatter");
     const entries = await readdir(join(root, ".catenext"));
     const report = await doctor();
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     expect(report.checks).toContainEqual(
       expect.objectContaining({
         id: "skills.invalid.raw",
@@ -421,7 +423,7 @@ describe("doctor", () => {
       }
       const entries = await readdir(join(root, ".catenext"));
       const report = await doctor();
-      expect(report.ok).toBe(false);
+      expect(report.ok).toBe(true);
       expect(report.checks).toContainEqual(
         expect.objectContaining({
           id: "artifacts.stub.persona.be.cursor",
@@ -488,7 +490,7 @@ describe("doctor", () => {
     );
 
     const report = await doctor();
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     expect(report.checks).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: "mcp.claude-code", status: "ok" }),
@@ -734,7 +736,7 @@ describe("approval.chat_mode doctor warning", () => {
         JSON.stringify({ ...baseCfg, approval: { mode: "chat" } }),
       );
       const chatReport = await runDoctor({ cwd: dir, version: "0.10.0" });
-      expect(chatReport.ok).toBe(false);
+      expect(chatReport.ok).toBe(true);
       expect(chatReport.checks.find((c) => c.id === "approval.chat_mode")).toMatchObject({
         status: "warning",
         message: expect.stringContaining("catenext approval mode terminal"),
@@ -876,6 +878,72 @@ describe("stack-aware personas, stubs, and folder_map consistency", () => {
         [],
       );
       expect(report.ok).toBe(true);
+    } finally {
+      await rmTemp(dir);
+    }
+  });
+});
+
+describe("doctor source guardrails single-walk", () => {
+  it("shares one workspace walk and one read per source file for arch.boundaries and arch.size", async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "catenext-doctor-guardrails-")));
+    try {
+      await mkdir(join(dir, "src", "controllers"), { recursive: true });
+      await mkdir(join(dir, "src", "services"), { recursive: true });
+
+      const oversizedController = [
+        'import { db } from "drizzle-orm";',
+        "export function getUsers() {",
+        "  return db.select();",
+        "}",
+        ...Array.from({ length: 20 }, (_, i) => `export const line${i} = ${i};`),
+      ].join("\n");
+      await writeFile(join(dir, "src", "controllers", "users.ts"), oversizedController, "utf8");
+      await writeFile(
+        join(dir, "src", "services", "clean.ts"),
+        "export const ok = true;\n",
+        "utf8",
+      );
+      // Test files should be excluded from both checks.
+      await writeFile(
+        join(dir, "src", "controllers", "users.test.ts"),
+        'import { db } from "drizzle-orm";\nexport const t = db.select();\n',
+        "utf8",
+      );
+
+      let walkCalls = 0;
+      const readPaths: string[] = [];
+
+      const [boundaries, size] = await checkSourceGuardrails(dir, {
+        maxFileLines: 10,
+        walkFiles: async (r, opts) => {
+          walkCalls += 1;
+          return walkWorkspaceFiles(r, opts);
+        },
+        readFile: async (full, realRoot) => {
+          readPaths.push(full);
+          return readBoundedUtf8File(full, realRoot);
+        },
+      });
+
+      expect(walkCalls).toBe(1);
+      expect(readPaths).toHaveLength(2);
+      expect(boundaries).toMatchObject({
+        id: "arch.boundaries",
+        status: "warning",
+        message: expect.stringContaining("src/controllers/users.ts"),
+      });
+      expect(size).toMatchObject({
+        id: "arch.size",
+        status: "warning",
+        message: expect.stringContaining("src/controllers/users.ts"),
+      });
+
+      // Matches standalone checkArchitectureBoundaries and checkCodeSize results
+      const standaloneBoundaries = await checkArchitectureBoundaries(dir);
+      const standaloneSize = await checkCodeSize(dir, { maxFileLines: 10 });
+      expect(boundaries).toEqual(standaloneBoundaries);
+      expect(size).toEqual(standaloneSize);
     } finally {
       await rmTemp(dir);
     }

@@ -80,6 +80,8 @@ import {
   GetReadyTasksOutput,
   LoadSkillInput,
   LoadSkillOutput,
+  ReadSymbolInput,
+  ReadSymbolOutput,
   SaveRepoSkillInput,
   SaveRepoSkillOutput,
   WorktreeStatusInput,
@@ -287,6 +289,11 @@ export const MCP_TOOLS = {
     "List indexed repo files by path prefix, glob/substring pattern, or extension with symbol counts.",
     FindFilesInput,
     FindFilesOutput,
+  ),
+  read_symbol: tool(
+    "Read one indexed symbol body plus optional leading imports within a strict byte/line cap.",
+    ReadSymbolInput,
+    ReadSymbolOutput,
   ),
   worktree_status: tool(
     "Read-only snapshot of local git worktrees, dirty/ahead counts, active task leases, and file overlaps.",

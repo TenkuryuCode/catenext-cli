@@ -24,14 +24,14 @@ import { friendly, PLATFORM_OPT, type PlatformOptions } from "./shared.js";
 export function registerSkillCommands(program: Command) {
   const skill = program
     .command("skill")
-    .description("Kelola skill repo Markdown di .catenext/skills dan temukan skill native");
+    .description("Manage Markdown repo skills in .catenext/skills and discover native skills");
 
   skill
     .command("list")
-    .description("Daftar skill valid di repo dan katalog skill native terpasang")
+    .description("List valid repo skills and installed native skill catalog")
     .option(...PLATFORM_OPT)
-    .option("--user-skills", "Sertakan penemuan read-only skill global pengguna")
-    .option("--json", "Keluaran JSON")
+    .option("--user-skills", "Include read-only user-global skill discovery")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean; userSkills?: boolean } & PlatformOptions) =>
       friendly(async () =>
         skillList((await findProjectRoot()) ?? process.cwd(), {
@@ -44,11 +44,11 @@ export function registerSkillCommands(program: Command) {
 
   skill
     .command("create")
-    .description("Buat skill baru (gagal bila nama sudah dipakai)")
-    .argument("<name>", "Nama skill, mis. api-style")
-    .requiredOption("--when-to-use <text>", "Kapan agen harus memuat skill ini")
-    .requiredOption("--file <path>", "File Markdown isi skill (tanpa frontmatter)")
-    .option("--json", "Keluaran JSON")
+    .description("Create a new skill (fails if name already exists)")
+    .argument("<name>", "Skill name, e.g. api-style")
+    .requiredOption("--when-to-use <text>", "When agents should load this skill")
+    .requiredOption("--file <path>", "Markdown skill body file (without frontmatter)")
+    .option("--json", "JSON output")
     .action((name: string, opts: { whenToUse: string; file: string; json?: boolean }) =>
       friendly(async () =>
         skillCreate(await requireRoot(), name, {
@@ -61,11 +61,11 @@ export function registerSkillCommands(program: Command) {
 
   skill
     .command("set")
-    .description("Buat atau perbarui skill (field yang tidak diisi dipertahankan)")
+    .description("Create or update a skill (omitted fields are preserved)")
     .argument("<name>")
-    .option("--when-to-use <text>", "Perbarui petunjuk kapan memuat skill")
-    .option("--file <path>", "File Markdown isi skill baru")
-    .option("--json", "Keluaran JSON")
+    .option("--when-to-use <text>", "Update when-to-use guidance")
+    .option("--file <path>", "New Markdown skill body file")
+    .option("--json", "JSON output")
     .action((name: string, opts: { whenToUse?: string; file?: string; json?: boolean }) =>
       friendly(async () =>
         skillSet(await requireRoot(), name, {
@@ -78,31 +78,27 @@ export function registerSkillCommands(program: Command) {
 
   skill
     .command("remove")
-    .description("Hapus file skill dari .catenext/skills")
+    .description("Remove skill file from .catenext/skills")
     .argument("<name>")
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((name: string, opts: { json?: boolean }) =>
       friendly(async () => skillRemove(await requireRoot(), name, { json: opts.json })),
     );
 
   skill
     .command("load")
-    .description("Baca skill dari katalog lokal atau revisi Git (.catenext/skills)")
+    .description("Read skill from local catalog or Git revision (.catenext/skills)")
     .argument("<name>")
-    .option("--revision <sha>", "SHA commit Git untuk paritas lintas perangkat")
-    .option(
-      "--source <id>",
-      "Pilih source_id spesifik bila ada kolisi nama skill",
-      (val: string) => {
-        const parsed = SkillSourceIdSchema.safeParse(val.trim());
-        if (!parsed.success) {
-          throw new InvalidArgumentError(`source_id tidak valid: ${JSON.stringify(val)}.`);
-        }
-        return parsed.data;
-      },
-    )
+    .option("--revision <sha>", "Git commit SHA for cross-device parity")
+    .option("--source <id>", "Select specific source_id on skill name collision", (val: string) => {
+      const parsed = SkillSourceIdSchema.safeParse(val.trim());
+      if (!parsed.success) {
+        throw new InvalidArgumentError(`source_id tidak valid: ${JSON.stringify(val)}.`);
+      }
+      return parsed.data;
+    })
     .option(...PLATFORM_OPT)
-    .option("--user-skills", "Izinkan memuat dari sumber skill global pengguna")
+    .option("--user-skills", "Allow loading from user-global skill sources")
     .option("--json")
     .action(
       (
@@ -137,13 +133,13 @@ export function registerSkillCommands(program: Command) {
 
   const templateCmd = program
     .command("template")
-    .description("Ekspor/impor bundle persona + skill repo lintas proyek (disensor secret)");
+    .description("Export/import persona + repo skill bundles across projects (secrets redacted)");
 
   templateCmd
     .command("export")
-    .description("Ekspor personas + skill repo ke JSON (secret di-scrub)")
-    .option("-o, --out <file>", "Tulis ke file (default: stdout)")
-    .option("--json", "Alias stdout JSON (sama seperti tanpa -o)")
+    .description("Export personas + repo skills to JSON (secrets scrubbed)")
+    .option("-o, --out <file>", "Write to file (default: stdout)")
+    .option("--json", "JSON stdout alias (same as omitting -o)")
     .action((opts: { out?: string; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot();
@@ -164,12 +160,12 @@ export function registerSkillCommands(program: Command) {
 
   templateCmd
     .command("import")
-    .description("Impor bundle persona + skill (scrub ulang; upsert)")
-    .argument("<file>", "Path JSON bundle (atau - untuk stdin)")
-    .option("--personas-only", "Hanya impor personas")
-    .option("--skills-only", "Hanya impor skills")
-    .option("--dry-run", "Tampilkan ringkasan tanpa menulis")
-    .option("--json", "Keluaran JSON")
+    .description("Import persona + skill bundle (re-scrubbed; upsert)")
+    .argument("<file>", "Bundle JSON path (or - for stdin)")
+    .option("--personas-only", "Import personas only")
+    .option("--skills-only", "Import skills only")
+    .option("--dry-run", "Show summary without writing")
+    .option("--json", "JSON output")
     .action(
       (
         file: string,

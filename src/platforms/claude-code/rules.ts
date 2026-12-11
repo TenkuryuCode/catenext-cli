@@ -73,7 +73,7 @@ export const CLAUDE_SERVER_RULES: Readonly<Record<McpServerKey, ServerRules>> = 
 /** Local `enabledMcpjsonServers` values. */
 export const CLAUDE_ENABLED_SERVERS: readonly string[] = [...CLAUDE_MCP_SERVERS];
 
-/** Local `permissions.allow` (catenext 15 + catenext-worker 14). */
+/** Local `permissions.allow` (catenext 18 + catenext-worker 17). */
 export const CLAUDE_ALLOW_RULES: readonly string[] = CLAUDE_MCP_SERVERS.flatMap(
   (server) => CLAUDE_SERVER_RULES[server].allow,
 );
@@ -125,7 +125,11 @@ export const MCP_DENY: readonly string[] = MCP_TOOL_NAMES.filter((tool) => !isRe
   (tool) => mcpRule(MCP_SERVER_KEYS.orchestrator, tool),
 );
 
-/** Extra built-in tools denied to read-only personas (architect, reviewer, scribe). */
+/**
+ * Extra built-in tools denied to read-only personas (architect, reviewer, scribe, docs).
+ * Scribe persists managed docs via `save_document` (never direct Edit/Write); Bash remains
+ * available for read-only verification commands per `claude-rules.test.ts`.
+ */
 export const READ_ONLY_PERSONA_DENY: readonly string[] = ["Edit", "Write", "NotebookEdit"];
 
 /** `disallowedTools` for a persona stub. */

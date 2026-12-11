@@ -117,6 +117,7 @@ export const ClaimContextPackSchema = z.object({
   doc_hints: z.array(ClaimDocHintSchema).max(5).optional(),
   graph_slice: z.array(ClaimGraphFileSchema).optional(),
   test_files: z.array(z.string()).max(10).optional(),
+  symbol_diff: z.array(z.string().max(160)).max(20).optional(),
   /** Set when optional context was dropped or shortened to fit the byte budget. */
   truncated: z.literal(true).optional(),
 });

@@ -169,6 +169,17 @@ Approving a task card (`1`) **never** automatically pushes, merges, tags, or pub
 
 Existing projects keep their configured mode when upgraded. `init` and `sync` do not switch a project's isolation mode implicitly.
 
+### When to stay on `inplace` vs switch to `epic` / `task` (worktree)
+
+Even when `scope_files` are 100% disjoint, parallel `inplace` tasks share the same root directory. Use this quick rule of thumb:
+
+| Scenario | Recommended isolation | Why |
+| --- | --- | --- |
+| Solo or 2 fast, disjoint source/test edits with isolated unit tests | **`inplace`** (`max_parallel: 2`) | Zero extra disk usage or `node_modules` installs; fast staging on `catenext/epic/<id>/integration`. |
+| Parallel tasks that install packages (`pnpm install` / lockfiles) or run full builds writing to shared `dist/` / `.next` / TypeScript caches | **`epic`** or **`task`** (worktree) | Separate directories prevent lockfile races and build-artifact collisions. |
+| Parallel tasks hitting the same local test DB file or fixed localhost port | **`task`** worktree (or `inplace` with `max_parallel: 1`) | Avoids database lock contention and port conflicts during concurrent test runs. |
+| Running two independent epics at the same time | **`epic`** (worktree) | `inplace` scopes parallel work to one active epic at a time. |
+
 Inspect active checkouts read-only at any time:
 
 ```bash
@@ -178,8 +189,9 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean & monitoring (`v0.26.5`)
+## 5. Keeping context lean & monitoring (`v0.26.6`)
 
+- **Token intelligence & parallel `inplace` safety (`v0.26.6`):** use `read_symbol` to read a single function/class instead of whole files, rely on automatic compact `symbol_diff` summaries (`<300` tokens) in dependent `context_pack` payloads and smart failing verify log truncation (`truncateVerifyOutput`), and let parallel `inplace` claims automatically guard against conflicting `verify_command`s (blocking package installs / DB migrations, warning on unscoped full suites).
 - **Dynamic MCP roots, flexible `mcp:` config & beginner UX (`v0.26.5`):** use `--preset solo|team|strict` in `catenext start` for one-step setup with a ready-to-paste *First Task Prompt*, tune exposed MCP tools via `mcp:` in `.catenext/config.yaml` (or visually in the **Settings & Health** tab of `catenext ui`), add custom repo prompts in `.catenext/prompts/*.md` with `completion/complete`, and let MCP track workspace switches automatically via `roots/list`.
 - **Smart global agent setup & leaner prompts (`v0.26.4`):** when setting up Antigravity/Gemini, Claude Code, or OpenCode, Catenext checks your existing global agents first and recommends reusing them or creating new ones. On Antigravity, prompts are 51%–66% lighter (`balanced` or `lean`) and you can optionally share agents and skills globally with `--global`.
 

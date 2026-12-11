@@ -44,6 +44,7 @@ function extractCliErrorCodes(): string[] {
       : [];
 
   for (const file of [...collectSourceFiles(cliSrc), ...sharedFiles]) {
+    if (file.endsWith("/web/html.ts") || file.endsWith("\\web\\html.ts")) continue;
     const text = readFileSync(file, "utf8");
     const callPattern = /(?:fail|LocalServiceError|isolationError)\(\s*["']([a-z0-9_]+)["']/gs;
     for (const match of text.matchAll(callPattern)) {
@@ -161,8 +162,8 @@ describe("explain formatting and CLI output", () => {
   it("formats list and single entry without ANSI when color is disabled", () => {
     const noColor = createStyler({ color: false });
     const listText = formatExplainList(noColor);
-    expect(listText).toContain("Istilah Inti");
-    expect(listText).toContain("Kode Error CLI");
+    expect(listText).toContain("Core Terms");
+    expect(listText).toContain("CLI Error Codes");
     expect(listText).toContain("worktree");
     expect(listText).toContain("snapshot_changed");
 
@@ -170,17 +171,17 @@ describe("explain formatting and CLI output", () => {
     expect(entry).toBeDefined();
     if (!entry) return;
     const entryText = formatExplainEntry(entry, noColor);
-    expect(entryText).toContain("snapshot_changed [kode error]");
-    expect(entryText).toContain("Penjelasan:");
-    expect(entryText).toContain("Langkah perbaikan:");
+    expect(entryText).toContain("snapshot_changed [error]");
+    expect(entryText).toContain("Explanation:");
+    expect(entryText).toContain("Remediation:");
 
     const notFoundText = formatExplainNotFound(
       "snapsho",
       ["snapshot", "snapshot_changed"],
       noColor,
     );
-    expect(notFoundText).toContain('Topik atau kode error "snapsho" tidak ditemukan.');
-    expect(notFoundText).toContain("Mungkin maksud Anda: snapshot, snapshot_changed");
+    expect(notFoundText).toContain('Unknown topic or error code: "snapsho".');
+    expect(notFoundText).toContain("Did you mean: snapshot, snapshot_changed");
   });
 
   it("outputs compact and pretty JSON for list, entry, and unknown topic", () => {
@@ -212,7 +213,7 @@ describe("explain formatting and CLI output", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     explainShow("leas", { color: false });
     expect(process.exitCode).toBe(1);
-    expect(String(errSpy.mock.calls[0]?.[0])).toContain("Mungkin maksud Anda:");
+    expect(String(errSpy.mock.calls[0]?.[0])).toContain("Did you mean:");
   });
 
   it("registers `explain` command on Commander program", async () => {

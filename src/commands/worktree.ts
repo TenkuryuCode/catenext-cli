@@ -35,12 +35,12 @@ function printWorktrees(entries: WorktreeEntry[], withReasons = false) {
 export function registerWorktreeCommands(program: Command) {
   const worktree = program
     .command("worktree")
-    .description("Periksa dan bersihkan checkout kerja lokal");
+    .description("Inspect and clean up local working checkouts");
 
   worktree
     .command("list")
-    .description("Lihat worktree Git beserta status lease SQLite (tanpa perubahan)")
-    .option("--json", "Keluaran JSON")
+    .description("List Git worktrees and SQLite lease status (read-only)")
+    .option("--json", "JSON output")
     .action((opts: { json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
@@ -70,12 +70,12 @@ export function registerWorktreeCommands(program: Command) {
 
   worktree
     .command("status")
-    .description("Lihat jenis checkout, lease, status dirty, dan overlap file (read-only)")
+    .description("Show checkout type, lease, dirty state, and file overlaps (read-only)")
     .option(
       "--planned",
-      "Tambahkan overlap scope_files terencana (TODO/REVISION_REQUESTED/IN_PROGRESS)",
+      "Include planned scope_files overlaps (TODO/REVISION_REQUESTED/IN_PROGRESS)",
     )
-    .option("--json", "Keluaran JSON; worktrees[].kind: epic atau task untuk checkout terkelola")
+    .option("--json", "JSON output; worktrees[].kind: epic or task for managed checkouts")
     .action((opts: { json?: boolean; planned?: boolean }) =>
       friendly(async () => {
         const cwd = process.cwd();
@@ -90,21 +90,18 @@ export function registerWorktreeCommands(program: Command) {
 
   worktree
     .command("prune")
-    .description("Pratinjau penghapusan worktree Catenext yang bersih dan tidak aktif")
-    .option("--apply", "Hapus checkout yang memenuhi syarat; branch tidak dihapus")
-    .option(
-      "--merged",
-      "Mode task: sertakan checkout bersih yang branch-nya sudah merge ke branch default",
-    )
+    .description("Preview removal of clean, inactive Catenext worktrees")
+    .option("--apply", "Remove eligible checkouts; keeps branches")
+    .option("--merged", "Task mode: include clean checkouts merged into default branch")
     .option(
       "--delete-branch",
-      "Bersama --apply: hapus branch task yang sudah merged; mode epic mempertahankan branch integrasi",
+      "With --apply: delete merged task branches; epic mode keeps integration branch",
     )
     .addHelpText(
       "after",
-      "\nMode epic: checkout idle detached; pembersihan butuh semua task DONE, handoff terintegrasi, dan checkout bersih tanpa lease. verify.integrate dijalankan bila dikonfigurasi. Hanya cleanup.after: integrate mengaktifkan pembersihan otomatis. --merged memeriksa branch default untuk mode task; mode epic memeriksa branch integrasi. Mode inplace bekerja langsung di checkout root tanpa membuat worktree terkelola.",
+      "\nEpic mode: idle checkouts are detached; pruning requires all tasks DONE, handoffs integrated, and clean checkout without lease. Runs verify.integrate if configured. Only cleanup.after: integrate enables auto-cleanup. --merged checks default branch in task mode and integration branch in epic mode. Inplace mode works directly in root checkout without managed worktrees.",
     )
-    .option("--json", "Keluaran JSON")
+    .option("--json", "JSON output")
     .action((opts: { apply?: boolean; merged?: boolean; deleteBranch?: boolean; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);

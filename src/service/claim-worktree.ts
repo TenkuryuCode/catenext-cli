@@ -57,6 +57,438 @@ type Run = (
   epic?: PreparedEpicClaim,
 ) => Promise<ClaimOut>;
 
+export type InplaceVerifyConflictSeverity = "none" | "soft" | "hard";
+export type InplaceVerifyConflictCategory = "package_install" | "db_migration" | "unscoped_verify";
+
+export interface InplaceVerifyConflictActiveTask {
+  id: string;
+  title?: string;
+  verify_command?: string;
+}
+
+export interface InplaceVerifyConflict {
+  severity: InplaceVerifyConflictSeverity;
+  category?: InplaceVerifyConflictCategory;
+  command?: string;
+  conflicting_task_id?: string;
+  reason?: string;
+  warnings: string[];
+}
+
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const PKG_INSTALL_SUBCOMMANDS = new Set([
+  "install",
+  "i",
+  "ci",
+  "add",
+  "remove",
+  "rm",
+  "uninstall",
+  "update",
+  "up",
+  "upgrade",
+  "dedupe",
+  "prune",
+]);
+const UNSCOPED_VERIFY_SCRIPTS = new Set([
+  "test",
+  "t",
+  "test:all",
+  "test:unit",
+  "test:integration",
+  "test:e2e",
+  "build",
+  "build:all",
+  "typecheck",
+  "check",
+]);
+const DB_MIGRATION_SCRIPT_RE =
+  /^(?:[\w-]+:)?(?:db:(?:push|migrate|reset|seed|drop|sync)|migrate(?::[\w-]+)?)$/i;
+const FILTER_FLAGS = new Set([
+  "--filter",
+  "-F",
+  "--workspace",
+  "--testNamePattern",
+  "--testPathPattern",
+  "--grep",
+  "-t",
+  "-g",
+  "-k",
+  "-m",
+  "--project",
+  "-p",
+  "--package",
+  "--bin",
+  "--lib",
+  "--test",
+]);
+const VALUE_FLAGS = new Set([
+  ...FILTER_FLAGS,
+  "-C",
+  "--dir",
+  "--prefix",
+  "--config",
+  "-c",
+  "--reporter",
+  "--cwd",
+  "--env",
+]);
+
+function splitShellSubcommands(command: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command.charAt(i);
+    if (quote) {
+      current += ch;
+      if (ch === quote && command[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    const next = command[i + 1];
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      if (current.trim()) parts.push(current.trim());
+      current = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n") {
+      if (current.trim()) parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function tokenizeSubcommand(subcommand: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < subcommand.length; i++) {
+    const ch = subcommand.charAt(i);
+    if (quote) {
+      if (ch === quote && subcommand[i - 1] !== "\\") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function stripLeadingEnvAndWrappers(tokens: string[]): string[] {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const token = tokens[idx] ?? "";
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      idx++;
+      continue;
+    }
+    if (token === "env" || token === "npx" || token === "pnpx" || token === "bunx") {
+      idx++;
+      while (idx < tokens.length && (tokens[idx] ?? "").startsWith("-")) {
+        idx++;
+      }
+      continue;
+    }
+    if (
+      PACKAGE_MANAGERS.has(token.toLowerCase()) &&
+      (tokens[idx + 1] === "exec" || tokens[idx + 1] === "dlx")
+    ) {
+      idx += 2;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(idx);
+}
+
+function parseArgsForTargets(args: string[]): { hasFilter: boolean; positionals: string[] } {
+  let hasFilter = false;
+  const positionals: string[] = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-")) {
+      const [flag] = arg.split("=");
+      if (flag && FILTER_FLAGS.has(flag)) hasFilter = true;
+      if (flag && !arg.includes("=") && VALUE_FLAGS.has(flag)) {
+        i++;
+      }
+      continue;
+    }
+    if (afterDoubleDash && arg.startsWith("-")) {
+      const [flag] = arg.split("=");
+      if (flag && FILTER_FLAGS.has(flag)) hasFilter = true;
+      if (flag && !arg.includes("=") && VALUE_FLAGS.has(flag)) {
+        i++;
+      }
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return { hasFilter, positionals };
+}
+
+function classifySubcommand(
+  subcommand: string,
+): { severity: "hard" | "soft"; category: InplaceVerifyConflictCategory } | undefined {
+  const rawTokens = tokenizeSubcommand(subcommand);
+  const tokens = stripLeadingEnvAndWrappers(rawTokens);
+  if (tokens.length === 0) return undefined;
+
+  const bin = (tokens[0] ?? "").toLowerCase();
+  const rest = tokens.slice(1);
+  const normalized = tokens.join(" ").toLowerCase();
+
+  // Hard-conflict DB migration CLIs
+  if (
+    bin === "prisma" &&
+    (rest[0]?.toLowerCase() === "migrate" ||
+      (rest[0]?.toLowerCase() === "db" &&
+        ["push", "seed", "reset", "execute"].includes(rest[1]?.toLowerCase() ?? "")))
+  ) {
+    return { severity: "hard", category: "db_migration" };
+  }
+  if (
+    bin === "drizzle-kit" &&
+    ["push", "migrate", "drop", "up"].includes(rest[0]?.toLowerCase() ?? "")
+  ) {
+    return { severity: "hard", category: "db_migration" };
+  }
+  if (
+    /\b(?:knex\s+migrate|typeorm\s+migration:(?:run|revert)|sequelize(?:-cli)?\s+db:(?:migrate|seed|drop|create)|alembic\s+(?:upgrade|downgrade)|manage\.py\s+migrate|(?:rails|rake)\s+db:(?:migrate|reset|setup|drop|seed)|supabase\s+db\s+(?:push|reset)|flyway\s+migrate|liquibase\s+update|goose\s+(?:up|down|reset)|sqlx\s+migrate)\b/.test(
+      normalized,
+    )
+  ) {
+    return { severity: "hard", category: "db_migration" };
+  }
+
+  // Hard-conflict non-JS package managers
+  if (
+    /\b(?:pip3?\s+(?:install|uninstall)|poetry\s+(?:install|add|remove|update|lock)|uv\s+(?:sync|add|remove|lock|pip\s+install)|bundle\s+(?:install|update)|composer\s+(?:install|update|require|remove)|go\s+mod\s+(?:tidy|download)|cargo\s+(?:update|add|remove))\b/.test(
+      normalized,
+    )
+  ) {
+    return { severity: "hard", category: "package_install" };
+  }
+
+  // JS/TS package managers (pnpm, npm, yarn, bun)
+  if (PACKAGE_MANAGERS.has(bin)) {
+    let hasFilter = false;
+    let subIdx = 0;
+    while (subIdx < rest.length) {
+      const arg = rest[subIdx] ?? "";
+      if (!arg.startsWith("-")) break;
+      const [flag] = arg.split("=");
+      if (flag && FILTER_FLAGS.has(flag)) hasFilter = true;
+      if (flag && !arg.includes("=") && VALUE_FLAGS.has(flag)) {
+        subIdx += 2;
+      } else {
+        subIdx++;
+      }
+    }
+    const firstCmd = rest[subIdx]?.toLowerCase();
+    if (!firstCmd) {
+      return bin === "yarn" ? { severity: "hard", category: "package_install" } : undefined;
+    }
+    if (PKG_INSTALL_SUBCOMMANDS.has(firstCmd)) {
+      return { severity: "hard", category: "package_install" };
+    }
+    if (firstCmd === "audit" && rest[subIdx + 1]?.toLowerCase() === "fix") {
+      return { severity: "hard", category: "package_install" };
+    }
+
+    const isRun = firstCmd === "run";
+    const scriptName = isRun ? rest[subIdx + 1]?.toLowerCase() : firstCmd;
+    const scriptArgs = isRun ? rest.slice(subIdx + 2) : rest.slice(subIdx + 1);
+    if (!scriptName) return undefined;
+
+    if (DB_MIGRATION_SCRIPT_RE.test(scriptName)) {
+      return { severity: "hard", category: "db_migration" };
+    }
+    if (UNSCOPED_VERIFY_SCRIPTS.has(scriptName)) {
+      const parsed = parseArgsForTargets(scriptArgs);
+      if (!hasFilter && !parsed.hasFilter && parsed.positionals.length === 0) {
+        return { severity: "soft", category: "unscoped_verify" };
+      }
+    }
+    return undefined;
+  }
+
+  // Direct test/build runners
+  if (bin === "vitest") {
+    const args = rest[0]?.toLowerCase() === "run" ? rest.slice(1) : rest;
+    const parsed = parseArgsForTargets(args);
+    if (!parsed.hasFilter && parsed.positionals.length === 0) {
+      return { severity: "soft", category: "unscoped_verify" };
+    }
+    return undefined;
+  }
+  if (bin === "jest" || bin === "pytest" || bin === "mocha" || bin === "tsc") {
+    const parsed = parseArgsForTargets(rest);
+    if (!parsed.hasFilter && parsed.positionals.length === 0) {
+      return { severity: "soft", category: "unscoped_verify" };
+    }
+    return undefined;
+  }
+  if (bin === "turbo" && rest[0]?.toLowerCase() === "run") {
+    const parsed = parseArgsForTargets(rest.slice(2));
+    if (!parsed.hasFilter) {
+      return { severity: "soft", category: "unscoped_verify" };
+    }
+    return undefined;
+  }
+  if (
+    bin === "cargo" &&
+    (rest[0]?.toLowerCase() === "test" || rest[0]?.toLowerCase() === "build")
+  ) {
+    const parsed = parseArgsForTargets(rest.slice(1));
+    if (!parsed.hasFilter && parsed.positionals.length === 0) {
+      return { severity: "soft", category: "unscoped_verify" };
+    }
+    return undefined;
+  }
+  if (bin === "go" && rest[0]?.toLowerCase() === "test") {
+    const parsed = parseArgsForTargets(rest.slice(1));
+    const unscopedPos =
+      parsed.positionals.length === 0 || parsed.positionals.every((p) => p === "./...");
+    if (!parsed.hasFilter && unscopedPos) {
+      return { severity: "soft", category: "unscoped_verify" };
+    }
+    return undefined;
+  }
+
+  return undefined;
+}
+
+function classifyVerifyCommand(
+  command: string | undefined,
+): { severity: "hard" | "soft"; category: InplaceVerifyConflictCategory } | undefined {
+  if (!command?.trim()) return undefined;
+  let soft: { severity: "soft"; category: InplaceVerifyConflictCategory } | undefined;
+  for (const sub of splitShellSubcommands(command)) {
+    const match = classifySubcommand(sub);
+    if (!match) continue;
+    if (match.severity === "hard") return match;
+    soft ??= { severity: "soft", category: match.category };
+  }
+  return soft;
+}
+
+/**
+ * Classify shared-resource conflicts for parallel `isolation.mode: inplace` claims.
+ * - Hard conflicts: package installs/lockfile mutations and DB migrations.
+ * - Soft warnings: unscoped full test/build suites without a specific file/filter target.
+ */
+export function detectInplaceVerifyConflict(
+  candidateCmd: string | undefined,
+  activeTasks: readonly InplaceVerifyConflictActiveTask[],
+): InplaceVerifyConflict {
+  const firstActive = activeTasks[0];
+  if (!firstActive) return { severity: "none", warnings: [] };
+
+  const candidateMatch = classifyVerifyCommand(candidateCmd);
+  if (candidateMatch?.severity === "hard") {
+    const trimmed = candidateCmd?.trim() ?? "";
+    const label =
+      candidateMatch.category === "db_migration"
+        ? "DB migration / schema mutation"
+        : "package install / lockfile mutation";
+    return {
+      severity: "hard",
+      category: candidateMatch.category,
+      command: trimmed,
+      conflicting_task_id: firstActive.id,
+      reason: `Parallel inplace verify_command conflict (${label}): "${trimmed}" mutates shared workspace state while task ${firstActive.id} is active. Switch to isolation.mode: epic (worktree isolation) or run sequentially.`,
+      warnings: [],
+    };
+  }
+
+  for (const active of activeTasks) {
+    const activeMatch = classifyVerifyCommand(active.verify_command);
+    if (activeMatch?.severity === "hard") {
+      const trimmed = active.verify_command?.trim() ?? "";
+      const label =
+        activeMatch.category === "db_migration"
+          ? "DB migration / schema mutation"
+          : "package install / lockfile mutation";
+      return {
+        severity: "hard",
+        category: activeMatch.category,
+        command: trimmed,
+        conflicting_task_id: active.id,
+        reason: `Parallel inplace verify_command conflict (${label}): active task ${active.id} runs "${trimmed}" which mutates shared workspace state. Switch to isolation.mode: epic (worktree isolation) or wait and run sequentially.`,
+        warnings: [],
+      };
+    }
+  }
+
+  const warnings: string[] = [];
+  let softCommand: string | undefined;
+  let softTaskId: string | undefined;
+
+  if (candidateMatch?.severity === "soft") {
+    const trimmed = candidateCmd?.trim() ?? "";
+    softCommand = trimmed;
+    softTaskId = firstActive.id;
+    warnings.push(
+      `Parallel inplace verify_command warning: "${trimmed}" runs an unscoped full test/build suite alongside active task(s). Prefer a targeted test command (specific file or --filter) or switch to isolation.mode: epic for worktree isolation.`,
+    );
+  }
+
+  for (const active of activeTasks) {
+    const activeMatch = classifyVerifyCommand(active.verify_command);
+    if (activeMatch?.severity === "soft") {
+      const trimmed = active.verify_command?.trim() ?? "";
+      softCommand ??= trimmed;
+      softTaskId ??= active.id;
+      warnings.push(
+        `Parallel inplace verify_command warning: active task ${active.id} runs unscoped "${trimmed}". Prefer targeted test commands (specific file or --filter) or switch to isolation.mode: epic for worktree isolation.`,
+      );
+    }
+  }
+
+  if (warnings.length > 0) {
+    return {
+      severity: "soft",
+      category: "unscoped_verify",
+      command: softCommand,
+      conflicting_task_id: softTaskId,
+      warnings,
+    };
+  }
+
+  return { severity: "none", warnings: [] };
+}
+
 function claimState(
   ctx: ServiceContext,
   project: ReturnType<typeof loadProject>,

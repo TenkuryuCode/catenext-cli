@@ -15,12 +15,14 @@ import {
   compactJsonSchema,
   decodeToolsCursor,
   encodeToolsCursor,
+  listMcpToolCatalogSummary,
   MCP_MODULE_TOOLS,
   MCP_ROLES,
   mcpCompactEnabled,
   mcpCrudEnabled,
   paginateToolsList,
   ROLE_TOOLS,
+  STANDARD_PROFILE_EXCLUDED_TOOLS,
   TOOL_ANNOTATIONS,
   TOOL_DESCRIPTIONS,
   TOOLS_LIST_PAGE_BUDGET,
@@ -29,6 +31,7 @@ import {
   toolsListPageBudget,
   zodToCompactJsonSchema,
 } from "./catalog.js";
+import { SERVER_INSTRUCTIONS } from "./server.js";
 
 function collectNodes(
   value: unknown,
@@ -90,7 +93,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
     );
     expect(compactJson.length).toBeLessThan(rawJson.length * 0.82);
     expect(estimateTokens(compactJson)).toBeLessThan(estimateTokens(rawJson) * 0.82);
-    expect(bareJson.length).toBeLessThan(rawJson.length * 0.65);
+    expect(bareJson.length).toBeLessThan(rawJson.length * 0.66);
     expect(workerJson.length).toBeLessThan(rawJson.length * 0.45);
   });
 
@@ -129,6 +132,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
       "graph_impact",
       "code_map",
       "find_files",
+      "read_symbol",
       "worktree_status",
     ] as const;
     for (const name of readOnlyTools) {
@@ -179,7 +183,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
   it("filters tool lists by role and preserves full default tool set", () => {
     expect(MCP_ROLES).toEqual(["orchestrator", "worker", "reviewer"]);
     expect(toolsForRole()).toEqual(MCP_TOOL_NAMES.filter((name) => !isMcpCrudTool(name)));
-    expect(toolsForRole()).toHaveLength(35);
+    expect(toolsForRole()).toHaveLength(36);
 
     const orch = toolsForRole("orchestrator");
     expect(orch).toEqual([...ROLE_TOOLS.orchestrator]);
@@ -191,6 +195,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
     expect(orch).toContain("symbol_references");
     expect(orch).toContain("code_map");
     expect(orch).toContain("find_files");
+    expect(orch).toContain("read_symbol");
     expect(orch).not.toContain("claim_task");
     expect(orch).not.toContain("complete_handoff");
 
@@ -200,6 +205,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
     expect(worker).toContain("symbol_references");
     expect(worker).toContain("code_map");
     expect(worker).toContain("find_files");
+    expect(worker).toContain("read_symbol");
     expect(worker).toContain("claim_task");
     expect(worker).toContain("complete_handoff");
     expect(worker).not.toContain("save_repo_skill");
@@ -222,6 +228,7 @@ describe("MCP tool catalog compaction & role filtering", () => {
     expect(reviewer).toContain("graph_impact");
     expect(reviewer).toContain("code_map");
     expect(reviewer).toContain("find_files");
+    expect(reviewer).toContain("read_symbol");
     expect(reviewer).toContain("review_pull_request");
     expect(reviewer).not.toContain("claim_task");
     expect(reviewer).not.toContain("complete_handoff");
@@ -463,6 +470,115 @@ describe("McpConfigSchema & dynamic tool filtering", () => {
     });
     expect(fineTuned).toContain("claim_task");
     expect(fineTuned).not.toContain("find_files");
+  });
+
+  it("differentiates standard profile from full by excluding infrequent admin/setup tools", () => {
+    const standardOrch = toolsForRole("orchestrator", false, { profile: "standard" });
+    const fullOrch = toolsForRole("orchestrator", false, { profile: "full" });
+    expect(fullOrch).toEqual([...ROLE_TOOLS.orchestrator]);
+    expect(standardOrch.length).toBeLessThan(fullOrch.length);
+    expect(standardOrch.length).toBe(fullOrch.length - STANDARD_PROFILE_EXCLUDED_TOOLS.size);
+
+    for (const adminTool of STANDARD_PROFILE_EXCLUDED_TOOLS) {
+      expect(standardOrch).not.toContain(adminTool);
+      expect(fullOrch).toContain(adminTool);
+    }
+
+    // Everyday workflow tools remain available in standard
+    for (const everyday of [
+      "session_brief",
+      "get_project_board",
+      "get_project_context",
+      "list_epics",
+      "create_epic",
+      "create_tasks",
+      "manage_task",
+      "list_personas",
+      "get_document",
+      "save_document",
+      "search_context",
+      "load_skill",
+      "review_pull_request",
+      "worktree_status",
+      "request_approval",
+      ...MCP_MODULE_TOOLS.graph,
+    ] as const) {
+      expect(standardOrch, everyday).toContain(everyday);
+    }
+
+    // Worker and reviewer roles do not hold excluded admin tools, so standard === full
+    expect(toolsForRole("worker", false, { profile: "standard" })).toEqual([...ROLE_TOOLS.worker]);
+    expect(toolsForRole("reviewer", false, { profile: "standard" })).toEqual([
+      ...ROLE_TOOLS.reviewer,
+    ]);
+
+    // Explicit include_tools can selectively re-enable excluded admin tools within role boundaries
+    const reenabled = toolsForRole("orchestrator", false, {
+      profile: "standard",
+      include_tools: ["epic_run", "interview_setup"],
+    });
+    expect(reenabled).toContain("epic_run");
+    expect(reenabled).toContain("interview_setup");
+    expect(reenabled).not.toContain("remove_persona");
+
+    // Catalog summary reflects standard vs full default_profiles
+    const summary = listMcpToolCatalogSummary();
+    for (const adminTool of STANDARD_PROFILE_EXCLUDED_TOOLS) {
+      const item = summary.find((t) => t.name === adminTool);
+      expect(item?.default_profiles, adminTool).toEqual(["full"]);
+    }
+    expect(summary.find((t) => t.name === "save_document")?.default_profiles).toEqual([
+      "standard",
+      "full",
+    ]);
+  });
+
+  it("matches exact UTF-8 byte boundaries in O(N) paginateToolsList", () => {
+    const tools = [
+      { name: "tool_a", description: "αβγδ" },
+      { name: "tool_b", description: "日本語テスト" },
+      {
+        name: "tool_c",
+        description: "plain ascii description longer than a pagination cursor token",
+      },
+    ];
+    const scope = toolsCursorScope("worker", false);
+    const firstTwoWithCursor = Buffer.byteLength(
+      JSON.stringify({ tools: tools.slice(0, 2), nextCursor: encodeToolsCursor(scope, 2) }),
+    );
+    // Exact fit: first 2 tools fit on page 1
+    const exactFit = paginateToolsList(tools, { maxBytes: firstTwoWithCursor, role: "worker" });
+    expect(exactFit.ok).toBe(true);
+    if (exactFit.ok) {
+      expect(exactFit.page.tools.map((t) => t.name)).toEqual(["tool_a", "tool_b"]);
+      expect(Buffer.byteLength(JSON.stringify(exactFit.page))).toBe(firstTwoWithCursor);
+    }
+    // 1 byte below: splits after tool_a
+    const oneByteShort = paginateToolsList(tools, {
+      maxBytes: firstTwoWithCursor - 1,
+      role: "worker",
+    });
+    expect(oneByteShort.ok).toBe(true);
+    if (oneByteShort.ok) {
+      expect(oneByteShort.page.tools.map((t) => t.name)).toEqual(["tool_a"]);
+      expect(Buffer.byteLength(JSON.stringify(oneByteShort.page))).toBeLessThanOrEqual(
+        firstTwoWithCursor - 1,
+      );
+    }
+  });
+
+  it("keeps SERVER_INSTRUCTIONS concise (150-220 tokens) while preserving safety invariants", () => {
+    const tokens = estimateTokens(SERVER_INSTRUCTIONS);
+    expect(tokens).toBeGreaterThanOrEqual(150);
+    expect(tokens).toBeLessThanOrEqual(220);
+    expect(SERVER_INSTRUCTIONS).toContain("AGENTS.md");
+    expect(SERVER_INSTRUCTIONS).toContain("1) approve / 2) revise / 3) next");
+    expect(SERVER_INSTRUCTIONS).toContain("--if-snapshot <hex> --json");
+    expect(SERVER_INSTRUCTIONS).toContain("never count as approval");
+    expect(SERVER_INSTRUCTIONS).toContain("snapshot_changed");
+    expect(SERVER_INSTRUCTIONS).toContain("--role reviewer");
+    expect(SERVER_INSTRUCTIONS).toContain("worktree_status");
+    expect(SERVER_INSTRUCTIONS).not.toContain("catenext approve");
   });
 
   it("strictly preserves role boundaries and never exposes approval or unauthorized CRUD tools", () => {

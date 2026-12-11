@@ -12,35 +12,33 @@ export function registerInspectCommands(program: Command) {
   program
     .command("board")
     .option("--include-archived")
-    .option("--all", "Sertakan epic yang sudah 100% DONE")
-    .option("--verbose", "Tampilkan payload/teks lengkap (non-compact)")
-    .description(
-      "Orchestrator: papan proyek lintas repo (status berwarna, filter, --watch, langkah berikut)",
-    )
-    .option("--epic <id>", "Batasi ke satu epic")
-    .option("--task <id>", "Batasi ke satu task")
+    .option("--all", "Include 100% DONE epics")
+    .option("--verbose", "Show full payload/text (non-compact)")
+    .description("Orchestrator: cross-repo project board (status, filters, --watch, next steps)")
+    .option("--epic <id>", "Filter to one epic")
+    .option("--task <id>", "Filter to one task")
     .option(
       "--status <status>",
-      "Filter status, boleh diulang atau dipisah koma (mis. todo,needs_review)",
+      "Filter status, repeatable or comma-separated (e.g. todo,needs_review)",
       collect,
       [] as string[],
     )
     .option(
       "--persona <alias>",
-      "Filter persona (be atau @be), boleh diulang atau dipisah koma",
+      "Filter persona (be or @be), repeatable or comma-separated",
       collect,
       [] as string[],
     )
     .option(
       "--repo <name>",
-      "Filter repo target, boleh diulang atau dipisah koma",
+      "Filter target repo, repeatable or comma-separated",
       collect,
       [] as string[],
     )
-    .option("--watch", "Gambar ulang board berkala sampai Ctrl+C (--json: satu JSON per baris)")
+    .option("--watch", "Redraw board periodically until Ctrl+C (--json: one JSON per line)")
     .option(
       "--interval <ms>",
-      "Interval --watch dalam milidetik (default: 2000, minimal 250)",
+      "Watch interval in ms (default: 2000, min: 250)",
       (value: string) => {
         const n = Number(value);
         if (!Number.isFinite(n) || n < 250) {
@@ -49,20 +47,20 @@ export function registerInspectCommands(program: Command) {
         return Math.floor(n);
       },
     )
-    .option("--no-color", "Matikan warna ANSI (NO_COLOR dan non-TTY juga mematikan warna)")
-    .option("--json", "Keluaran JSON (ringkas satu baris)")
-    .option("--pretty", "Format JSON dengan indentasi (bersama --json)")
+    .option("--no-color", "Disable ANSI colors (NO_COLOR and non-TTY also disable color)")
+    .option("--json", "Compact single-line JSON output")
+    .option("--pretty", "Pretty-print JSON (with --json)")
     .addHelpText(
       "after",
       `
-Warna status: DRAFT redup, TODO biru, IN_PROGRESS cyan, NEEDS_REVIEW kuning,
-REVISION_REQUESTED magenta, BLOCKED merah, DONE hijau. Warna mati otomatis untuk
---json, NO_COLOR, FORCE_COLOR=0, TERM=dumb, atau keluaran non-TTY.
+Status colors: DRAFT dim, TODO blue, IN_PROGRESS cyan, NEEDS_REVIEW yellow,
+REVISION_REQUESTED magenta, BLOCKED red, DONE green. Disabled automatically for
+--json, NO_COLOR, FORCE_COLOR=0, TERM=dumb, or non-TTY output.
 
-Filter --persona/--repo hanya menyaring daftar task; bentuk --json tetap sama.
-Baris "Langkah berikut" menyarankan aksi berikut (persetujuan, delegasi, blocker, arsip).
+--persona/--repo only filter the task list; --json shape stays identical.
+The "Langkah berikut" line suggests upcoming actions (approval, delegation, blockers, archive).
 
-Contoh:
+Examples:
   catenext board --status todo,needs_review
   catenext board --persona be --repo api
   catenext board --watch --interval 5000`,
@@ -87,32 +85,32 @@ Contoh:
 
   program
     .command("log")
-    .description("Tampilkan riwayat audit event task lokal")
-    .argument("[task_id]", "Filter berdasarkan ID task (opsional)")
-    .option("-n, --limit <n>", "Jumlah maksimal event", Number, 20)
-    .option("--event <type>", "Filter jenis event (cocok persis)")
-    .option("--actor <actor>", "Filter pelaku (cocok persis)")
+    .description("Show local task audit event log")
+    .argument("[task_id]", "Filter by task ID (optional)")
+    .option("-n, --limit <n>", "Max events", Number, 20)
+    .option("--event <type>", "Filter event type (exact match)")
+    .option("--actor <actor>", "Filter actor (exact match)")
     .option(
       "--since <iso-or-relative>",
-      "Sejak timestamp ISO dengan zona waktu atau durasi (24h, 7d, 30m)",
+      "Since ISO timestamp with timezone or duration (24h, 7d, 30m)",
     )
-    .option("--format <table|json|csv>", "Format keluaran (default: table)")
-    .option("--json", "Keluaran JSON (alias --format json)")
+    .option("--format <table|json|csv>", "Output format (default: table)")
+    .option("--json", "JSON output (alias for --format json)")
     .action((taskId: string | undefined, opts: TaskLogOptions) =>
       friendly(async () => taskLog(await cliService(), taskId, opts)),
     );
 
   program
     .command("brief")
-    .description("Orchestrator: ringkasan sesi hemat token (ready/blocked/next ask)")
-    .option("--verbose", "Teks blocker lebih panjang")
+    .description("Orchestrator: token-efficient session summary (ready/blocked/next ask)")
+    .option("--verbose", "Longer blocker text")
     .option(
       "--test-scoped",
-      "Jalankan test_scoped di SHA handoff untuk kartu NEEDS_REVIEW dan cetak kartu approval",
+      "Run test_scoped at handoff SHA for NEEDS_REVIEW cards and print approval card",
     )
-    .option("--no-setup", "Lewati instalasi dependensi saat --test-scoped")
-    .option("--json", "Keluaran JSON (ringkas satu baris)")
-    .option("--pretty", "Format JSON dengan indentasi (bersama --json)")
+    .option("--no-setup", "Skip dependency install during --test-scoped")
+    .option("--json", "Compact single-line JSON output")
+    .option("--pretty", "Pretty-print JSON (with --json)")
     .action(
       (opts: {
         verbose?: boolean;
@@ -166,12 +164,10 @@ Contoh:
 
   program
     .command("watch")
-    .description(
-      "Monitor board, lease/worktree, persetujuan manusia, dan task_events (read-only, polling)",
-    )
+    .description("Monitor board, leases/worktrees, approvals, and task_events (read-only polling)")
     .option(
       "--interval <ms>",
-      "Interval polling dalam milidetik (default: 2000)",
+      "Polling interval in ms (default: 2000)",
       (value: string) => {
         const n = Number(value);
         if (!Number.isFinite(n) || n < 250) {
@@ -181,9 +177,9 @@ Contoh:
       },
       2000,
     )
-    .option("--once", "Cetak satu snapshot lalu keluar")
-    .option("--epic <id>", "Filter board/lease/approval/event untuk epic ini")
-    .option("--json", "Keluaran JSON")
+    .option("--once", "Print one snapshot and exit")
+    .option("--epic <id>", "Filter board/leases/approvals/events to this epic")
+    .option("--json", "JSON output")
     .action((opts: { interval: number; once?: boolean; epic?: string; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);

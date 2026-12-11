@@ -53,7 +53,7 @@ export const SYNC_RESTART_HINT =
 export function registerOpsCommands(program: Command, version: string) {
   program
     .command("verify")
-    .description("Verifikasi config, state, batas persetujuan, skill lokal, dan entri MCP")
+    .description("Verify config, state, approval gate, local skills, and MCP entries")
     .option(...PLATFORM_OPT)
     .action((opts: PlatformOptions) =>
       friendly(async () => {
@@ -66,18 +66,15 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("sync")
-    .description("Selaraskan entri MCP, .gitignore, dan petunjuk agen; periksa skill repo lokal")
+    .description("Sync MCP entries, .gitignore, agent instructions, and check local skills")
     .option(...PLATFORM_OPT)
-    .option(
-      "--user-skills",
-      "Sertakan penemuan read-only skill global pengguna untuk platform pilihan",
-    )
-    .option("--dry-run", "Tampilkan perubahan tanpa menulis ke disk")
-    .option("--fix", "Perbaiki entri MCP yang duplikat, basi (path hilang), atau file yang rusak")
-    .option("--force", "Paksa perbarui entri MCP, CATENEXT.md, pointer platform, dan stub agen")
-    .option("-y, --yes", "Terapkan tanpa konfirmasi (wajib tanpa terminal interaktif)")
-    .option("--json", "Keluaran JSON (rencana dan hasil); tanpa teks lain")
-    .option("--verbose", "Tampilkan detail tiap kolisi nama skill (default: ringkasan satu baris)")
+    .option("--user-skills", "Include read-only discovery of user-global skills")
+    .option("--dry-run", "Preview changes without writing")
+    .option("--fix", "Fix duplicate/stale MCP entries or broken files")
+    .option("--force", "Force-update MCP entries, CATENEXT.md, platform pointers, and agent stubs")
+    .option("-y, --yes", "Apply without confirmation (required in non-TTY)")
+    .option("--json", "Output JSON report only")
+    .option("--verbose", "Show details for each skill name collision")
     .addHelpText("after", NON_TTY_APPLY_HELP)
     .action(
       (
@@ -259,49 +256,41 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("remove")
-    .description("Hapus setup Catenext dari repo ini, atau hapus entri MCP platform pilihan")
+    .description("Remove Catenext setup from this repo, or selected platform MCP entries")
     .option(...PLATFORM_OPT)
-    .option("--dry-run", "Tampilkan yang akan dihapus tanpa menulis")
-    .option("-y, --yes", "Jangan minta konfirmasi")
+    .option("--dry-run", "Preview removals without writing")
+    .option("-y, --yes", "Skip confirmation")
     .action((opts: { dryRun?: boolean; yes?: boolean } & PlatformOptions) =>
       friendly(async () => {
         const root = (await findProjectRoot()) ?? process.cwd();
         const edits = await planRemove({ root, platforms: opts.platform });
         if (edits.length === 0) {
-          console.log("✓ Tidak ada jejak Catenext di repo ini.");
+          console.log("✓ No Catenext setup found in this repo.");
           return;
         }
         for (const l of summarize(edits)) console.log(l);
-        console.log("  Skill repo dan file state tetap disimpan.");
+        console.log("  Repo skills and state file are preserved.");
         if (opts.dryRun) {
-          console.log(`(dry-run) ${edits.length} file akan berubah. Tidak ada yang ditulis.`);
+          console.log(`(dry-run) ${edits.length} file(s) would change. Nothing written.`);
           return;
         }
-        if (!opts.yes && !(await confirm(`Lanjutkan di ${root}? [y/N] `))) {
-          console.log("Dibatalkan. (Tanpa terminal interaktif, pakai --yes.)");
+        if (!opts.yes && !(await confirm(`Proceed in ${root}? [y/N] `))) {
+          console.log("Cancelled. (Use --yes in non-TTY.)");
           process.exitCode = 1;
           return;
         }
         const backup = await applyFileEdits(root, edits);
         if (backup) console.log(backupNotice(backup));
-        console.log(
-          "✓ Perubahan penghapusan diterapkan. Mulai ulang klien MCP untuk memuat konfigurasi baru.",
-        );
+        console.log("✓ Removal applied. Restart your MCP client to reload config.");
       }),
     );
 
   program
     .command("doctor")
-    .description("Diagnose local Catenext setup without changing project files")
-    .option("--json", "Print a machine-readable report")
-    .option(
-      "--fix",
-      "Tighten mode on the owned, regular SQLite state file and print copy-paste fix commands",
-    )
-    .option(
-      "--deep",
-      "Also ping third-party MCP servers in .mcp.json, check hooks and AGENTS.md references",
-    )
+    .description("Diagnose local Catenext setup (read-only)")
+    .option("--json", "Output JSON report")
+    .option("--fix", "Fix permissions on SQLite state file and print fix commands")
+    .option("--deep", "Also ping third-party MCP servers in .mcp.json and check hooks/AGENTS.md")
     .action(async (opts: { json?: boolean; fix?: boolean; deep?: boolean }) => {
       const report = await runDoctor({ ...opts, version });
       console.log(opts.json ? JSON.stringify(report) : formatDoctorReport(report));
@@ -345,10 +334,10 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("backup")
-    .description("Create a consistent SQLite snapshot of local Catenext state (0600)")
+    .description("Create consistent SQLite backup of local state (0600)")
     .argument("<out>", "Output backup file path")
     .option("--force", "Overwrite existing non-empty target file")
-    .option("--json", "Print machine-readable JSON output")
+    .option("--json", "Output JSON")
     .action((out: string, opts: { force?: boolean; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
@@ -369,11 +358,11 @@ export function registerOpsCommands(program: Command, version: string) {
   program
     .command("restore")
     .description(
-      `Restore project files from a sync/init backup id (${BACKUPS_DIR}/<id>), or local Catenext SQLite state from a backup file`,
+      `Restore files from sync/init backup id (${BACKUPS_DIR}/<id>) or SQLite state from backup file`,
     )
-    .argument("<file>", "Backup id from sync/init output, or source backup SQLite file path")
-    .option("--force", "Replace existing SQLite state after saving a timestamped safety copy")
-    .option("--json", "Print machine-readable JSON output")
+    .argument("<file>", "Backup id from sync/init, or SQLite backup file path")
+    .option("--force", "Replace existing SQLite state (saves timestamped safety copy)")
+    .option("--json", "Output JSON")
     .action((file: string, opts: { force?: boolean; json?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot(true);
@@ -384,13 +373,13 @@ export function registerOpsCommands(program: Command, version: string) {
             console.log(JSON.stringify(result, null, 2));
             return;
           }
-          for (const path of result.restored) console.log(`~ dipulihkan ${path}`);
+          for (const path of result.restored) console.log(`~ restored ${path}`);
           console.log(
-            `✓ Backup ${result.id}: ${result.restored.length} file dipulihkan, ${result.unchanged.length} sudah sama.`,
+            `✓ Backup ${result.id}: ${result.restored.length} restored, ${result.unchanged.length} unchanged.`,
           );
           if (result.kept_created.length)
             console.log(
-              `  File yang dibuat oleh perubahan itu tidak dihapus: ${result.kept_created.join(", ")}`,
+              `  Files created by that change were kept: ${result.kept_created.join(", ")}`,
             );
           if (result.backup) console.log(`  ${backupNotice(result.backup)}`);
           return;
@@ -414,33 +403,29 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("mcp")
-    .description("Jalankan server MCP lokal (stdio)")
+    .description("Run local MCP server (stdio)")
     .option(
       "--allow-crud",
-      "Trust every client of this MCP instance to edit or cancel tasks and edit epics (not available for workers)",
+      "Allow MCP clients to edit/cancel tasks and edit epics (not for workers)",
     )
-    .option("--root <path>", "Root repo (default: cari .catenext/config.yaml dari folder saat ini)")
-    .option(
-      "--role <role>",
-      `Filter tool MCP per peran (${MCP_ROLES.join(" | ")})`,
-      (v: string) => {
-        const parsed = McpRoleSchema.safeParse(v.trim());
-        if (!parsed.success) {
-          throw new InvalidArgumentError(
-            `Role tidak valid: ${JSON.stringify(v)}. Pilih: ${MCP_ROLES.join(", ")}.`,
-          );
-        }
-        return parsed.data;
-      },
-    )
+    .option("--root <path>", "Project root (default: auto-detect .catenext/config.yaml)")
+    .option("--role <role>", `Filter MCP tools by role (${MCP_ROLES.join(" | ")})`, (v: string) => {
+      const parsed = McpRoleSchema.safeParse(v.trim());
+      if (!parsed.success) {
+        throw new InvalidArgumentError(
+          `Invalid role: ${JSON.stringify(v)}. Choose: ${MCP_ROLES.join(", ")}.`,
+        );
+      }
+      return parsed.data;
+    })
     .option(
       "--platform <id>",
-      `Platform IDE/CLI host (${SUPPORTED_PLATFORMS.join(" | ")})`,
+      `Host IDE/CLI platform (${SUPPORTED_PLATFORMS.join(" | ")})`,
       (v: string) => {
         const parsed = PlatformIdSchema.safeParse(v.trim());
         if (!parsed.success) {
           throw new InvalidArgumentError(
-            `Platform tidak valid: ${JSON.stringify(v)}. Pilih: ${SUPPORTED_PLATFORMS.join(", ")}.`,
+            `Invalid platform: ${JSON.stringify(v)}. Choose: ${SUPPORTED_PLATFORMS.join(", ")}.`,
           );
         }
         return parsed.data;
@@ -466,16 +451,14 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("gc")
-    .description(
-      "Tier 2 DB compaction: compact archived DONE task history, purge orphan embeddings, and VACUUM",
-    )
-    .option("--dry-run", "Preview estimated changes without modifying the database")
+    .description("Compact archived DONE task history, purge orphan embeddings, and VACUUM")
+    .option("--dry-run", "Preview changes without modifying DB")
     .option(
       "--compact-history",
       "Clear instruction/handoff/review blobs and non-milestone events on archived DONE tasks",
     )
-    .option("--json", "Print machine-readable JSON output")
-    .option("--pretty", "Format JSON output with indentation")
+    .option("--json", "Output JSON")
+    .option("--pretty", "Pretty-print JSON")
     .action(
       (opts: { dryRun?: boolean; compactHistory?: boolean; json?: boolean; pretty?: boolean }) =>
         friendly(async () => {
@@ -518,7 +501,7 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("config")
-    .description("Validasi .catenext/config.yaml di folder ini")
+    .description("Validate .catenext/config.yaml in current directory")
     .action(async () => {
       try {
         const cfg = await readConfig();

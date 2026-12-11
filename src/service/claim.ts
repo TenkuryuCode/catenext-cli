@@ -22,6 +22,7 @@ import {
   snapshotClaimContext,
 } from "./claim-context.js";
 import { claimResponse } from "./claim-response.js";
+import { detectInplaceVerifyConflict } from "./claim-worktree.js";
 import { graphRootDirs } from "./context.js";
 import {
   advance,
@@ -145,9 +146,9 @@ function assertInplaceParallelAllowed(
   wf: ClaimState,
   task: LocalTask,
   activeCoding: readonly LocalTask[],
-): void {
+): string[] {
   const firstActive = activeCoding[0];
-  if (!firstActive) return;
+  if (!firstActive) return [];
   const maxParallel = resolveMaxParallel(wf.config);
   if (activeCoding.length >= maxParallel) {
     fail(
@@ -200,6 +201,20 @@ function assertInplaceParallelAllowed(
       );
     }
   }
+  const verifyConflict = detectInplaceVerifyConflict(task.verify_command, activeCoding);
+  if (verifyConflict.severity === "hard") {
+    fail(
+      "verify_command_conflict",
+      verifyConflict.reason ??
+        "Parallel inplace verify_command conflict. Switch to isolation.mode: epic or run sequentially.",
+      {
+        task_id: verifyConflict.conflicting_task_id ?? firstActive.id,
+        category: verifyConflict.category,
+        command: verifyConflict.command,
+      },
+    );
+  }
+  return verifyConflict.warnings;
 }
 
 function assertClaimable(
@@ -494,8 +509,9 @@ export function claimTask(
     if (worktree && other.branch?.repo === wf.repo && other.branch.name === worktree.branch)
       fail("branch_busy", "Branch ini sudah direservasi oleh task lain.");
   }
+  let inplaceVerifyWarnings: string[] = [];
   if (!readOnly && isolation === "inplace" && activeInplaceCoding.length > 0) {
-    assertInplaceParallelAllowed(wf, task, activeInplaceCoding);
+    inplaceVerifyWarnings = assertInplaceParallelAllowed(wf, task, activeInplaceCoding);
   }
   if (
     !worktree &&
@@ -589,6 +605,7 @@ export function claimTask(
   if (!readOnly && isolation === "inplace" && activeInplaceCoding.length > 0) {
     warnings.push(
       `Parallel inplace claim (${activeInplaceCoding.length + 1}/${resolveMaxParallel(wf.config)}): stay within scope_files.`,
+      ...inplaceVerifyWarnings,
     );
   }
   const result = claimResponse({

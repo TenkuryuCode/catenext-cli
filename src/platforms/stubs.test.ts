@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ProjectContextSchema } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import {
   planSubagents,
@@ -12,6 +13,7 @@ import {
   SUBAGENT_MARKER,
 } from "../agents/subagents.js";
 import { applyFileEdits, planRemove } from "../init/maintenance.js";
+import { renderCodexOrchestratorToml } from "./codex.js";
 import { adel, bodyOf, IMPLEMENTER_DENY, READ_ONLY_DENY } from "./test-helpers.js";
 
 describe("subagent persona", () => {
@@ -68,7 +70,38 @@ describe("subagent persona", () => {
     );
 
     const codex = renderCodexOrchestrator(ctx);
-    expect(codex).toContain("TASK_ID/WORKTREE/GOAL/FILES/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN");
+    expect(codex).toContain(
+      "TASK_ID/WORKTREE/GOAL/FILES(scope_files)/GRAPH_HINTS(seed symbols/hops/test_files)/CONTRACTS(doc_refs/sync-board)/VERIFY/CONSTRAINTS/DONE WHEN",
+    );
+    expect(codex).toContain("Isolation: follow active mode from session_brief");
+    expect(codex).not.toContain("\nmodel =");
+
+    const codexWithModelAndIsolation = renderCodexOrchestratorToml(
+      {
+        ...ctx,
+        projectContext: ProjectContextSchema.parse({
+          schema_version: 1,
+          platforms: ["codex"],
+          work_style: "lean",
+          persona_seed: "matched",
+          stack: ["ts"],
+          isolation: { mode: "inplace", max_worktrees: 2 },
+          commands: {},
+          folder_map: [],
+          conventions: { commit: "conventional" },
+          docs_index: [],
+          confirmed: true,
+          detected_at: "2026-12-11T00:00:00.000Z",
+          fingerprint: "a".repeat(64),
+        }),
+      },
+      "ts",
+      "gpt-5",
+    );
+    expect(codexWithModelAndIsolation).toContain('model = "gpt-5"');
+    expect(codexWithModelAndIsolation).toContain("Isolation (inplace):");
+    expect(codexWithModelAndIsolation).not.toContain("Isolation (epic):");
+    expect(codexWithModelAndIsolation).not.toContain("Isolation (task):");
     expect(opencode).toContain("runtime.platform");
     expect(opencode).toContain("personas[].platform_models");
     expect(claude).toContain("runtime.platform");
@@ -80,6 +113,7 @@ describe("subagent persona", () => {
   it("enriches cursor / antigravity / codex with native conventions", () => {
     const cursor = renderSubagent(adel, { stack: ["node"], personas: [adel] }, "cursor");
     expect(cursor).toContain("model: inherit");
+    expect(cursor).not.toContain("readonly: true");
     expect(cursor).toContain(SUBAGENT_MARKER);
 
     const anti = renderSubagent(adel, { stack: ["node"], personas: [adel] }, "antigravity");
@@ -195,19 +229,28 @@ describe("subagent persona", () => {
     const ocImpl = renderSubagent(adel, ctx, "opencode");
     expect(ocImpl).toContain("mode: subagent");
     expect(ocImpl).toContain("permission:\n  edit: allow");
+    expect(ocImpl).not.toContain("bash: deny");
     expect(ocImpl).toContain(SUBAGENT_MARKER);
 
     const ocReviewer = renderSubagent(reviewer, ctx, "opencode");
     expect(ocReviewer).toContain("mode: subagent");
-    expect(ocReviewer).toContain("permission:\n  edit: deny");
+    expect(ocReviewer).toContain("permission:\n  edit: deny\n  bash: deny");
 
     const ocScribe = renderSubagent(scribe, ctx, "opencode");
     expect(ocScribe).toContain("mode: subagent");
-    expect(ocScribe).toContain("permission:\n  edit: deny");
+    expect(ocScribe).toContain("permission:\n  edit: deny\n  bash: deny");
 
     const ocOrchStub = renderOrchestratorStub(ctx, "opencode");
     expect(ocOrchStub).not.toContain("mode: subagent");
     expect(ocOrchStub).not.toContain("permission:");
+
+    // cursor read/verify readonly
+    const cursorReviewer = renderSubagent(reviewer, ctx, "cursor");
+    expect(cursorReviewer).toContain("model: inherit\nreadonly: true\n---");
+    const cursorScribe = renderSubagent(scribe, ctx, "cursor");
+    expect(cursorScribe).toContain("model: inherit\nreadonly: true\n---");
+    const cursorOrchStub = renderOrchestratorStub(ctx, "cursor");
+    expect(cursorOrchStub).not.toContain("readonly: true");
 
     // claude-code
     const ccImpl = renderSubagent(adel, ctx, "claude-code");
@@ -232,7 +275,8 @@ describe("subagent persona", () => {
     expect(vsScribe).toContain("tools: ['search', 'fetch', 'usages']");
 
     const vsOrchStub = renderOrchestratorStub(ctx, "vscode");
-    expect(vsOrchStub).not.toContain("tools:");
+    expect(vsOrchStub).toContain("tools: ['agent', 'search', 'runCommands', 'fetch', 'usages']");
+    expect(vsOrchStub).not.toContain("\nmodel:");
   });
 
   it("membuat, memperbarui, menghapus file Catenext saja, dan tidak menimpa file manusia", async () => {
