@@ -138,7 +138,7 @@ Once approved (`TODO`), the orchestrator delegates to specialists (`be`, `fe`, `
 
 #### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
 
-When a specialist finishes and attaches verification output (such as `pnpm test`), the task moves to `NEEDS_REVIEW`. Optionally run `catenext review test-scoped <task_id>` or `catenext brief --test-scoped` to re-run targeted tests at the handoff SHA on a clean worktree. The orchestrator presents an approval card with changed-file and test evidence:
+When a specialist finishes, it runs `catenext run <task_id> --lease <lease_id>` (scope check, lint, build, and the approved `verify_command`; v0.27.0) and hands off with the passing run as evidence, or attaches verification output (such as `pnpm test`) itself. The task moves to `NEEDS_REVIEW`. Optionally run `catenext review test-scoped <task_id>` or `catenext brief --test-scoped` to re-run targeted tests at the handoff SHA on a clean worktree. The orchestrator presents an approval card with changed-file and test evidence:
 
 - Reply **`1`** if it looks good.
 - Reply **`2`** with feedback if something needs fixing (revisions reuse the same task).
@@ -189,8 +189,9 @@ catenext worktree status
 
 ---
 
-## 5. Keeping context lean & monitoring (`v0.26.6`)
+## 5. Keeping context lean & monitoring (`v0.27.0`)
 
+- **One command to check a task (`v0.27.0`):** `catenext run <task_id> --lease <lease_id>` runs scope, lint, build, and the approved `verify_command`, keeps full logs in `.catenext/runs/`, and returns a compact PASS/FAIL; `catenext done` without `--verify` reuses a matching passing run as evidence.
 - **Token intelligence & parallel `inplace` safety (`v0.26.6`):** use `read_symbol` to read a single function/class instead of whole files, rely on automatic compact `symbol_diff` summaries (`<300` tokens) in dependent `context_pack` payloads and smart failing verify log truncation (`truncateVerifyOutput`), and let parallel `inplace` claims automatically guard against conflicting `verify_command`s (blocking package installs / DB migrations, warning on unscoped full suites).
 - **Dynamic MCP roots, flexible `mcp:` config & beginner UX (`v0.26.5`):** use `--preset solo|team|strict` in `catenext start` for one-step setup with a ready-to-paste *First Task Prompt*, tune exposed MCP tools via `mcp:` in `.catenext/config.yaml` (or visually in the **Settings & Health** tab of `catenext ui`), add custom repo prompts in `.catenext/prompts/*.md` with `completion/complete`, and let MCP track workspace switches automatically via `roots/list`.
 - **Smart global agent setup & leaner prompts (`v0.26.4`):** when setting up Antigravity/Gemini, Claude Code, or OpenCode, Catenext checks your existing global agents first and recommends reusing them or creating new ones. On Antigravity, prompts are 51%–66% lighter (`balanced` or `lean`) and you can optionally share agents and skills globally with `--global`.

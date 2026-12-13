@@ -92,6 +92,31 @@ export interface ApplyRepoEditsResult {
   backup: string | null;
 }
 
+/**
+ * One edit per file. Planners may agree on a file, but two different results mean that one would
+ * silently overwrite the other, so nothing is written.
+ */
+function uniqueEdits(root: string, edits: readonly FileEdit[]): FileEdit[] {
+  const byTarget = new Map<string, FileEdit>();
+  for (const edit of edits) {
+    const target = resolve(root, edit.path);
+    const first = byTarget.get(target);
+    if (!first) byTarget.set(target, edit);
+    else if (first.before !== edit.before || first.after !== edit.after) {
+      throw new ConfigError(
+        `Rencana memuat dua perubahan berbeda untuk ${edit.path}. Tidak ada file yang diubah.`,
+      );
+    }
+  }
+  return [...byTarget.values()];
+}
+
+/** File system errors (permissions, full disk) are expected here: report them without a stack. */
+function applyError(error: unknown, context: string): unknown {
+  if (!(error instanceof Error) || !("code" in error) || error instanceof ConfigError) return error;
+  return Object.assign(new ConfigError(`${context} (${error.message}).`), { cause: error });
+}
+
 export async function applyRepoEdits(
   root: string,
   edits: readonly FileEdit[],
@@ -99,7 +124,7 @@ export async function applyRepoEdits(
 ): Promise<ApplyRepoEditsResult> {
   root = resolve(root);
   const same = options.exact ? (a: string | null, b: string | null) => a === b : sameIgnoringEol;
-  const pending = edits.filter((edit) => !same(edit.before, edit.after));
+  const pending = uniqueEdits(root, edits).filter((edit) => !same(edit.before, edit.after));
   for (const edit of pending) {
     const onDisk = await readRepoFile(root, edit.path);
     if (!same(onDisk, edit.before)) {
@@ -116,7 +141,9 @@ export async function applyRepoEdits(
       if (edit.before === null) created.push(edit.path);
       else overwrite.push({ path: edit.path, target: (await repoTarget(root, edit.path)).target });
     }
-    backup = await snapshotFiles(root, overwrite, created);
+    backup = await snapshotFiles(root, overwrite, created).catch((error: unknown) => {
+      throw applyError(error, "Backup gagal dibuat; tidak ada file yang diubah");
+    });
   }
   const staged: { edit: FileEdit; target: string; mode?: number; temp?: string }[] = [];
   const cleanup = () =>
@@ -163,7 +190,7 @@ export async function applyRepoEdits(
     if (failed.length > 0) throw new RollbackError(error, failed);
     // Fully rolled back: the files are as they were, so the snapshot is redundant.
     if (backup) await discardBackup(root, backup).catch(() => undefined);
-    throw error;
+    throw applyError(error, "Perubahan gagal; semua file dikembalikan seperti semula");
   }
   await cleanup();
   return { backup };

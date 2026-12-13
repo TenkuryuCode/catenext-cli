@@ -135,6 +135,8 @@ export interface ServiceCapabilities {
   readonly allowCrud?: boolean;
   readonly embeddingClient?: EmbeddingClient;
   readonly runtime?: RuntimeContext | (() => RuntimeContext | undefined);
+  /** Preview (`--dry-run`): reads only; any database write, including a migration, is refused. */
+  readonly readOnly?: boolean;
 }
 
 export interface ServiceContext {

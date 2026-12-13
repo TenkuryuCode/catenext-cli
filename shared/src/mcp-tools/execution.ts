@@ -202,6 +202,8 @@ export const ClaimTaskOutput = z.object({
   warnings: z.array(z.string()).default([]),
   /** Detail terstruktur untuk peringatan claim (pesan yang sama juga ada di `warnings`). */
   warning_details: z.array(ClaimWarningSchema).max(5).optional(),
+  /** Check command for this task and lease. Absent for read/verify personas or without verify_command. */
+  next_step_hint: z.string().max(400).optional(),
   /** Konteks ringkas 1-shot bila include_context=true. */
   context_pack: ClaimContextPackSchema.optional(),
   /** Checkout kerja untuk claim mode worktree; `created` true bila dibuat oleh claim ini. */

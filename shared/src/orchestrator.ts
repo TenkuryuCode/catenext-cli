@@ -1,3 +1,6 @@
+import { isReadVerifyPersona } from "./persona.js";
+import { RUN_STEP } from "./prompts/run-step.js";
+
 export {
   CLI_FALLBACK_RULES,
   CORE_RULES as ORCHESTRATOR_RULES,
@@ -40,6 +43,11 @@ export function renderTaskDelegatePrompt(input: TaskDelegatePromptInput): string
   const scopeFiles = (input.scope_files ?? []).map((s) => s.trim()).filter(Boolean);
   const docRefs = (input.doc_refs ?? []).map((s) => s.trim()).filter(Boolean);
   const verifyCmd = input.verify_command?.trim() || null;
+  // Read/verify personas have no shell on some platforms, so they keep the plain handoff step.
+  const runStep =
+    verifyCmd && !isReadVerifyPersona({ alias: alias ?? "", role: input.role ?? "" })
+      ? `${RUN_STEP.replaceAll("<id>", input.taskId)} `
+      : "";
   const graphHints = input.graph_hints?.trim() || null;
 
   const lines = [
@@ -68,7 +76,7 @@ export function renderTaskDelegatePrompt(input: TaskDelegatePromptInput): string
     monorepo
       ? "3. Epic mode: claim without worktree flags. Task mode: use `--create-worktree` or `--worktree` (required in monorepo). Commit only on the task branch."
       : "3. Epic mode: claim without worktree flags. Task mode: use `--create-worktree` or `--worktree` for parallel work. Commit only on the task branch.",
-    "4. `complete_handoff` / `catenext done` → NEEDS_REVIEW. Epic integration runs only on human approval; default landing needs separate authorization.",
+    `4. ${runStep || "`complete_handoff` / `catenext done` "}→ NEEDS_REVIEW. Epic integration runs only on human approval; default landing needs separate authorization.`,
     "5. Report: status, worktree/branch, commit, PR URL if any, verify command.",
   );
 

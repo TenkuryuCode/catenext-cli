@@ -53,4 +53,35 @@ describe("sync backup and restore", () => {
     },
     slow(60_000),
   );
+
+  it(
+    "sync --yes recovers a changed CATENEXT.md with one backup, and a second sync changes nothing",
+    async () => {
+      await h.seedProject(["claude-code"]);
+      const path = join(h.root, "CATENEXT.md");
+      const flags = ["sync", "--platform", "claude-code", "--yes", "--json"];
+      h.runCli(flags);
+      const generated = await readFile(path, "utf8");
+      const backups = async () =>
+        (await readdir(join(h.root, ".catenext", "backups")).catch(() => [])).filter(
+          (name) => name !== ".gitignore",
+        );
+      const before = await backups();
+      await writeFile(path, `${generated}my line\n`, "utf8");
+
+      const first = h.runCli(flags);
+      expect(first.status, first.stderr).toBe(0);
+      expect(first.stderr).not.toContain("EEXIST");
+      const report = JSON.parse(first.stdout) as { files: { path: string }[]; backup: string };
+      expect(report.files.map((file) => file.path)).toEqual(["CATENEXT.md"]);
+      expect(await readFile(path, "utf8")).toBe(generated);
+      const after = await backups();
+      expect(after.filter((id) => !before.includes(id))).toEqual([report.backup]);
+
+      const second = JSON.parse(h.runCli(flags).stdout) as { applied: boolean; files: unknown[] };
+      expect(second).toMatchObject({ applied: false, files: [] });
+      expect(await backups()).toEqual(after);
+    },
+    slow(60_000),
+  );
 });

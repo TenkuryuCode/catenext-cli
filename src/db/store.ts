@@ -17,6 +17,7 @@ import {
   DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_STALE_LOCK_MS,
   type LockMetadata,
+  queryMigratedCopy,
   queryReadOnlyFile,
   runReadSnapshot,
   runSqlTransaction,
@@ -57,12 +58,18 @@ export interface LocalStoreOptions {
   lockTimeoutMs?: number;
   /** Age after which a lock file is considered stale even if PID is alive. Default: 30000 ms. */
   staleLockMs?: number;
+  /** Preview mode: every write (and with it every schema migration) is refused. */
+  readOnly?: boolean;
 }
+
+/** Thrown when a preview (`--dry-run`) would have to write to the database. */
+export const READ_ONLY_STORE_CODE = "preview_read_only";
 
 /** SQLite-backed project store with WAL, PID+timestamp lock recovery, and partial diff writes. */
 export class LocalStore {
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
+  private readonly readOnly: boolean;
 
   constructor(
     private readonly file: string,
@@ -70,11 +77,13 @@ export class LocalStore {
   ) {
     this.lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
     this.staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
+    this.readOnly = Boolean(options.readOnly);
   }
 
   /**
    * Execute a read-only query against SQLite without acquiring `.lock` or rewriting tables.
-   * Falls back to a locked migration pass only if an older v1 DB or legacy `state.json` needs upgrade.
+   * An older schema is read from a migrated copy, so reading never migrates the live file; the
+   * first real write does. Only a legacy `state.json` import still needs the locked write path.
    */
   async query<T>(run: (db: DatabaseSync) => Promise<T> | T): Promise<T> {
     const dir = dirname(this.file);
@@ -90,7 +99,24 @@ export class LocalStore {
 
     const res = await queryReadOnlyFile(file, run);
     if (res.ok) return res.value;
-    return await this.withWriteLock(file, async (rwDb) => await run(rwDb));
+    if (await this.needsLegacyImport(file)) {
+      return await this.withWriteLock(file, async (rwDb) => await run(rwDb));
+    }
+    return await queryMigratedCopy(file, run);
+  }
+
+  /** True when the database is still empty and a legacy `state.json` waits to be imported. */
+  private async needsLegacyImport(file: string): Promise<boolean> {
+    if (!existsSync(legacyStateJsonPath(file))) return false;
+    let db: DatabaseSync | undefined;
+    try {
+      db = openDatabaseAt(file, { readOnly: true });
+      return !dbHasProjects(db);
+    } catch {
+      return true;
+    } finally {
+      db?.close();
+    }
   }
 
   /** Inspect an existing, current SQLite DB without creating it or running migrations.
@@ -109,14 +135,24 @@ export class LocalStore {
       try {
         if (!(await assertRegularFileOrMissing(file))) return null;
         db = openDatabaseAt(file, { readOnly: true });
-        if (
-          getSchemaVersion(db) !== SCHEMA_VERSION ||
-          (!dbHasProjects(db) && existsSync(legacyStateJsonPath(file)))
-        ) {
+        const version = getSchemaVersion(db);
+        if (version > SCHEMA_VERSION) {
           throw new LocalServiceError(
             "unsupported_schema",
-            "SQLite state requires a compatible CLI and completed migrations before inspection.",
+            `Catenext SQLite schema version ${version} is newer than supported version ${SCHEMA_VERSION}. Upgrade Catenext CLI.`,
           );
+        }
+        if (!dbHasProjects(db) && existsSync(legacyStateJsonPath(file))) {
+          throw new LocalServiceError(
+            "unsupported_schema",
+            "The legacy state.json has not been imported yet. Run any normal command, such as `catenext brief`, once.",
+          );
+        }
+        if (version < SCHEMA_VERSION) {
+          db.close();
+          db = undefined;
+          // Read an older schema from a migrated copy instead of refusing or migrating the file.
+          return await queryMigratedCopy(file, run);
         }
         return await runReadSnapshot(db, run);
       } finally {
@@ -172,6 +208,12 @@ export class LocalStore {
     file: string,
     run: (db: DatabaseSync) => Promise<T> | T,
   ): Promise<T> {
+    if (this.readOnly) {
+      throw new LocalServiceError(
+        READ_ONLY_STORE_CODE,
+        "This preview does not change the Catenext database. Run the command without --dry-run to apply it.",
+      );
+    }
     return await withFileLock(`${file}.lock`, this.lockTimeoutMs, this.staleLockMs, async () => {
       let db: DatabaseSync | undefined;
       try {

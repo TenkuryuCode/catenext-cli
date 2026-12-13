@@ -14,7 +14,7 @@ export interface CheckLine {
 
 export const NEXT_FIX_TIPS: Record<NonNullable<CheckLine["fixKey"]>, string> = {
   init: "Jalankan `catenext init` (atau `catenext init --platform <id>`) bila repo ini belum disiapkan.",
-  sync: "Jalankan `catenext sync` untuk menyelaraskan entri MCP, `.gitignore`, dan blok Catenext di AGENTS.md.",
+  sync: "Jalankan `catenext sync` untuk menyelaraskan entri MCP, `.gitignore`, blok Catenext di AGENTS.md, dan pointer platform.",
   "sync-force":
     "Jalankan `catenext sync --force` untuk memperbarui CATENEXT.md, pointer entri platform, blok AGENTS.md, dan stub agen.",
   "sync-fix":

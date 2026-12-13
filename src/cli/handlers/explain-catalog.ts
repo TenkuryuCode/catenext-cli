@@ -439,6 +439,55 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     related: ["elicitation_unsupported", "approval"],
   },
   {
+    key: "verify_command_unapproved",
+    title: "verify_command_unapproved",
+    category: "error",
+    summary: "`verify_command` belum disetujui manusia dalam bentuknya saat ini.",
+    explanation:
+      "Runner task hanya menjalankan `verify_command` yang sudah disetujui. Perintah ini diubah setelah `approve_plan` terakhir, atau task belum pernah disetujui, sehingga tidak ada langkah yang dijalankan.",
+    steps: [
+      "Kembalikan task ke DRAFT lewat `manage_task` (`return_to_draft`), lalu minta manusia meninjau dan menyetujui rencana lagi.",
+      "Atau kembalikan `verify_command` ke isi yang sudah disetujui sebelum meminta persetujuan baru.",
+    ],
+    related: ["draft", "approval", "verify_command_unsupported"],
+  },
+  {
+    key: "verify_command_unsupported",
+    title: "verify_command_unsupported",
+    category: "error",
+    summary: "`verify_command` memakai sintaks shell yang tidak didukung runner.",
+    explanation:
+      "Runner menjalankan perintah tanpa shell. Yang didukung hanya perintah biasa yang digabung dengan `&&`, tanda kutip, dan `cd <dir>` relatif. Pipe, `;`, `||`, redirect, substitusi, glob tanpa kutip, dan variabel ditolak sebelum ada langkah yang dijalankan.",
+    steps: [
+      "Tulis ulang `verify_command` sebagai perintah sederhana yang digabung `&&`, atau pindahkan logika shell ke script di repo.",
+      "Minta persetujuan manusia lagi setelah `verify_command` diubah.",
+    ],
+    related: ["verify_command_unapproved"],
+  },
+  {
+    key: "aborted",
+    title: "aborted",
+    category: "error",
+    summary: "Run task dihentikan sebelum selesai.",
+    explanation:
+      "Langkah yang sedang berjalan dihentikan beserta proses anaknya. Langkah yang sudah lulus tetap tersimpan.",
+    steps: ["Lanjutkan run yang sama dengan `--resume`."],
+    related: ["verify_command_unapproved"],
+  },
+  {
+    key: "run_failed",
+    title: "run_failed",
+    category: "error",
+    summary: "`catenext run --json` berhenti karena kesalahan tak terduga.",
+    explanation:
+      "Kesalahan terjadi di luar langkah pemeriksaan, misalnya saat membaca file atau menjalankan Git. Ini bukan hasil FAIL dari sebuah langkah.",
+    steps: [
+      "Baca `error.message`, lalu jalankan `catenext doctor` bila penyebabnya belum jelas.",
+      "Lanjutkan run dengan `--resume` setelah penyebabnya diperbaiki.",
+    ],
+    related: ["aborted"],
+  },
+  {
     key: "snapshot_changed",
     title: "snapshot_changed",
     category: "error",

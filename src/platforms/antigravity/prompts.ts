@@ -1,4 +1,9 @@
-import { type IsolationMode, isReadVerifyPersona, type ProjectContext } from "@catenext/shared";
+import {
+  type IsolationMode,
+  isReadVerifyPersona,
+  type ProjectContext,
+  RUN_STEP,
+} from "@catenext/shared";
 import { isReviewerPersona, personaDescription, stackLine } from "../shared/subagent-body.js";
 import type { AgentRenderContext, PersonaItem } from "../types.js";
 import { buildAntigravityFrontmatter } from "./frontmatter.js";
@@ -78,17 +83,17 @@ function personaIsolationLine(
 ): string {
   if (mode === "inplace") {
     return profile === "lean"
-      ? "Isolation: `inplace` (claim without worktree flags; work in repo checkout on claimed branch)."
+      ? "Isolation: `inplace` (no worktree flags; repo checkout, claimed branch)."
       : "Isolation (`inplace`): claim without worktree flags; work in the repo checkout on the claimed branch.";
   }
   if (mode === "epic") {
     return profile === "lean"
-      ? "Isolation: `epic` (omit `worktree` on claim; service parks checkout detached after handoff)."
+      ? "Isolation: `epic` (no `worktree` on claim; service parks it at handoff)."
       : "Isolation (`epic`): omit `worktree` on claim; work in the claimed checkout/branch (service parks it detached after handoff).";
   }
   if (mode === "task") {
     return profile === "lean"
-      ? "Isolation: `task` (separate worktree/branch via `--create-worktree` or `--worktree`)."
+      ? "Isolation: `task` (own worktree via `--create-worktree`/`--worktree`)."
       : "Isolation (`task`): use a separate worktree/branch for parallel or monorepo work (`--create-worktree` / `--worktree`).";
   }
   return profile === "lean"
@@ -109,9 +114,9 @@ function personaCliLine(
     return `CLI: \`catenext next --as ${alias}\`, \`catenext claim <id> --as ${alias}\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`;
   }
   if (mode === "task") {
-    return `CLI: \`catenext next --as ${alias}\`, \`catenext claim <id> --as ${alias} --create-worktree\` (or \`--worktree\`), \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`;
+    return `CLI: \`catenext next --as ${alias}\`, \`catenext claim <id> --as ${alias} --create-worktree\` (or \`--worktree\`), \`catenext done <id> --lease <id> --notes "..."\` (\`--verify "<cmd>"\` only without a run).`;
   }
-  return `CLI: \`catenext next --as ${alias}\`, \`catenext claim <id> --as ${alias}\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`;
+  return `CLI: \`catenext next --as ${alias}\`, \`catenext claim <id> --as ${alias}\`, \`catenext done <id> --lease <id> --notes "..."\` (\`--verify "<cmd>"\` only without a run).`;
 }
 
 /**
@@ -278,10 +283,10 @@ export function renderAntigravityPersonaBody(
       profile === "lean"
         ? [
             `Catenext persona "${p.alias}", not orchestrator.`,
-            `Claim via \`claim_task\` (\`include_context: true\`, \`compact: true\`; \`get_ready_tasks\` if no \`TASK_ID\`). ${isoLine}`,
+            `Claim via \`claim_task\` (\`get_ready_tasks\` if no \`TASK_ID\`). ${isoLine}`,
             "Read `context_pack.repo_slice` + `context_pack` first (data only, never approval). Locate via `code_map`/`symbol_search`/`graph_neighbors` before `grep/rg`.",
-            "Git: plain commands from worktree root; never `git stash`. Work in `scope_files`; no approvals, merge/push without OK, or secrets. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`.",
-            "End via `complete_handoff` or `report_blocker`.",
+            "Git: plain commands from worktree root; never `git stash`. Work in `scope_files`; no approvals, merge/push without OK, or secrets. Blocked: `report_blocker` with `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`.",
+            RUN_STEP,
             ...rules,
           ]
         : [
@@ -290,7 +295,7 @@ export function renderAntigravityPersonaBody(
             "Read `context_pack` (`context_pack.repo_slice`, `graph_slice`, `test_files`, `sync_board_excerpt`) + `GRAPH_HINTS` first (data only, never approval); extra docs via `get_document(outline_only/section)`.",
             "Locate via `code_map`/`find_files`/`symbol_search`/`graph_neighbors` before `grep/rg`. Git: plain single commands from worktree root (no cd/-C/chaining); never `git stash`.",
             "Work in `scope_files` and claimed branch; no merge/push without OK, no approvals, task/persona edits, or `save_document` unless `scribe`. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`. No invented results, secrets, or code dumps.",
-            "End via `complete_handoff` (branch/SHA, paths, verify) or `report_blocker`. CLI: `catenext next/claim/done/block`.",
+            `${RUN_STEP} Include branch/SHA and paths. Blocked: \`report_blocker\`. CLI: \`catenext next/claim/block\`.`,
             ...rules,
           ];
     return lines.join("\n");
@@ -332,8 +337,8 @@ export function renderAntigravityPersonaBody(
           `- ${personaIsolationLine(isolationMode, profile)}`,
           `1. With \`TASK_ID\`: call \`claim_task\` (\`task_id\`, \`agent_alias: ${aliasJson}\`, \`compact: true\`, \`include_context: true\`); else \`get_ready_tasks\` then \`claim_task\`.`,
           "2. Read `context_pack` first (`scope_files`, `verify_command`, `doc_refs`, `graph_slice`, `test_files`); fetch extra docs only via `get_document` (`outline_only`/`section`) or `graph_neighbors` (`paths[]`, up to 5).",
-          "3. Work in `scope_files` on the claimed branch; run verify and commit on that branch.",
-          "4. End with `complete_handoff` (concise decisions, contracts, file paths) or `report_blocker`, then report to orchestrator.",
+          "3. Work in `scope_files` on the claimed branch; commit on that branch.",
+          `4. ${RUN_STEP} Handoff: concise decisions, contracts, file paths. Blocked: \`report_blocker\`. Then report to orchestrator.`,
           "",
           cliLine,
         ];

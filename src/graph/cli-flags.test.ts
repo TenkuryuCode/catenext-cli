@@ -615,6 +615,10 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       ]) {
         expect(text).toContain(heading);
       }
+      expect(text).toContain(`catenext run ${mainId} --lease <lease_id>`);
+      expect(text).toContain(
+        `catenext done ${mainId} --lease <lease_id> --notes "..." (tanpa --verify`,
+      );
       expect(text).toContain("src/core/db.test.ts");
       expect(text).toContain("queryDb is ready in src/core/db.ts");
       expect(text).toContain("Keep DB queries parameterized");

@@ -247,7 +247,7 @@ describe("SQLite schema migrations", () => {
       expect(result1).toEqual({
         fromVersion: 1,
         toVersion: SCHEMA_VERSION,
-        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        applied: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
       });
 
       const colsAfter = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
@@ -493,7 +493,7 @@ describe("SQLite schema migrations", () => {
       expect(res).toEqual({
         fromVersion: 6,
         toVersion: SCHEMA_VERSION,
-        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -550,6 +550,43 @@ describe("SQLite schema migrations", () => {
       expect(project.tasks.map((t) => t.id)).toEqual([taskId]);
     } finally {
       db.close();
+    }
+  });
+
+  it("migrates v16 to v17 with the same task run tables as a fresh database", () => {
+    const { projectId, taskId } = createV1Database(join(dir, "v16.sqlite"));
+    const db = new DatabaseSync(join(dir, "v16.sqlite"));
+    const fresh = new DatabaseSync(":memory:");
+    const definitions = (target: DatabaseSync) =>
+      target
+        .prepare(
+          `SELECT type, name, sql FROM sqlite_master
+           WHERE tbl_name IN ('task_run_plans', 'task_run_steps') ORDER BY type, name`,
+        )
+        .all();
+    try {
+      runSchemaMigrations(db, { targetVersion: 16 });
+      // The v2 step replays the current SCHEMA_SQL, so drop the tables to get a real v16 layout.
+      db.exec("DROP TABLE task_run_steps; DROP TABLE task_run_plans;");
+      expect(definitions(db)).toEqual([]);
+      const before = loadProject(db, projectId);
+
+      expect(runSchemaMigrations(db)).toEqual({ fromVersion: 16, toVersion: 17, applied: [17] });
+      runSchemaMigrations(fresh);
+      expect(definitions(db).length).toBeGreaterThan(2);
+      expect(definitions(db)).toEqual(definitions(fresh));
+
+      expect(loadProject(db, projectId)).toEqual(before);
+      expect(before.tasks.map((t) => t.id)).toEqual([taskId]);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+      // Replaying the step is harmless.
+      SCHEMA_MIGRATIONS.find((m) => m.version === 17)?.up(db);
+      expect(definitions(db)).toEqual(definitions(fresh));
+      expect(runSchemaMigrations(db).applied).toEqual([]);
+    } finally {
+      db.close();
+      fresh.close();
     }
   });
 
@@ -736,7 +773,7 @@ it("migrates v7 -> v8 -> v9 sequentially and upgrades an existing v8 epic_runs D
     expect(toLatest).toEqual({
       fromVersion: 9,
       toVersion: SCHEMA_VERSION,
-      applied: [10, 11, 12, 13, 14, 15, 16],
+      applied: [10, 11, 12, 13, 14, 15, 16, 17],
     });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -791,7 +828,7 @@ it(
       expect(res).toEqual({
         fromVersion: 10,
         toVersion: SCHEMA_VERSION,
-        applied: [11, 12, 13, 14, 15, 16],
+        applied: [11, 12, 13, 14, 15, 16, 17],
       });
       expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
@@ -839,7 +876,7 @@ it("migrates v11 DB missing retention columns to v12 idempotently", () => {
     expect(res).toEqual({
       fromVersion: 11,
       toVersion: SCHEMA_VERSION,
-      applied: [12, 13, 14, 15, 16],
+      applied: [12, 13, 14, 15, 16, 17],
     });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT id, summary_json, archived_at FROM epics").all()).toEqual([
@@ -894,7 +931,11 @@ it("migrates v12 to v13 idempotently, creates composite indexes, and backfills e
     );
 
     const res = runSchemaMigrations(db);
-    expect(res).toEqual({ fromVersion: 12, toVersion: SCHEMA_VERSION, applied: [13, 14, 15, 16] });
+    expect(res).toEqual({
+      fromVersion: 12,
+      toVersion: SCHEMA_VERSION,
+      applied: [13, 14, 15, 16, 17],
+    });
     expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
     const indexes = (
@@ -947,7 +988,7 @@ describe("schema v15 personas.platform_display_names_json", () => {
     expect(runSchemaMigrations(upgraded)).toEqual({
       fromVersion: 14,
       toVersion: SCHEMA_VERSION,
-      applied: [15, 16],
+      applied: [15, 16, 17],
     });
     expect(personaCols(upgraded)).toEqual(personaCols(fresh));
     expect(personaCols(fresh)).toContain("platform_display_names_json");
@@ -1024,7 +1065,7 @@ describe("schema v16 symbols_fts", () => {
         toVersion: SCHEMA_VERSION,
         applied: [],
       });
-      expect(SCHEMA_VERSION).toBe(16);
+      expect(SCHEMA_VERSION).toBe(17);
       expect(hasSymbolsFts(db)).toBe(true);
       expect(ftsCount(db)).toBe(0);
     } finally {
@@ -1041,10 +1082,10 @@ describe("schema v16 symbols_fts", () => {
 
       expect(runSchemaMigrations(db)).toEqual({
         fromVersion: 15,
-        toVersion: 16,
-        applied: [16],
+        toVersion: SCHEMA_VERSION,
+        applied: [16, 17],
       });
-      expect(getSchemaVersion(db)).toBe(16);
+      expect(getSchemaVersion(db)).toBe(SCHEMA_VERSION);
       expect(hasSymbolsFts(db)).toBe(true);
       expect(ftsCount(db)).toBe(3);
 
@@ -1076,8 +1117,8 @@ describe("schema v16 symbols_fts", () => {
       seedSymbols(db);
       runSchemaMigrations(db);
       expect(runSchemaMigrations(db)).toEqual({
-        fromVersion: 16,
-        toVersion: 16,
+        fromVersion: SCHEMA_VERSION,
+        toVersion: SCHEMA_VERSION,
         applied: [],
       });
       expect(ftsCount(db)).toBe(3);
@@ -1135,7 +1176,7 @@ describe("schema v14 graph FK indexes", () => {
       "CREATE INDEX IF NOT EXISTS idx_files_path ON files(project_id, path); CREATE INDEX IF NOT EXISTS idx_task_deps_project_task ON task_deps(project_id, task_id);",
     );
     const res = runSchemaMigrations(upgraded);
-    expect(res).toEqual({ fromVersion: 13, toVersion: SCHEMA_VERSION, applied: [14, 15, 16] });
+    expect(res).toEqual({ fromVersion: 13, toVersion: SCHEMA_VERSION, applied: [14, 15, 16, 17] });
     for (const db of [fresh, upgraded]) {
       const idx = indexSet(db);
       for (const name of GRAPH_INDEXES) {

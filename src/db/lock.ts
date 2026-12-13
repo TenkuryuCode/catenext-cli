@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, type Stats } from "node:fs";
-import { link, lstat, readFile, rmdir, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, readFile, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Win32Exec, win32PowerShellPath } from "../commands/approval-host.js";
@@ -597,6 +599,38 @@ export async function runReadSnapshot<T>(
     } catch {
       /* transaction already closed */
     }
+  }
+}
+
+/**
+ * Run a read against a migrated copy of an older (but supported) database. The live file is only
+ * opened read-only: its schema, main file and WAL stay exactly as they were, so a preview or a
+ * read-only command never locks out older CLIs. The copy lives in a private temp directory.
+ */
+export async function queryMigratedCopy<T>(
+  file: string,
+  run: (db: DatabaseSync) => Promise<T> | T,
+): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "catenext-read-"));
+  const copy = join(dir, "state.sqlite");
+  try {
+    let source: DatabaseSync | undefined;
+    try {
+      source = openDatabaseAt(file, { readOnly: true });
+      // VACUUM INTO works on a read-only connection and gives a consistent snapshot incl. WAL.
+      source.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`);
+    } finally {
+      source?.close();
+    }
+    // Migrating the private copy is not an upgrade the user has to hear about.
+    const db = openDatabaseAt(copy, { onMigrated: () => undefined });
+    try {
+      return await run(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await rmWithRetry(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

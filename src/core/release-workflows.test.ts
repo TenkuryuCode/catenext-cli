@@ -9,7 +9,9 @@ import { parse } from "yaml";
 const here = dirname(fileURLToPath(import.meta.url));
 const releasePath = join(here, "../../../../.github/workflows/release-cli.yml");
 const publishPath = join(here, "../../mirror/.github/workflows/publish.yml");
+const ciPath = join(here, "../../../../.github/workflows/ci.yml");
 const hasRelease = existsSync(releasePath);
+const hasCi = existsSync(ciPath);
 const hasPublish = existsSync(publishPath);
 
 /** Split a workflow file into `- name:`/`- run:`/`- uses:` step chunks (good enough for guards). */
@@ -150,6 +152,31 @@ describe.skipIf(!hasRelease)("release-cli.yml", () => {
   });
 });
 
+describe.skipIf(!hasCi)("ci.yml", () => {
+  const text = hasCi ? readFileSync(ciPath, "utf8") : "";
+  type CiJob = { if?: string; steps?: Array<Step & { if?: string }> };
+  const jobs = hasCi ? ((parse(text) as { jobs: Record<string, CiJob> }).jobs ?? {}) : {};
+  const FORK_GUARD =
+    "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
+
+  it("keeps fork PRs off every job and uses no secrets or pull_request_target", () => {
+    expect(Object.keys(jobs).length).toBeGreaterThan(0);
+    for (const job of Object.values(jobs)) expect(job.if).toBe(FORK_GUARD);
+    expect(text).not.toContain("pull_request_target");
+    expect(text).not.toContain("secrets.");
+  });
+
+  it("runs the task-runner suites on Windows with a timeout for slow runners", () => {
+    const step = jobs.matrix?.steps?.find(
+      (s) => s.if === "matrix.os == 'windows-latest'" && /vitest run/.test(s.run ?? ""),
+    );
+    expect(step?.run).toMatch(/--testTimeout=\d{5,}/);
+    for (const suite of ["src/task-run", "src/commands/run.test.ts", "src/db", "src/retention"]) {
+      expect(step?.run).toContain(` ${suite}`);
+    }
+  });
+});
+
 describe.skipIf(!hasPublish)("mirror publish.yml", () => {
   const text = hasPublish ? readFileSync(publishPath, "utf8") : "";
 
@@ -159,9 +186,8 @@ describe.skipIf(!hasPublish)("mirror publish.yml", () => {
     }
     expect(text).not.toMatch(/cache:\s*true/);
     expect(text).toMatch(/npm publish --provenance --access public --ignore-scripts/);
-    const withToken = steps(text).filter((step) => step.includes("secrets.NPM_TOKEN"));
-    expect(withToken).toHaveLength(1);
-    expect(withToken[0]).toContain("npm publish");
+    expect(text).not.toContain("secrets.NPM_TOKEN");
+    expect(text).not.toContain("NODE_AUTH_TOKEN");
   });
 
   it("never points git config/hooks at a device path nor sets GIT_CONFIG_GLOBAL above step level", () => {
@@ -181,8 +207,7 @@ describe.skipIf(!hasPublish)("mirror publish.yml", () => {
     const [major, minor, patch] = (pinned ?? []).slice(1).map(Number);
     expect(major).toBe(11);
     expect((minor ?? 0) * 1000 + (patch ?? 0)).toBeGreaterThanOrEqual(5 * 1000 + 1);
-    // Temporary token fallback for the first OIDC release must stay documented.
-    expect(all[publishIdx]).toContain("NODE_AUTH_TOKEN");
-    expect(text).toMatch(/validated/);
+    // Pure OIDC Trusted Publishing: no legacy NODE_AUTH_TOKEN fallback.
+    expect(all[publishIdx]).not.toContain("NODE_AUTH_TOKEN");
   });
 });

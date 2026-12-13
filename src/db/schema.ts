@@ -1,6 +1,6 @@
-/** SQLite DDL for local Catenext orchestration (schema version 16). */
+/** SQLite DDL for local Catenext orchestration (schema version 17). */
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 export const EPIC_RUNS_SQL = `
 CREATE TABLE IF NOT EXISTS epic_runs (
@@ -13,6 +13,55 @@ CREATE TABLE IF NOT EXISTS epic_runs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_epic_runs_open_repo
   ON epic_runs(project_id, repo) WHERE closed = 0;
+`;
+
+/**
+ * v17: deterministic task runs. `seq` gives a stable "latest" order (independent of clocks and
+ * VACUUM). Runs belong to a task and steps to a run, so deleting a task removes both.
+ */
+export const TASK_RUNS_SQL = `
+CREATE TABLE IF NOT EXISTS task_run_plans (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  code_fingerprint TEXT,
+  head_sha TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (project_id, run_id),
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_run_plans_task
+  ON task_run_plans(project_id, task_id, seq);
+
+CREATE TABLE IF NOT EXISTS task_run_steps (
+  project_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  origin TEXT NOT NULL DEFAULT 'default' CHECK (origin IN ('default', 'agent')),
+  spec_json TEXT NOT NULL,
+  check_spec TEXT,
+  spec_hash TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING'
+    CHECK (status IN ('PENDING', 'PASS', 'FAIL', 'SKIPPED')),
+  code_fingerprint TEXT,
+  exit_code INTEGER,
+  duration_ms INTEGER,
+  log_path TEXT,
+  error_excerpt TEXT,
+  raw_output_bytes INTEGER,
+  returned_bytes INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, run_id, step_id),
+  UNIQUE (project_id, run_id, position),
+  FOREIGN KEY (project_id, run_id)
+    REFERENCES task_run_plans(project_id, run_id) ON DELETE CASCADE
+);
 `;
 
 export const EMBEDDING_CHUNKS_SQL = `
@@ -283,5 +332,6 @@ CREATE INDEX IF NOT EXISTS idx_edges_project ON edges(project_id, kind);
 
 ${CODE_SEARCH_FILES_SQL}
 ${EPIC_RUNS_SQL}
+${TASK_RUNS_SQL}
 ${EMBEDDING_CHUNKS_SQL}
 `;

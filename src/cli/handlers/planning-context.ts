@@ -27,9 +27,14 @@ export async function requireRoot(managedWorktree = false): Promise<string> {
   return root;
 }
 
-export async function cliService(root?: string): Promise<LocalService> {
+export async function cliService(
+  root?: string,
+  options: { readOnly?: boolean } = {},
+): Promise<LocalService> {
   const repoRoot = root ?? (await requireRoot(true));
-  return new LocalService(repoRoot, await readConfig(repoRoot));
+  return new LocalService(repoRoot, await readConfig(repoRoot), "human", {
+    readOnly: options.readOnly,
+  });
 }
 
 /** Sensor secret lalu validasi ulang dengan skema yang sama seperti tool MCP. */

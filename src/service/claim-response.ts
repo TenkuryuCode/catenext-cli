@@ -56,6 +56,7 @@ export function claimResponse({
   compact,
   revision,
   warnings = [],
+  readOnly = false,
 }: {
   task: LocalTask;
   tasks: ReadonlyMap<string, LocalTask>;
@@ -65,7 +66,10 @@ export function claimResponse({
   compact: boolean;
   revision?: ClaimResult["revision"];
   warnings?: string[];
+  /** Read/verify persona: no check command, because its platform can deny shell access. */
+  readOnly?: boolean;
 }): ClaimResult {
+  const target = `${task.id} --lease ${leaseId}`;
   const normalizedWarnings = [...new Set(warnings.map((w) => w.trim()).filter(Boolean))];
   return {
     task: {
@@ -86,6 +90,11 @@ export function claimResponse({
     dependencies: claimDependencyHandoffs(task, tasks, compact),
     ...(revision ? { revision } : {}),
     warnings: normalizedWarnings,
+    ...(task.verify_command && !readOnly
+      ? {
+          next_step_hint: `Before handoff: catenext run ${target}. FAIL: fix, add --resume. PASS: catenext done ${target} --notes "..." (no --verify), or complete_handoff with "run <run_id>: N passed" as verification_command.`,
+        }
+      : {}),
   };
 }
 

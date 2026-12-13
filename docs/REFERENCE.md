@@ -122,6 +122,7 @@ After all epic work finishes, the orchestrator presents **`INTEGRATE READY`** so
 - **Local vs shared settings:** `.claude/settings.local.json` (gitignored) manages `enabledMcpjsonServers`, `permissions.allow`, and `permissions.ask` (mutating MCP tools plus `Bash(catenext task approve *)` and `Bash(catenext review approve *)`). `.claude/settings.json` manages shared `permissions.ask` (the same two Bash approve rules) and shared `permissions.deny` (`Bash(catenext epic run start *)`, `Edit(...)` on `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, `Read(**/.env.*)`).
 - **Workspace trust:** run `claude` once at the project root (terminal) or open the folder (Desktop) and accept workspace trust so `enabledMcpjsonServers` activates.
 - **Repair / upgrade:** `catenext sync --platform claude-code --fix --yes` then `catenext verify --platform claude-code`.
+- **Your own `CLAUDE.md`:** if `CLAUDE.md` already holds your text, `init`/`sync` add a small managed block (`<!-- catenext:entry:start -->` … `<!-- catenext:entry:end -->`) and keep every other line; `remove` takes only the block out.
 - **Persona boundaries:** `.claude/agents/` stubs disallow 21 non-read-only `mcp__catenext__*` tools for all personas; read-only personas (`architect`, `reviewer`, `scribe`) also disallow `Edit`, `Write`, and `NotebookEdit`.
 
 ---
@@ -163,8 +164,11 @@ cd <checkout_path>
 catenext claim <task_id> --as be --isolation task --create-worktree
 catenext claim <task_id> --as be --isolation inplace
 
-# Hand off after verification
-catenext done <task_id> --lease <lease_id> --notes "Endpoint ready" --verify "pnpm test"
+# Check, then hand off (a passing run is the verification evidence)
+catenext run <task_id> --lease <lease_id>            # scope, lint, build, verify_command
+catenext run <task_id> --lease <lease_id> --resume   # after a FAIL: fix, then continue
+catenext done <task_id> --lease <lease_id> --notes "Endpoint ready"
+# Without a claim or verify_command: --verify "pnpm test: 42 passed, 0 failed"
 
 # Worktree management
 catenext worktree list                 # read-only Git + lease inventory
@@ -183,10 +187,13 @@ catenext epic run start <epic_id>
 catenext epic run resume <epic_id>
 ```
 
+`catenext run` checks the task's `scope_files`, then runs the project `lint` and `build` commands and the approved `verify_command` without a shell (with no `verify_command`, the project `test` command; `--full` adds it). Logs are written to `.catenext/runs/<task_id>/<run_id>/`; `--json` prints one line, errors too. Exit code is `0` only for PASS. `--resume` reuses steps that passed on identical code (content fingerprint). An agent holding the lease may add steps with `--add-step` (only the named commands `build`, `lint`, `test`, `test_scoped`, or `file_exists`) and remove them with `--remove-step`; the reviewer sees removed steps. `catenext done` without `--verify` uses the latest run that fully passed on the same code and steps, and keeps earlier step failures visible in the evidence.
+
 Common issues:
 
 | Issue | Solution |
 | --- | --- |
+| `catenext run` fails with `verify_command_unapproved` | The `verify_command` has no human approval in its current form (the task is still `DRAFT`, or `verify_command` changed after approval). Return the task to `DRAFT`, get the plan approved again, then claim and run again |
 | Task does not appear in `catenext next` | Ensure the plan is approved (`DRAFT → TODO`), all `depends_on` tasks are `DONE`, and `--as <persona>` matches |
 | Parallel conflict / `repo_busy` | Epic mode: wait for the current epic task to hand off. Task mode: pass `--create-worktree` or `--worktree` for a separate checkout |
 | Approve rejected (`snapshot_changed` / `invalid_transition`) | Task mutated since rendering or status changed. Inspect the latest card in `catenext brief` and re-confirm |
@@ -214,7 +221,7 @@ catenext benchmark [--iterations 3] [--root <path>] [--json] [--pretty] [--save 
 
 # Two-tier retention for long-lived repos
 catenext epic archive --done [--keep 3] [--dry-run]
-catenext gc [--dry-run] [--compact-history]
+catenext gc [--dry-run] [--compact-history]   # also removes old task run logs
 
 # Consistent SQLite backup & restore (mode 0600)
 catenext backup ./catenext-backup.sqlite
@@ -224,7 +231,7 @@ catenext restore ./catenext-backup.sqlite --force
 **Retention tiers:**
 
 - **Tier 1 — `catenext epic archive --done`:** soft-archives 100%-`DONE` epics while keeping the **3 newest DONE epics** by default (`--keep <n>` or `retention.keep_recent_done_epics`). Nothing is deleted; restore anytime with `catenext epic restore <id>`. Preview with `--dry-run`.
-- **Tier 2 — `catenext gc`:** compacts database history. `--compact-history` clears instruction/handoff/review blobs and non-milestone events on archived `DONE` tasks, purges orphan embeddings, and runs `VACUUM`. Always preview with `--dry-run` first.
+- **Tier 2 — `catenext gc`:** compacts database history. `--compact-history` clears instruction/handoff/review blobs and non-milestone events on archived `DONE` tasks, purges orphan embeddings, and runs `VACUUM`. It also removes task run logs (`.catenext/runs/`) with their rows: all runs of `DONE`, archived and cancelled tasks, and for other tasks runs beyond the latest 3 or older than 7 days (the latest run stays for `--resume`). Always preview with `--dry-run` first.
 
 ---
 
@@ -308,12 +315,13 @@ catenext template import team.json [--dry-run] [--personas-only] [--skills-only]
 | --- | --- |
 | `.catenext/config.yaml` | Project, repo, layout, isolation, `state_file`, `embeddings`, and `retention` settings |
 | `.catenext/init-answers.yaml` | Confirmed v1 setup answers (optional; created on first confirmed wizard apply) |
-| `.catenext/catenext.sqlite` | Tasks, handoffs, personas, docs, code graph (schema v16), `symbols_fts`, FTS5, `epic_summary_fts`, `embedding_chunks`, `epic_runs` |
+| `.catenext/catenext.sqlite` | Tasks, handoffs, personas, docs, code graph (schema v17), `symbols_fts`, FTS5, `epic_summary_fts`, `embedding_chunks`, `epic_runs`, `task_run_plans`, `task_run_steps` |
+| `.catenext/runs/` | `catenext run` step logs and `meta.json` (gitignored; cleaned by `catenext gc`) |
 | `.catenext/skills/` | Project Markdown skills |
 | `.catenext/cache/` | Session & local search index caches |
 | `CATENEXT.md` / `AGENTS.md` | Master prompt & orchestrator rules |
 
-Never commit `.catenext/catenext.sqlite` or `.catenext/cache/` (`catenext init` adds them to `.gitignore`). Avoid hand-editing `.catenext/config.yaml` or IDE MCP files; use `catenext init` / `catenext sync`, and validate with `catenext config`.
+Never commit `.catenext/catenext.sqlite`, `.catenext/cache/`, or `.catenext/runs/` (`catenext init` adds them to `.gitignore`). Avoid hand-editing `.catenext/config.yaml` or IDE MCP files; use `catenext init` / `catenext sync`, and validate with `catenext config`.
 
 Full `.catenext/config.yaml` example:
 
@@ -364,7 +372,8 @@ overrides:                # optional
 | `board` | `get_project_board` | Active-first task board (`--status`, `--persona`, `--repo`, `--watch`, `--all`, `--verbose`, `--no-color`, `--pretty`) |
 | `watch` / `ui` | - | Read-only terminal monitor (`watch`) & local web dashboard (`ui`) |
 | `explain [topic]` | - | Explain CLI error codes and core Catenext terms (`-l/--list`, `--json`, `--pretty`) |
-| `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Pick up (auto-includes `context_pack`) & hand off tasks |
+| `next` / `claim` / `done` | `get_ready_tasks` / `claim_task` / `complete_handoff` | Pick up (auto-includes `context_pack`; `next_step_hint` when the task has a `verify_command`) & hand off tasks (`done` without `--verify` reuses a passing `run`) |
+| `run <task_id> [--resume] [--full] [--lease <id>] [--add-step <json>] [--remove-step <id>] [--json]` | - | Run a task's checks (scope, lint, build, `verify_command`) with logs in `.catenext/runs/` |
 | `task templates` / `task create --template <name>` / `task brief <id>` | - | Stack-aware routine task templates & ready-to-paste delegation brief |
 | `worktree list\|status\|prune` | `worktree_status` | Worktree inventory, dirty/overlap status, and cleanup |
 | `template export\|import` | - | Cross-repo persona + skill bundles (secret-scrubbed) |
@@ -399,7 +408,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your SQLite database or customized skills. Pass `--force` if stubs or pointers still look outdated. For Antigravity, pass `--global`, `--global-agents`, or `--global-skills` to optionally sync shared global agents and skills (preview with `--dry-run`). During `init`, Catenext also checks existing global agents for Antigravity/Gemini, Claude Code, and OpenCode first and recommends reusing them or creating new ones. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details through `0.26.5`.
+Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills without touching your customized skills. A newer CLI can migrate the SQLite database to a schema that older versions refuse (v0.27.0: schema 17), so run `catenext backup <file>` before upgrading and upgrade a whole team together. Pass `--force` if stubs or pointers still look outdated; a `CLAUDE.md` you wrote yourself keeps its content and gets a small managed block. For Antigravity, pass `--global`, `--global-agents`, or `--global-skills` to optionally sync shared global agents and skills (preview with `--dry-run`). During `init`, Catenext also checks existing global agents for Antigravity/Gemini, Claude Code, and OpenCode first and recommends reusing them or creating new ones. See [Upgrade Guide (UPGRADE.md)](UPGRADE.md) for version-by-version details and the v0.27.0 upgrade warnings.
 
 ---
 
@@ -410,6 +419,7 @@ Then restart your IDE/AI app. `sync` updates MCP entries, pointers, `AGENTS.md`/
 - Optional: [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) for faster scans; Catenext falls back to built-in search without it.
 - Enable long paths for deep worktrees: `git config --system core.longpaths true` and the `LongPathsEnabled` registry setting.
 - Restart your IDE/CLI after changing `PATH`, and trust the `catenext` MCP server when prompted.
+- `catenext run` (v0.27.0): its test suites run in CI on `windows-latest`; treat Windows as unconfirmed until that run passes.
 
 ---
 

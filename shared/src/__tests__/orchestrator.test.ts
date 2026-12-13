@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { handoffVerifyEvidenceIssue } from "../handoff.js";
 import {
   CLI_FALLBACK_RULES,
   ORCHESTRATOR_RULES,
   renderTaskDelegatePrompt,
 } from "../orchestrator.js";
 import { CORE_RULES, renderCore } from "../prompts/core.js";
+import { renderPersonaStub } from "../prompts/persona-slice.js";
+import { RUN_STEP } from "../prompts/run-step.js";
 
 describe("renderTaskDelegatePrompt", () => {
   it("menyusun prompt delegasi dengan persona, repo, dan worktree monorepo", () => {
@@ -120,5 +124,60 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
     expect(text).not.toContain("--watch");
     expect(text).not.toContain("--bell");
     expect(text).not.toMatch(/human-terminal queue|human's terminal|own terminal/);
+  });
+});
+
+describe("worker path with `catenext run`", () => {
+  const runCommand = "catenext run <id> --lease <lease_id>";
+
+  it("is in the core rules and the implementer stub once, not in read/verify stubs", () => {
+    const core = renderCore();
+    expect(core.split("catenext run")).toHaveLength(2);
+    expect(core).toContain(`\`${runCommand}\``);
+    expect(core).toContain("No claim or `verify_command`: project commands");
+    expect(renderPersonaStub("be").split("catenext run")).toHaveLength(2);
+    expect(renderPersonaStub("be")).toContain(runCommand);
+    for (const mode of ["reviewer", "read-verify"] as const) {
+      expect(renderPersonaStub("arch", { mode })).not.toContain("catenext run");
+    }
+  });
+
+  it("lets the main session take a task only when the human asks, and still delegates by default", () => {
+    expect(CORE_RULES[0]).toBe(
+      "You are the **orchestrator**; delegate to personas, never use `agent_alias` yourself. Exception: for a task the human asks you to do yourself, follow the Worker path below.",
+    );
+  });
+
+  it("names evidence for complete_handoff that the handoff check accepts", () => {
+    const evidence = /`complete_handoff` with `([^`]+)`/.exec(RUN_STEP)?.[1] ?? "";
+    expect(handoffVerifyEvidenceIssue(evidence.replace("N", "4"))).toBeNull();
+  });
+
+  it("keeps the human gate byte-identical to v0.26.6", () => {
+    const core = renderCore();
+    const gate = core.slice(core.indexOf("### Human gate"), core.indexOf("\nWorker: "));
+    expect(createHash("sha256").update(gate).digest("hex")).toBe(
+      "8ac8e0c0a064a4c5460563f2bd2a5c232ca321ecb30eb564f1d3dae2535534e2",
+    );
+  });
+
+  it("is in the delegation prompt for write personas with a verify_command only", () => {
+    const input = {
+      taskId: "11111111-2222-4333-8444-555555555555",
+      title: "T",
+      promptInstruction: "Do it.",
+      status: "TODO",
+      personaAlias: "be",
+      role: "backend",
+      verify_command: "npm test",
+    };
+    const command = `catenext run ${input.taskId} --lease <lease_id>`;
+    expect(renderTaskDelegatePrompt(input)).toContain(command);
+    expect(renderTaskDelegatePrompt({ ...input, verify_command: null })).not.toContain(
+      "catenext run",
+    );
+    const review = renderTaskDelegatePrompt({ ...input, personaAlias: "arch", role: "architect" });
+    expect(review).not.toContain("catenext run");
+    expect(review).toContain("4. `complete_handoff` / `catenext done` → NEEDS_REVIEW.");
   });
 });

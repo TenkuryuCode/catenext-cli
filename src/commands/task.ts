@@ -228,7 +228,7 @@ export function registerHandoffCommands(program: Command) {
     .option("--file <path>", "Changed file (repeatable; defaults to git)", collect, [] as string[])
     .option(
       "--verify <cmd>",
-      "Verify command + real test output, e.g. 'pnpm test: 42 passed, 0 failed'",
+      "Verify command + real test output, e.g. 'pnpm test: 42 passed, 0 failed' (default: latest passing `catenext run` on the same code)",
     )
     .option("--pr <url>", "Pull/merge request URL (optional, requires --base)")
     .option("--base <branch>", "PR target branch (optional, requires --pr)")

@@ -87,3 +87,20 @@ describe("claim base warnings in text mode", () => {
     expect(staleText).toContain('catenext search "<term>" --source code');
   });
 });
+
+describe("next steps in text mode", () => {
+  it("prints run and done without --verify when the claim names a check command", () => {
+    const text = renderClaim({ ...claim(), next_step_hint: "Before handoff: ..." });
+    expect(text).toContain("\ncatenext run t1 --lease l1\n");
+    expect(text).toContain("--resume");
+    expect(text).toContain('\ncatenext done t1 --notes "<ringkasan>" --lease l1\n');
+  });
+
+  it("keeps done with --verify without a check command", () => {
+    const text = renderClaim(claim());
+    expect(text).not.toContain("catenext run");
+    expect(text).toContain(
+      '\ncatenext done t1 --notes "<ringkasan>" --verify "<perintah tes>" --lease l1\n',
+    );
+  });
+});

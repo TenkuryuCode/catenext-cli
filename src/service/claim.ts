@@ -617,6 +617,7 @@ export function claimTask(
     compact: input.compact ?? true,
     revision,
     warnings,
+    readOnly,
   });
   return { result: prepared ? { ...result, worktree: prepared.worktree } : result, context };
 }

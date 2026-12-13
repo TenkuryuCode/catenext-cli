@@ -109,6 +109,17 @@ On Catenext's own 485-file monorepo, six real end-to-end Antigravity `@be` worke
 
 Deterministic compact stubs and tight `<= 8`-file scopes keep the prompt prefix stable across turns (**87.7%–94.3% cache hit rate**), which directly translates into lower real-world cost and faster turn latency.
 
+### `catenext run` checks (v0.27.0)
+
+Checked locally on macOS only, on one real project (Go + Next.js):
+
+- Lint, build, and test passed in about 20 s. A later `--resume` with unchanged code skipped all steps.
+- Failures named the failing test, or the file and line.
+- Bytes returned to the agent: about 590 instead of 3,200 on PASS. A short TypeScript error, however, returned 1,145 bytes for 250 bytes of output, so the output is not always smaller than the raw log.
+- One real agent session used `catenext run` on its own and handed off with run evidence.
+
+The benefit is one command with evidence a reviewer can trust, not a token-saving percentage. Windows has not been tested yet.
+
 ---
 
 ## 5. Test it on your own project

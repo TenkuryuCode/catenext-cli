@@ -1,15 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CatenextConfigSchema } from "@catenext/shared";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalEpic, LocalTask } from "../core/state.js";
 import { openDatabaseAt } from "../db/open.js";
 import { emptyExtendedProject, loadProject, saveProject } from "../db/project-codec.js";
 import { EPIC_SUMMARY_FTS_SQL, SCHEMA_SQL } from "../db/schema.js";
 import { isConsistent } from "../db/store.js";
+import {
+  createTaskRun,
+  listTaskRunFailures,
+  listTaskRuns,
+  recordTaskRunStep,
+} from "../db/task-run-store.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
@@ -671,4 +687,235 @@ it("gcProject before_bytes ignores stale WAL frames and counts match actual chan
     db.close();
     await rmTemp(dir);
   }
+});
+
+describe("gcProject task run cleanup", () => {
+  const MINUTE = 60_000;
+  const DAY = 24 * 60 * MINUTE;
+  let root: string;
+  let runsDir: string;
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    vi.stubEnv("CATENEXT_RUNS_DIR", "");
+    root = mkdtempSync(join(tmpdir(), "catenext-gc-runs-"));
+    runsDir = join(root, ".catenext", "runs");
+    db = new DatabaseSync(":memory:");
+    db.exec(SCHEMA_SQL);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    db.close();
+    await rmTemp(root);
+  });
+
+  const gc = (dry_run = false) => gcProject(db, "p", { dry_run, repo_root: root });
+
+  function seedTasks(projectId: string, ...states: Partial<LocalTask>[]): string[] {
+    const project = emptyExtendedProject();
+    const epic = { id: randomUUID(), title: "Runs", description: null };
+    project.epics.push(epic);
+    project.tasks = states.map((state) => ({ ...makeDoneTask(epic.id, "run task"), ...state }));
+    saveProject(db, projectId, project);
+    return project.tasks.map((task) => task.id);
+  }
+
+  function writeLog(taskId: string, runId: string, ageMs = 0, base = runsDir): string {
+    const dir = join(base, taskId, runId);
+    mkdirSync(dir, { recursive: true });
+    const at = new Date(Date.now() - ageMs);
+    for (const name of ["test.log", "meta.json"]) {
+      writeFileSync(join(dir, name), "0123456789");
+      utimesSync(join(dir, name), at, at);
+    }
+    utimesSync(dir, at, at);
+    return join(dir, "test.log");
+  }
+
+  /** A run with its log, last updated `ageMs` ago; `PENDING` means it did not finish. */
+  function addRun(
+    taskId: string,
+    ageMs: number,
+    status: "PASS" | "FAIL" | "PENDING" = "PASS",
+    options: { projectId?: string; base?: string } = {},
+  ): string {
+    const { projectId = "p", base = runsDir } = options;
+    const run_id = randomUUID();
+    const steps = [{ step_id: "test", kind: "command", spec: { argv: ["x"], timeout_s: 1800 } }];
+    createTaskRun(db, projectId, { run_id, task_id: taskId, steps });
+    const log_path = writeLog(taskId, run_id, ageMs, base);
+    if (status !== "PENDING") {
+      const result = { status, code_fingerprint: "f", log_path };
+      recordTaskRunStep(db, projectId, run_id, "test", result);
+    }
+    db.prepare("UPDATE task_run_plans SET updated_at = ? WHERE run_id = ?").run(
+      new Date(Date.now() - ageMs).toISOString(),
+      run_id,
+    );
+    return run_id;
+  }
+
+  const rows = (taskId: string, projectId = "p") =>
+    listTaskRuns(db, projectId, taskId).map((run) => run.run_id);
+  const dirs = (taskId: string, base = runsDir) =>
+    existsSync(join(base, taskId)) ? readdirSync(join(base, taskId)).sort() : [];
+
+  it("removes ended tasks' runs and keeps the latest 3 of active tasks, after an exact preview", () => {
+    const [done, archived, active] = seedTasks(
+      "p",
+      {},
+      { status: "TODO", archived_at: new Date().toISOString() },
+      { status: "IN_PROGRESS" },
+    ) as [string, string, string];
+    addRun(done, 5 * MINUTE);
+    addRun(archived, 5 * MINUTE, "FAIL");
+    const runs = [5, 4, 3, 2].map((minutes) => addRun(active, minutes * MINUTE));
+
+    db.exec("PRAGMA query_only=ON");
+    const preview = gc(true);
+    db.exec("PRAGMA query_only=OFF");
+    const counts = {
+      deleted_task_runs_count: 3,
+      deleted_run_log_bytes: 60,
+      failed_run_cleanup_count: 0,
+    };
+    expect(preview).toMatchObject(counts);
+    expect(dirs(active)).toHaveLength(4);
+    expect(rows(done)).toHaveLength(1);
+
+    expect(gc()).toMatchObject(counts);
+    expect(readdirSync(runsDir)).toEqual([active]);
+    expect(rows(done)).toEqual([]);
+    expect(rows(archived)).toEqual([]);
+    expect(rows(active)).toEqual(runs.slice(1).reverse());
+    expect(dirs(active)).toEqual(runs.slice(1).sort());
+    expect(db.prepare("SELECT COUNT(*) AS n FROM task_run_steps").get()).toEqual({ n: 3 });
+    expect(gc()).toMatchObject({ deleted_task_runs_count: 0 });
+  });
+
+  it("keeps the failure history of active tasks when it removes their runs", () => {
+    const [task] = seedTasks("p", { status: "IN_PROGRESS" }) as [string];
+    for (const minutes of [6, 5, 4, 3, 2]) addRun(task, minutes * MINUTE, "FAIL");
+    const res = gcProject(db, "p", { compact_history: true, repo_root: root });
+    expect(res).toMatchObject({ deleted_task_runs_count: 2, deleted_task_events_count: 0 });
+    expect(listTaskRunFailures(db, "p", task, "f")).toHaveLength(5);
+  });
+
+  it("expires runs after 7 days but keeps the latest one of an active task for --resume", () => {
+    const [task] = seedTasks("p", { status: "REVISION_REQUESTED" }) as [string];
+    addRun(task, 10 * DAY);
+    const recent = addRun(task, 6 * DAY);
+    const latest = addRun(task, 8 * DAY, "FAIL");
+    expect(gc().deleted_task_runs_count).toBe(1);
+    expect(rows(task)).toEqual([latest, recent]);
+    expect(dirs(task)).toEqual([latest, recent].sort());
+  });
+
+  it("never removes a run that may still be executing", () => {
+    const [done] = seedTasks("p", {}) as [string];
+    const running = addRun(done, 35 * MINUTE, "PENDING"); // Its step may take 30 minutes.
+    const finishing = addRun(done, 0);
+    addRun(done, 45 * MINUTE, "PENDING"); // Interrupted.
+    writeLog(done, randomUUID(), 2 * 60 * MINUTE); // Left without rows.
+    const starting = randomUUID(); // Directory created, rows not yet.
+    writeLog(done, starting);
+    expect(gc().deleted_task_runs_count).toBe(2);
+    expect(rows(done)).toEqual([finishing, running]);
+    expect(dirs(done)).toEqual([running, finishing, starting].sort());
+  });
+
+  it("keeps logs of tasks it cannot prove deleted, also in a shared runs directory", () => {
+    const shared = join(root, "shared");
+    vi.stubEnv("CATENEXT_RUNS_DIR", shared);
+    seedTasks("p", {});
+    const [foreign] = seedTasks("other", {}) as [string];
+    const foreignRun = addRun(foreign, 30 * DAY, "PASS", { projectId: "other", base: shared });
+    const unknown = randomUUID();
+    const cancelled = randomUUID();
+    writeLog(unknown, randomUUID(), 30 * DAY, shared);
+    writeLog(cancelled, randomUUID(), DAY, shared);
+    db.prepare(
+      "INSERT INTO task_events(project_id,task_id,event,actor,created_at) VALUES (?,?,?,?,?)",
+    ).run("p", cancelled, "cancel", "human", new Date().toISOString());
+
+    expect(gc().deleted_task_runs_count).toBe(1);
+    expect(readdirSync(shared).sort()).toEqual([foreign, unknown].sort());
+    expect(rows(foreign, "other")).toEqual([foreignRun]);
+  });
+
+  it("keeps runs logged by another checkout, and drops rows whose logs are gone", () => {
+    const [done] = seedTasks("p", {}) as [string];
+    const worktree = join(root, "worktree");
+    const other = addRun(done, DAY, "PASS", { base: worktree });
+    expect(gc().deleted_task_runs_count).toBe(0);
+    expect(rows(done)).toEqual([other]);
+    rmSync(worktree, { recursive: true });
+    expect(gc().deleted_task_runs_count).toBe(1);
+    expect(rows(done)).toEqual([]);
+    expect(existsSync(runsDir)).toBe(false); // Cleaning does not create it.
+  });
+
+  it("touches only files of the expected layout", () => {
+    const [done] = seedTasks("p", {}) as [string];
+    const run = addRun(done, DAY);
+    const extra = join(runsDir, done, run, "notes.txt");
+    const strays = [
+      join(runsDir, "README.md"),
+      join(runsDir, "not-a-uuid", "test.log"),
+      join(runsDir, done, "not-a-uuid", "test.log"),
+      extra,
+    ];
+    for (const file of strays) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "mine");
+    }
+    expect(gc().deleted_task_runs_count).toBe(1);
+    expect(strays.every((file) => existsSync(file))).toBe(true);
+    expect(readdirSync(dirname(extra))).toEqual(["notes.txt"]);
+    expect(gc().deleted_task_runs_count).toBe(0);
+  });
+
+  it("does not follow links", () => {
+    const [done, linked] = seedTasks("p", {}, {}) as [string, string];
+    const outside = join(root, "outside");
+    const target = writeLog(linked, randomUUID(), 30 * DAY, outside);
+    const type = process.platform === "win32" ? "junction" : "dir";
+    mkdirSync(join(runsDir, done), { recursive: true });
+    symlinkSync(join(outside, linked), join(runsDir, linked), type);
+    symlinkSync(dirname(target), join(runsDir, done, randomUUID()), type);
+    expect(gc()).toMatchObject({ deleted_task_runs_count: 0, failed_run_cleanup_count: 0 });
+    expect(existsSync(target)).toBe(true);
+  });
+
+  it("continues after a run that cannot be read and keeps its row", () => {
+    const [broken, done] = seedTasks("p", {}, {}) as [string, string];
+    addRun(broken, DAY);
+    db.prepare("UPDATE task_run_steps SET spec_json = '{'").run();
+    addRun(done, DAY);
+    const result = gc();
+    expect(result).toMatchObject({ deleted_task_runs_count: 1, failed_run_cleanup_count: 1 });
+    expect(result.vacuumed).toBe(true);
+    expect(dirs(broken)).toHaveLength(1);
+    expect(dirs(done)).toEqual([]);
+  });
+
+  it("is wired into LocalService.gc", async () => {
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: randomUUID(),
+      repo_name: "catenext",
+    });
+    const service = new LocalService(root, config, "human");
+    const { epic } = await service.callTool("create_epic", { title: "Epic" });
+    const { created } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [{ ref: "t", title: "Task", prompt_instruction: "Do", requires_approval: true }],
+    });
+    const taskId = created[0]?.task_id ?? "";
+    writeLog(taskId, randomUUID(), 8 * DAY);
+    expect((await service.gc({ dry_run: true })).deleted_task_runs_count).toBe(1);
+    expect(dirs(taskId)).toHaveLength(1);
+    expect((await service.gc()).deleted_task_runs_count).toBe(1);
+    expect(dirs(taskId)).toEqual([]);
+  });
 });

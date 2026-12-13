@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { checkConfigCompatibility, type PlatformId, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import {
-  ENTRY_MARKER,
+  entryPointerAdvice,
+  inspectEntryPointer,
   MASTER_MARKER,
   MASTER_PROMPT_FILE,
   PLATFORM_ENTRY_FILES,
@@ -19,7 +20,13 @@ import {
 } from "../platforms/antigravity/global-sync.js";
 import type { PersonaItem } from "../platforms/types.js";
 import { listSkills, SKILLS_DIR } from "../skills/index.js";
-import { AGENTS_MD, BLOCK_START, removeAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
+import {
+  AGENTS_MD,
+  BLOCK_START,
+  brokenAgentsBlock,
+  removeAgentsBlock,
+  upsertAgentsBlock,
+} from "./agents-md.js";
 import { assertFolderMapPersonas, readProjectPersonas } from "./answers.js";
 import {
   claudeTrustReminder,
@@ -264,7 +271,9 @@ export async function planSync(opts: {
     }),
   );
   const agents = await readRepoFile(root, AGENTS_MD);
-  if (agents?.includes(BLOCK_START) || opts.force)
+  const brokenAgents = brokenAgentsBlock(agents);
+  if (brokenAgents) findings.push({ level: "warn", message: brokenAgents });
+  else if (agents?.includes(BLOCK_START) || opts.force)
     add(
       AGENTS_MD,
       agents,
@@ -337,8 +346,8 @@ export async function planRemove(opts: {
     }
     add(adapter.path, before, text);
   }
+  const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));
   if (selected.includes("claude-code")) {
-    const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));
     const settings = await planClaudeSettingsRemoval(root);
     for (const message of settings.warnings) warn(message);
     for (const edit of settings.edits) add(edit.path, edit.before, edit.after);
@@ -347,7 +356,9 @@ export async function planRemove(opts: {
     add(CONFIG_PATH, configBefore, updateConfig(configBefore, { platforms: remaining }));
   if (!opts.platforms) {
     const agents = await readRepoFile(root, AGENTS_MD);
-    if (agents?.includes(BLOCK_START)) add(AGENTS_MD, agents, removeAgentsBlock(agents));
+    const brokenAgents = brokenAgentsBlock(agents);
+    if (brokenAgents) warn(brokenAgents);
+    else if (agents?.includes(BLOCK_START)) add(AGENTS_MD, agents, removeAgentsBlock(agents));
   }
   const masterPrompt = await readRepoFile(root, MASTER_PROMPT_FILE);
   if (
@@ -357,13 +368,14 @@ export async function planRemove(opts: {
     add(MASTER_PROMPT_FILE, masterPrompt, null);
   }
   const entryPlatforms = opts.platforms ? selected : SUPPORTED_PLATFORMS;
-  for (const path of new Set(
-    entryPlatforms
-      .map((platform) => PLATFORM_ENTRY_FILES[platform])
-      .filter((path): path is string => Boolean(path)),
-  )) {
-    const before = await readRepoFile(root, path);
-    if (before?.includes(ENTRY_MARKER)) add(path, before, null);
+  for (const platform of entryPlatforms) {
+    const path = PLATFORM_ENTRY_FILES[platform];
+    if (!path) continue;
+    // Deletes a generated pointer; from a user's own file only the Catenext text goes.
+    const entry = await inspectEntryPointer(root, platform, path);
+    if (entry.state === "broken" && entry.before?.includes("catenext:entry"))
+      warn(entryPointerAdvice(path, entry));
+    add(path, entry.before, entry.removed);
   }
   if (opts.platforms) {
     const remainingDirs = new Set(

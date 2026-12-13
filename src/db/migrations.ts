@@ -13,6 +13,7 @@ import {
   EMBEDDING_CHUNKS_SQL,
   EPIC_RUNS_SQL,
   SCHEMA_SQL,
+  TASK_RUNS_SQL,
 } from "./schema.js";
 
 export interface SchemaMigration {
@@ -268,6 +269,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       if (tryEnableSymbolsFts(db)) {
         backfillSymbolsFts(db);
       }
+    },
+  },
+  {
+    version: 17,
+    description: "Add task_run_plans and task_run_steps for deterministic task runs",
+    up(db) {
+      db.exec(TASK_RUNS_SQL);
     },
   },
 ];

@@ -192,7 +192,24 @@ describe("local-claim-response", () => {
         ],
         revision,
         warnings: [],
+        next_step_hint: `Before handoff: catenext run ${task.id} --lease ${leaseId}. FAIL: fix, add --resume. PASS: catenext done ${task.id} --lease ${leaseId} --notes "..." (no --verify), or complete_handoff with "run <run_id>: N passed" as verification_command.`,
       });
+    });
+
+    it("names the check command only with a verify_command and for write personas", () => {
+      const args = {
+        tasks: new Map(),
+        leaseId: randomUUID(),
+        expiry: "2026-01-01T12:30:00.000Z",
+        compact: true,
+      };
+      const task = makeTask({ verify_command: "npm test" });
+      const hint = claimResponse({ ...args, task }).next_step_hint ?? "";
+      expect(hint).toContain(`catenext run ${task.id} --lease ${args.leaseId}`);
+      expect(hint).toContain("--resume");
+      expect(hint).toContain('complete_handoff with "run <run_id>: N passed"');
+      expect(claimResponse({ ...args, task, readOnly: true })).not.toHaveProperty("next_step_hint");
+      expect(claimResponse({ ...args, task: makeTask() })).not.toHaveProperty("next_step_hint");
     });
 
     it("renders compact dependency handoffs and omits unset optional fields", () => {

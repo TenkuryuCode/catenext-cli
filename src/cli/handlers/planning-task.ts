@@ -5,6 +5,7 @@ import {
   CreateTasksInput,
   IdSchema,
   type IsolationMode,
+  isReadVerifyPersona,
   resolveIsolationMode,
   resolveTaskTemplate,
   SetDependenciesInput,
@@ -396,14 +397,19 @@ export async function taskBrief(
         : "Kerjakan hanya di worktree/branch task yang diklaim; jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump.",
     );
 
+    // `catenext run` covers verify_command; read/verify personas can lack a shell on their platform.
+    const actor = { alias: task.persona ?? "", role: persona?.role ?? task.role ?? "" };
+    const useRun = Boolean(task.verify_command) && !isReadVerifyPersona(actor);
     const doneWhen: string[] = [];
-    if (verifyCmd) {
+    if (useRun) {
+      doneWhen.push(
+        `Verifikasi lulus (PASS): catenext run ${task.id} --lease <lease_id>; bila FAIL, perbaiki lalu ulangi dengan --resume`,
+      );
+    } else if (verifyCmd) {
       doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
     }
     doneWhen.push(
-      isolation === "inplace"
-        ? `Commit perubahan terfokus di branch aktif dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`
-        : `Commit perubahan terfokus di branch task dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..." --verify "..."`,
+      `Commit perubahan terfokus di branch ${isolation === "inplace" ? "aktif" : "task"} dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..."${useRun ? " (tanpa --verify: hasil run jadi bukti)" : ' --verify "..."'}`,
     );
     if (task.requiresApproval) {
       doneWhen.push("Tunggu persetujuan review manusia (NEEDS_REVIEW -> DONE).");

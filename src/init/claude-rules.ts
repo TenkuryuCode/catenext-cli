@@ -1,9 +1,5 @@
-import {
-  removeMarkedSection,
-  renderLayerRulesMarkdown,
-  type StackLayerSpec,
-  upsertMarkedSection,
-} from "./clean-code-baseline.js";
+import { renderLayerRulesMarkdown, type StackLayerSpec } from "./clean-code-baseline.js";
+import { removeMarkedSection, upsertMarkedSection } from "./marked-section.js";
 
 export * from "../platforms/claude-code/rules.js";
 

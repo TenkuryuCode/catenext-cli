@@ -9,6 +9,38 @@ bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workfl
 menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
 Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
 
+## [0.27.0] - 2026-12-13
+
+### Catatan upgrade (baca sebelum memperbarui)
+- **Backup dulu (`catenext backup <file>`):** perintah v0.27.0 pertama yang **menulis** ke database proyek (misalnya `catenext claim`, `task create`, `index`, atau `gc`) memigrasikannya ke schema 17 dan menampilkan satu baris pemberitahuan; setelah itu 0.26.x menolaknya dengan `unsupported_schema`. Perintah yang hanya membaca atau pratinjau (`--dry-run`, `brief`, `board`, `verify`, `doctor`, `worktree status`, `backup`) tidak memigrasi. Untuk kembali: pasang 0.26.6 lalu `catenext restore <file> --force` (perubahan setelah backup hilang). Satu tim sebaiknya upgrade bersamaan.
+- **Jalankan `catenext sync` sesudah upgrade** untuk menyegarkan file agen. Di 0.26.6 dan lebih lama, `sync` bisa crash dengan `EEXIST` bila `CATENEXT.md` dibuat oleh versi lain; v0.27.0 memperbaikinya.
+- **Rekan tim yang masih 0.26.6 dan menjalankan `sync --force`** tetap mengganti `CLAUDE.md` yang kini berisi blok terkelola (salinan lama ada di `.catenext/backups/<id>`, pulihkan dengan `catenext restore <id>`).
+- **Workspace root disimpan sebagai path absolut:** setelah memindah atau menyalin proyek, periksa dengan `catenext root list`.
+
+### Ditambahkan
+- **`catenext run <task_id>`:** satu perintah untuk cek task: scope (`scope_files`), lint, build, lalu `verify_command` tanpa shell (tanpa `verify_command`: perintah `test` proyek; `--full` menambah test penuh). Log per langkah di `.catenext/runs/`, keluaran PASS/FAIL ringkas (`--json` satu baris, juga untuk error), fingerprint isi kode, dan `--resume` yang memakai ulang langkah yang lulus pada kode yang sama. Exit code `0` hanya untuk PASS.
+- **Hanya perintah yang disetujui:** `verify_command` yang belum disetujui manusia dalam bentuk sekarang ditolak dengan `verify_command_unapproved`. Agen pemegang lease bisa menambah langkah lewat `--add-step` (hanya perintah bernama `build|lint|test|test_scoped` atau `file_exists`) dan menghapusnya dengan `--remove-step`; reviewer melihat langkah yang dihapus.
+- **Bukti handoff dari run:** `catenext done` tanpa `--verify` memakai run terakhir yang lulus penuh pada kode dan langkah yang sama; kegagalan langkah sebelumnya tetap terlihat di bukti. `claim_task` MCP mengembalikan `next_step_hint` untuk task dengan `verify_command`.
+- **`catenext gc` membersihkan log run:** semua run task DONE/arsip/batal, dan untuk task aktif run di luar 3 terbaru atau lebih tua dari 7 hari (run terakhir tetap ada untuk `--resume`). `.catenext/runs/` masuk `.gitignore`.
+- **Dev:** `pnpm bench:sessions` menjalankan sesi agen nyata dengan dan tanpa Catenext (lihat [docs/benchmark.md](docs/benchmark.md)).
+
+### Diubah
+- **Instruksi agen yang dibuat `init`/`sync`** kini menyebut `catenext run` sebelum handoff; sesi orkestrator yang diminta mengerjakan task sendiri boleh mengikuti jalur worker.
+- **Schema SQLite 17:** tabel baru `task_run_plans` dan `task_run_steps` (migrasi otomatis).
+- **Workflow rilis** tidak lagi jatuh kembali ke `NPM_TOKEN`; publikasi hanya lewat OIDC Trusted Publishing.
+
+### Diperbaiki
+- **Pratinjau dan perintah baca tidak lagi memigrasi database:** `sync --dry-run`, `brief`, `board`, dan perintah baca lain membaca database lama lewat salinan sementara, sehingga 0.26.x tetap bisa membukanya; `worktree status` tidak lagi menolak database lama. Migrasi pertama yang sungguhan menampilkan satu baris pemberitahuan di stderr.
+- **Teks bantuan:** `init --help` menyebut isolasi default `inplace` (bukan `epic`), pesan `git_scope` dari `catenext run` tidak lagi menyarankan flag yang tidak ada, dan `gc --help` menyebut pembersihan log `catenext run`.
+- **`CLAUDE.md` milik pengguna:** `init`/`sync` menambah blok terkelola kecil alih-alih melewati atau mengganti file; `sync --force` tidak lagi mengganti isinya, dan `remove` hanya mengeluarkan blok itu.
+- **`sync` tidak lagi crash (`EEXIST`)** saat `CATENEXT.md` berubah; file lama tetap disalin ke `.catenext/backups/<id>`.
+
+### Diverifikasi di rilis ini (lokal, hanya macOS)
+- Satu proyek nyata (Go + Next.js): lint, build, dan test PASS dalam sekitar 20 detik; `--resume` dengan kode tidak berubah melewati semua langkah; kegagalan menyebut test yang gagal atau file dan barisnya.
+- Byte yang kembali ke agen: sekitar 590 alih-alih 3.200 saat PASS, tetapi satu error TypeScript pendek mengembalikan 1.145 byte untuk 250 byte keluaran. Manfaatnya adalah satu perintah dengan bukti yang bisa dipercaya, bukan persentase hemat token.
+- Satu sesi agen nyata memakai `catenext run` atas inisiatif sendiri dan melakukan handoff dengan bukti run.
+- Windows: test runner, database, dan file terkelola kini dijalankan di CI Windows; hasil run GitHub pertama belum ada saat catatan ini ditulis.
+
 ## [0.26.6] - 2026-12-11
 
 ### Ditambahkan

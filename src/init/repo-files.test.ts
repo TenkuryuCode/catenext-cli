@@ -25,8 +25,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+import { inspectEntryText } from "../agents/entry-pointers.js";
+import { ConfigError } from "../core/config.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { listBackups } from "./file-backups.js";
+import { ensureGitignore } from "./gitignore.js";
 import { applyRepoEdits, planRepoEdits, RollbackError } from "./repo-files.js";
 
 let root: string;
@@ -93,6 +96,51 @@ describe("applyRepoEdits is all-or-nothing", () => {
     expect(await read("gone.txt")).toBe("G0");
   });
 
+  it("collapses identical edits of one file and keeps one backup copy", async () => {
+    const edit = { path: "a.txt", before: "A0", after: "A1" };
+    const { backup } = await applyRepoEdits(root, [edit, { ...edit, path: "./a.txt" }]);
+    expect(await read("a.txt")).toBe("A1");
+    expect(await listBackups(root)).toEqual([backup]);
+  });
+
+  it("refuses different edits of one file before anything is written", async () => {
+    const conflict = applyRepoEdits(root, [
+      { path: "b.txt", before: "B0", after: "B1" },
+      { path: "a.txt", before: "A0", after: "A1" },
+      { path: "a.txt", before: "A0", after: "A2" },
+    ]);
+    await expect(conflict).rejects.toThrow(ConfigError);
+    await expect(conflict).rejects.toThrow(/dua perubahan berbeda untuk a\.txt/);
+    expect(await read("a.txt")).toBe("A0");
+    expect(await read("b.txt")).toBe("B0");
+    expect(await listBackups(root)).toEqual([]);
+  });
+
+  it("reports a file system error as ConfigError, so commands print no stack trace", async () => {
+    // A file where the backup folder belongs makes the snapshot fail.
+    await mkdir(join(root, ".catenext"));
+    await writeFile(join(root, ".catenext", "backups"), "");
+    const failed = applyRepoEdits(root, edits());
+    await expect(failed).rejects.toThrow(ConfigError);
+    await expect(failed).rejects.toThrow(/tidak ada file yang diubah/);
+    expect(await read("a.txt")).toBe("A0");
+  });
+
+  it("restores a user's CLAUDE.md when a later write fails", async () => {
+    const mine = "# Mine\r\n\r\nUse tabs.";
+    await writeFile(join(root, "CLAUDE.md"), mine);
+    const { after } = inspectEntryText("claude-code", "CLAUDE.md", mine);
+    failure.failOn = 2;
+    await expect(
+      applyRepoEdits(root, [
+        { path: "CLAUDE.md", before: mine, after },
+        { path: "b.txt", before: "B0", after: "B1" },
+      ]),
+    ).rejects.toThrow(/simulated/);
+    expect(await read("CLAUDE.md")).toBe(mine);
+    expect(await read("b.txt")).toBe("B0");
+  });
+
   it("refuses a stale plan before touching anything", async () => {
     await mkdir(join(root, "x"));
     await writeFile(join(root, "b.txt"), "CHANGED");
@@ -112,5 +160,29 @@ describe("applyRepoEdits is all-or-nothing", () => {
     ]);
     expect(await read("b.txt")).toBe("B0");
     await expect(read(".env.example")).rejects.toThrow();
+  });
+});
+
+describe("ensureGitignore and run logs", () => {
+  const entries = (text: string) => text.split(/\r?\n/).filter((l) => l === ".catenext/runs/");
+
+  it("ignores run logs in new and existing repos exactly once", () => {
+    const fresh = ensureGitignore(null);
+    expect(entries(fresh)).toHaveLength(1);
+    expect(ensureGitignore(fresh)).toBe(fresh);
+
+    // Managed section written by a version without the entry, followed by user content.
+    const older = `${fresh.replace(".catenext/runs/\n", "")}\ndist/\n`.replaceAll("\n", "\r\n");
+    const upgraded = ensureGitignore(older);
+    expect(upgraded.startsWith(older)).toBe(true);
+    expect(upgraded.slice(older.length)).toMatch(
+      /^\r\n# Catenext: [^\r\n]+\r\n\.catenext\/runs\/\r\n$/,
+    );
+    expect(ensureGitignore(upgraded)).toBe(upgraded);
+  });
+
+  it("adds nothing when the user already ignores the directory", () => {
+    expect(ensureGitignore(".catenext/\n")).toBe(".catenext/\n");
+    expect(entries(ensureGitignore("/.catenext/runs/\n"))).toHaveLength(0);
   });
 });

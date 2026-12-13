@@ -1073,38 +1073,6 @@ export function renderLayerRulesMarkdown(specs: readonly StackLayerSpec[]): stri
   return sections.join("\n");
 }
 
-/** Upsert a marker-delimited block into a markdown file while preserving EOL and surrounding text. */
-export function upsertMarkedSection(
-  source: string | null,
-  startMarker: string,
-  endMarker: string,
-  block: string,
-  defaultHeading: string,
-): string {
-  if (source === null || source.trim() === "") return `${defaultHeading}\n\n${block}\n`;
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const normalized = eol === "\n" ? block : block.replace(/\n/g, eol);
-  const blockRe = new RegExp(`${startMarker}[\\s\\S]*?${endMarker}`);
-  if (blockRe.test(source)) return source.replace(blockRe, () => normalized);
-  const sep = source.endsWith(`${eol}${eol}`) ? "" : source.endsWith(eol) ? eol : `${eol}${eol}`;
-  return `${source}${sep}${normalized}${eol}`;
-}
-
-/** Remove a marker-delimited block from a markdown file; returns null if only the default heading remains. */
-export function removeMarkedSection(
-  source: string,
-  startMarker: string,
-  endMarker: string,
-  defaultHeading: string,
-): string | null {
-  const blockRe = new RegExp(`${startMarker}[\\s\\S]*?${endMarker}`);
-  if (!blockRe.test(source)) return source;
-  const out = source.replace(new RegExp(`(\\r?\\n)*${blockRe.source}(\\r?\\n)?`), "\n");
-  const rest = out.trim();
-  if (rest === "" || rest === defaultHeading) return null;
-  return `${out.replace(/\s+$/, "")}\n`;
-}
-
 function targetPrefix(
   target: ProjectTarget,
   layout?: "monorepo" | "polyrepo",

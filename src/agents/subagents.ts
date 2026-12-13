@@ -284,7 +284,7 @@ export function renderOrchestratorAgent(
     "- Safety: no `git stash`, invented results, secrets, or merge/push without explicit human OK.",
     "",
     "## Delegation brief",
-    "TASK_ID: <uuid> | WORKTREE: <branch> | GOAL: <outcome> | FILES: <scope_files> | GRAPH_HINTS: <symbols/hops/tests> | CONTRACTS: <doc_refs/sync-board> | VERIFY: <cmd> | CONSTRAINTS: claimed branch; no merge main | DONE WHEN: verify + complete_handoff",
+    "TASK_ID: <uuid> | WORKTREE: <branch> | GOAL: <outcome> | FILES: <scope_files> | GRAPH_HINTS: <symbols/hops/tests> | CONTRACTS: <doc_refs/sync-board> | VERIFY: <cmd> | CONSTRAINTS: claimed branch; no merge main | DONE WHEN: `catenext run` PASS + handoff",
     "",
   ].join("\n");
 }

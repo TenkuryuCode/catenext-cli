@@ -11,7 +11,7 @@ import {
   RepoNameSchema,
 } from "@catenext/shared";
 import { createTwoFilesPatch } from "diff";
-import { planEntryPointers } from "../agents/entry-pointers.js";
+import { MASTER_PROMPT_FILE, planEntryPointers } from "../agents/entry-pointers.js";
 import { generatorVersion } from "../agents/subagents.js";
 import {
   CONFIG_PATH,
@@ -20,7 +20,7 @@ import {
   parseConfig,
   stateFilePath,
 } from "../core/config.js";
-import { AGENTS_MD, BLOCK_START, upsertAgentsBlock } from "./agents-md.js";
+import { AGENTS_MD, BLOCK_START, brokenAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
 import { buildProjectContext, type ReconfigureSlice, selectContextSlice } from "./answers.js";
 import { planClaudeSettings } from "./claude-settings.js";
 import {
@@ -268,24 +268,32 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     reconfigure !== "locale" &&
     (!reconfigure || before?.includes(BLOCK_START))
   ) {
+    const broken = brokenAgentsBlock(before);
+    if (broken) warn(broken);
     const stack = parseConfig(configAfter).stack;
     changes.push({
       path: AGENTS_MD,
       before,
-      after: upsertAgentsBlock(
-        before,
-        projectContext,
-        stack,
-        projectContext ? (opts.version ?? generatorVersion()) : undefined,
-      ),
+      after:
+        broken && before !== null
+          ? before
+          : upsertAgentsBlock(
+              before,
+              projectContext,
+              stack,
+              projectContext ? (opts.version ?? generatorVersion()) : undefined,
+            ),
     });
   }
   if (integrations) {
     for (const edit of await planEntryPointers(
       root,
       reconfigure === "platforms" ? integrationPlatforms : platforms,
+      { onWarning: warn },
     )) {
-      if (edit.after !== null && (!reconfigure || edit.before === null))
+      // A newly added platform gets its pointer block too; CATENEXT.md is left to `sync`.
+      const wanted = !reconfigure || edit.before === null || edit.path !== MASTER_PROMPT_FILE;
+      if (edit.after !== null && wanted)
         changes.push({ path: edit.path, before: edit.before, after: edit.after });
     }
   }

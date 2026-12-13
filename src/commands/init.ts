@@ -100,7 +100,7 @@ export function registerInitCommand(program: Command) {
     .option("--verbose", "Show details for each skill name collision")
     .addHelpText(
       "after",
-      "\nFor monorepo or shared multi-repo state, set layout and state_file in .catenext/config.yaml (relative to repo root; default: .catenext/catenext.sqlite).\nFresh init uses epic isolation by default; re-init preserves existing isolation.",
+      "\nFor monorepo or shared multi-repo state, set layout and state_file in .catenext/config.yaml (relative to repo root; default: .catenext/catenext.sqlite).\nFresh init uses inplace isolation by default; re-init preserves existing isolation.",
     )
     .action(
       (

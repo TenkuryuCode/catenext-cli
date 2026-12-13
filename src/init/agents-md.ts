@@ -1,10 +1,11 @@
 import { type ProjectContext, renderCore, renderRepoContext } from "@catenext/shared";
+import { renderLayerRulesMarkdown, type StackLayerSpec } from "./clean-code-baseline.js";
 import {
+  brokenSectionMessage,
+  locateSection,
   removeMarkedSection,
-  renderLayerRulesMarkdown,
-  type StackLayerSpec,
   upsertMarkedSection,
-} from "./clean-code-baseline.js";
+} from "./marked-section.js";
 
 /**
  * Blok Catenext di AGENTS.md: aturan orchestrator untuk agen utama (dibaca Claude Code,
@@ -35,6 +36,12 @@ export function renderAgentsBlock(
 
 const BLOCK_RE = new RegExp(`${BLOCK_START}[\\s\\S]*?${BLOCK_END}`);
 
+/** Message for an AGENTS.md whose markers cannot be trusted, else undefined. */
+export function brokenAgentsBlock(source: string | null): string | undefined {
+  const found = locateSection(source ?? "", BLOCK_START, BLOCK_END);
+  return found.state === "broken" ? brokenSectionMessage(AGENTS_MD, found.reason) : undefined;
+}
+
 /** Sisipkan atau perbarui blok; isi AGENTS.md lain tidak diubah. */
 export function extractAgentsBlock(source: string): string | undefined {
   return BLOCK_RE.exec(source)?.[0];
@@ -47,21 +54,12 @@ export function upsertAgentsBlock(
   version?: string,
 ): string {
   const block = renderAgentsBlock(context, stack, version);
-  if (source === null || source.trim() === "") return `# AGENTS.md\n\n${block}\n`;
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const normalized = eol === "\n" ? block : block.replace(/\n/g, eol);
-  if (BLOCK_RE.test(source)) return source.replace(BLOCK_RE, () => normalized);
-  const sep = source.endsWith(`${eol}${eol}`) ? "" : source.endsWith(eol) ? eol : `${eol}${eol}`;
-  return `${source}${sep}${normalized}${eol}`;
+  return upsertMarkedSection(source, BLOCK_START, BLOCK_END, block, "# AGENTS.md");
 }
 
 /** Hapus blok (untuk `catenext remove`). Mengembalikan null bila file jadi kosong. */
 export function removeAgentsBlock(source: string): string | null {
-  if (!BLOCK_RE.test(source)) return source;
-  const out = source.replace(new RegExp(`(\\r?\\n)*${BLOCK_RE.source}(\\r?\\n)?`), "\n");
-  const rest = out.trim();
-  if (rest === "" || rest === "# AGENTS.md") return null;
-  return `${out.replace(/\s+$/, "")}\n`;
+  return removeMarkedSection(source, BLOCK_START, BLOCK_END, "# AGENTS.md");
 }
 
 /** Render stack-specific clean-code layering rules block for `AGENTS.md`. */

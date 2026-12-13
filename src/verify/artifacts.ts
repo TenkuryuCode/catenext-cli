@@ -3,7 +3,9 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { CatenextConfig, PlatformId } from "@catenext/shared";
 import {
-  ENTRY_MARKER,
+  type EntryPointerState,
+  entryPointerAdvice,
+  inspectEntryPointer,
   MASTER_MARKER,
   MASTER_PROMPT_FILE,
   PLATFORM_ENTRY_FILES,
@@ -114,7 +116,7 @@ export async function inspectOnboardingArtifacts(
       ok: false,
       label: `Master prompt: ${MASTER_PROMPT_FILE}`,
       ...syncForce,
-      hint: "File ada tetapi bukan stub Catenext. Jalankan `catenext sync --force` atau gabungkan manual.",
+      hint: "File ada tetapi bukan stub Catenext. Gabungkan manual, atau jalankan `catenext sync --force` yang mengganti SELURUH isi file (salinan lama ada di backup).",
     });
   } else {
     lines.push({ id: "artifacts.master", ok: true, label: `Master prompt: ${MASTER_PROMPT_FILE}` });
@@ -139,27 +141,19 @@ export async function inspectOnboardingArtifacts(
   for (const platform of platforms) {
     const entryPath = PLATFORM_ENTRY_FILES[platform];
     if (!entryPath) continue;
-    const entry = await readRepoFile(root, entryPath);
+    const entry = await inspectEntryPointer(root, platform, entryPath);
+    const id = `artifacts.entry.${platform}`;
     const label = `Entry pointer (${platform}): ${entryPath}`;
-    if (entry === null) {
-      lines.push({
-        id: `artifacts.entry.${platform}`,
-        ok: false,
-        label,
-        ...syncForce,
-        hint: "Pointer platform belum ada. Jalankan `catenext sync --force`.",
-      });
-    } else if (!entry.includes(ENTRY_MARKER)) {
-      lines.push({
-        id: `artifacts.entry.${platform}`,
-        ok: false,
-        label,
-        ...syncForce,
-        hint: "File ada tetapi bukan pointer Catenext. Jalankan `catenext sync --force` atau edit manual.",
-      });
-    } else {
-      lines.push({ id: `artifacts.entry.${platform}`, ok: true, label });
-    }
+    const fixHint: Partial<Record<EntryPointerState, string>> = {
+      missing: "Pointer platform belum ada. Jalankan `catenext sync`.",
+      user: "File ini belum punya blok Catenext. Jalankan `catenext sync`; isi lain dipertahankan.",
+      "stale-block": "Blok Catenext di file ini usang. Jalankan `catenext sync`.",
+    };
+    const hint = fixHint[entry.state];
+    if (hint) lines.push({ id, ok: false, label, hint, fixKey: "sync" });
+    else if (entry.state === "broken" || entry.state === "link")
+      lines.push({ id, ok: false, label, hint: entryPointerAdvice(entryPath, entry) });
+    else lines.push({ id, ok: true, label });
   }
 
   for (const platform of platforms) {

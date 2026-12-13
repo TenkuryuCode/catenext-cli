@@ -112,7 +112,7 @@ export class LocalService {
     private readonly capabilities: ServiceCapabilities = {},
   ) {
     this.stateFile = resolve(repoRoot, config.state_file ?? ".catenext/catenext.sqlite");
-    this.store = new LocalStore(this.stateFile);
+    this.store = new LocalStore(this.stateFile, { readOnly: capabilities.readOnly });
     this.ctx = {
       repoRoot: this.repoRoot,
       config: this.config,

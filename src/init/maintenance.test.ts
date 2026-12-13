@@ -8,6 +8,7 @@ import {
   MASTER_MARKER,
   MASTER_PROMPT_FILE,
   PLATFORM_ENTRY_FILES,
+  planEntryPointers,
 } from "../agents/entry-pointers.js";
 import { planSubagents, SUBAGENT_MARKER } from "../agents/subagents.js";
 import { CONFIG_PATH, readConfig, stateFilePath } from "../core/config.js";
@@ -603,5 +604,72 @@ describe("verifySetup", () => {
     });
     const cfgEdit = applied.edits.find((e) => e.path === CONFIG_PATH);
     expect(cfgEdit?.after).toContain("schema_version: 2");
+  });
+});
+
+describe("a project with its own CLAUDE.md", () => {
+  const sync = { fix: false, defaultCommand: NEW };
+  const entryCheck = async (dir: string) =>
+    (await verifySetup(dir, await readConfig(dir), ["claude-code"])).find(
+      (line) => line.id === "artifacts.entry.claude-code",
+    );
+
+  it.each([
+    "# My project\n\nUse tabs.\n",
+    "# My project\r\n\r\nUse tabs.",
+    "Rules: @AGENTS.md\n",
+    "We plan to try Catenext later.\n",
+  ])("init adds the block once, verify accepts it, and remove restores %j", async (mine) => {
+    const dir = await mkdtemp(join(tmpdir(), "catenext-own-claude-"));
+    const own = () => readFile(join(dir, "CLAUDE.md"), "utf8");
+    try {
+      await writeFile(join(dir, "CLAUDE.md"), mine);
+      const setup = { root: dir, platforms: ["claude-code"] as const, mcpCommand: CMD };
+      await applyInit(dir, await planInit({ ...setup, platforms: ["claude-code"] }));
+      const withBlock = await own();
+      expect(withBlock.startsWith(mine)).toBe(true);
+      expect(withBlock).toContain("@CATENEXT.md");
+      expect(withBlock.match(/@AGENTS\.md/g)).toHaveLength(1);
+      expect(await entryCheck(dir)).toMatchObject({ ok: true });
+
+      expect(await planInit({ ...setup, platforms: ["claude-code"] })).toEqual([]);
+      expect(await planEntryPointers(dir, ["claude-code"])).toEqual([]);
+
+      await writeFile(join(dir, "CLAUDE.md"), withBlock.replace("in full", "quickly"));
+      expect(await entryCheck(dir)).toMatchObject({ ok: false, fixKey: "sync" });
+      await applyFileEdits(dir, await planEntryPointers(dir, ["claude-code"]));
+      expect(await own()).toBe(withBlock);
+
+      await applyFileEdits(dir, await planRemove({ root: dir }));
+      expect(await own()).toBe(mine);
+    } finally {
+      await rmTemp(dir);
+    }
+  });
+
+  it("verify points a file without a block to plain sync, and broken markers to a manual fix", async () => {
+    await write("CLAUDE.md", "mine\n");
+    const missing = await entryCheck(root);
+    expect(missing).toMatchObject({ ok: false, fixKey: "sync" });
+    expect(missing?.hint).not.toContain("--force");
+    await write("CLAUDE.md", "mine\n<!-- catenext:entry:end -->\n");
+    const broken = await entryCheck(root);
+    expect(broken).toMatchObject({ ok: false, hint: expect.stringContaining("SELURUH isi file") });
+    expect(broken?.fixKey).toBeUndefined();
+    const warnings: string[] = [];
+    const edits = await planRemove({ root, onWarning: (message) => warnings.push(message) });
+    expect(edits.map((e) => e.path)).not.toContain("CLAUDE.md");
+    expect(warnings).toEqual([expect.stringContaining("CLAUDE.md")]);
+  });
+
+  it("leaves an AGENTS.md with broken markers alone and says so", async () => {
+    const mine = `Team\n${BLOCK_START}\nno end marker\nkeep me\n`;
+    await write(AGENTS_MD, mine);
+    const plan = await planSync({ root, ...sync });
+    expect(plan.edits).toEqual([]);
+    expect(plan.findings).toContainEqual({
+      level: "warn",
+      message: expect.stringContaining("AGENTS.md: penanda blok Catenext rusak"),
+    });
   });
 });

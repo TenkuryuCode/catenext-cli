@@ -159,13 +159,20 @@ export function renderClaim(res: McpToolOutput<"claim_task">): string {
   // Peringatan claim base (warning_details) dicetak ke stderr oleh printClaimWarnings.
   const detailed = new Set((res.warning_details ?? []).map((d) => d.message));
   for (const w of res.warnings) if (!detailed.has(w)) out.push(`! ${w}`);
+  const lease = res.lease_id ? ` --lease ${res.lease_id}` : "";
   out.push(
     "## Setelah selesai",
     "",
     "Commit pekerjaan Anda di branch kerja. Jangan merge ke default branch tanpa izin pengguna.",
-    `catenext done ${res.task.id} --notes "<ringkasan>" --verify "<perintah tes>"${res.lease_id ? ` --lease ${res.lease_id}` : ""}`,
+    ...(res.next_step_hint
+      ? [
+          `catenext run ${res.task.id}${lease}`,
+          "FAIL: perbaiki lalu ulangi dengan --resume. PASS: serahkan tanpa --verify (hasil run jadi bukti).",
+          `catenext done ${res.task.id} --notes "<ringkasan>"${lease}`,
+        ]
+      : [`catenext done ${res.task.id} --notes "<ringkasan>" --verify "<perintah tes>"${lease}`]),
     "Jika ada PR, tambahkan --pr <url> --base <branch>. Handoff lokal tidak memerlukan PR.",
-    `Bila buntu: catenext block ${res.task.id} --category <kategori> --reason "<alasan spesifik>"${res.lease_id ? ` --lease ${res.lease_id}` : ""}`,
+    `Bila buntu: catenext block ${res.task.id} --category <kategori> --reason "<alasan spesifik>"${lease}`,
   );
   return out.join("\n");
 }

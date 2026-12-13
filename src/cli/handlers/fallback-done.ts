@@ -1,15 +1,34 @@
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import {
   CompleteHandoffInput,
+  estimateHandoffTokens,
   HANDOFF_LIMITS,
   type HandoffSummary,
   ManageTaskInput,
   ReportBlockerInput,
   ReviewInput,
 } from "@catenext/shared";
+import { LocalServiceError } from "../../core/errors.js";
 import { hasAnsi, truncateVerifyOutput } from "../../core/log-truncator.js";
+import { samePath } from "../../core/paths.js";
+import { LocalStore } from "../../db/store.js";
+import {
+  findLatestPassingTaskRun,
+  listTaskRunFailures,
+  listTaskRuns,
+  type TaskRun,
+} from "../../db/task-run-store.js";
 import type { LocalService } from "../../service/index.js";
+import {
+  DEFAULT_RUNS_DIR,
+  planTaskRun,
+  RUNS_DIR_ENV,
+  type TaskRunOptions,
+  type TaskRunWarning,
+} from "../../task-run/index.js";
+import { earlierFailuresWarning } from "../../task-run/runner.js";
 import { type GitState, git, readGitState } from "./fallback-git.js";
 import { PlanningInputError, prepare, readJsonInput } from "./planning-context.js";
 
@@ -104,6 +123,188 @@ async function resolveDoneGitCwd(
   return cwd;
 }
 
+/**
+ * Run options shared by `catenext run` and the evidence lookup of `catenext done`. `root` is the
+ * project root inside the checkout of the task (its worktree when it has one). Logs always go to
+ * the primary checkout, so they never make a task worktree dirty and outlive its removal.
+ */
+export async function taskRunOptions(
+  service: LocalService,
+  taskId: string,
+  cwd?: string,
+): Promise<TaskRunOptions> {
+  const primary = service.getRepoRoot();
+  const config = service.getConfig();
+  return {
+    store: new LocalStore(service.stateFile),
+    projectId: config.project_id,
+    taskId,
+    root: await projectRootAt(primary, await resolveDoneGitCwd(service, taskId, cwd)),
+    config,
+    env: {
+      ...process.env,
+      [RUNS_DIR_ENV]: resolve(primary, process.env[RUNS_DIR_ENV]?.trim() || DEFAULT_RUNS_DIR),
+    },
+  };
+}
+
+/** The project can be a subfolder of the repository: map it into the checkout containing `cwd`. */
+async function projectRootAt(primary: string, cwd: string): Promise<string> {
+  const describe = async (dir: string) => {
+    const top = await git(["rev-parse", "--show-toplevel"], dir);
+    const common = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], dir);
+    return top && common ? { top: await realpath(top), common } : null;
+  };
+  const [main, current] = [await describe(primary), await describe(cwd)];
+  if (!main || !current || !samePath(main.common, current.common)) return primary;
+  const root = join(current.top, relative(main.top, await realpath(primary)));
+  if (!existsSync(root)) {
+    throw new LocalServiceError("worktree_changed", "The project is missing in the task checkout.");
+  }
+  return root;
+}
+
+interface RunEvidence {
+  run: TaskRun;
+  /** Earlier failures, removed agent steps and changed, deleted or weakened tests. */
+  warnings: TaskRunWarning[];
+}
+
+/** Latest run that fully passed on the current code with the current plan, or why there is none. */
+async function findRunEvidence(
+  service: LocalService,
+  taskId: string,
+  cwd: string,
+): Promise<RunEvidence | string> {
+  try {
+    const options = await taskRunOptions(service, taskId, cwd);
+    const { store, projectId } = options;
+    const any = await store.query((db) => listTaskRuns(db, projectId, taskId, { limit: 1 }));
+    if (!any.length) return "this task has no recorded run";
+    let plan = await planTaskRun(options);
+    const { run, failures } = await store.query((db) => ({
+      run: findLatestPassingTaskRun(db, projectId, taskId, plan.code_fingerprint),
+      failures: listTaskRunFailures(db, projectId, taskId, plan.code_fingerprint),
+    }));
+    if (!run) {
+      const failure = failures.at(-1);
+      return failure
+        ? `step "${failure.step_id}" of run ${failure.run_id} failed on the current code and no run passed completely since; fix the cause and run the checks again`
+        : "no run passed completely on the current code";
+    }
+    if (!run.steps.some(({ kind }) => kind === "command")) {
+      return "the last passing run executed no command";
+    }
+    const hasTest = (steps: readonly { step_id: string }[]) =>
+      steps.some(({ step_id }) => step_id === "test");
+    if (hasTest(run.steps) && !hasTest(plan.steps)) {
+      plan = await planTaskRun({ ...options, full: true });
+    }
+    // The plan has the default steps and the current agent steps, so a run from before an agent
+    // step was added, replaced or removed does not count.
+    const { steps } = run;
+    const same =
+      plan.code_fingerprint === run.code_fingerprint &&
+      steps.length === plan.steps.length &&
+      plan.steps.every(
+        ({ step_id, spec_hash, origin }, i) =>
+          steps[i]?.step_id === step_id &&
+          steps[i]?.origin === (origin ?? "default") &&
+          steps[i]?.spec_hash === (spec_hash ?? null),
+      );
+    if (!same) return "the checks of this task changed since the last passing run";
+    const forReviewer = (kind: string) =>
+      kind.startsWith("test_") || kind === "agent_steps_removed";
+    // Most important first: a long evidence line is cut at the end.
+    return {
+      run,
+      warnings: [
+        ...earlierFailuresWarning(failures),
+        ...plan.warnings.filter(({ kind }) => forReviewer(kind)),
+      ],
+    };
+  } catch (error) {
+    return `recorded runs cannot be checked: ${(error as Error).message}`;
+  }
+}
+
+/** One line that says what ran, at most as long as `verification_command` allows. */
+export function describeRunEvidence({ run, warnings }: RunEvidence, uncommitted: number): string {
+  const reused = run.steps.filter(({ status }) => status === "SKIPPED").length;
+  const head = `catenext run ${run.run_id} checks: ${run.steps.length} passed${reused ? ` (${reused} reused from an earlier pass on the same code)` : ""}, 0 failed: `;
+  const tail = [
+    uncommitted ? ` Included ${uncommitted} uncommitted path(s).` : "",
+    warnings.length ? ` Warnings: ${warnings.map(({ message }) => message).join("; ")}.` : "",
+  ].join("");
+  const names = run.steps.map(({ step_id, status, origin }) => {
+    const marks = [
+      ...(origin === "agent" ? ["added by agent"] : []),
+      ...(status === "SKIPPED" ? ["reused"] : []),
+    ];
+    return `${step_id}${marks.length ? ` (${marks.join(", ")})` : ""}`;
+  });
+  const max = HANDOFF_LIMITS.maxVerificationCommandLength;
+  for (let shown = names.length; shown >= 0; shown -= 1) {
+    const hidden = names.length - shown;
+    const list = [...names.slice(0, shown), ...(hidden ? [`+${hidden} more`] : [])].join(", ");
+    const text = `${head}${list}.${tail}`;
+    if (text.length <= max) return text;
+  }
+  return `${head}${names.length}.${tail}`.slice(0, max);
+}
+
+/** Add the evidence, and the names of affected test files when there is room, to a handoff. */
+export function attachRunEvidence(
+  handoff: Partial<HandoffSummary>,
+  evidence: RunEvidence,
+  uncommitted: number,
+): Partial<HandoffSummary> | null {
+  const verified = {
+    ...handoff,
+    verification_command: describeRunEvidence(evidence, uncommitted),
+  } as HandoffSummary;
+  const fits = (summary: HandoffSummary) =>
+    estimateHandoffTokens(summary) <= HANDOFF_LIMITS.maxTokens;
+  if (!fits(verified)) return null;
+  const details = evidence.warnings
+    .map(({ message, files = [] }) => (files.length ? `${message}: ${files.join(", ")}` : message))
+    .join("; ")
+    .replaceAll("`", "'");
+  if (!details) return verified;
+  const prefix = `${verified.notes_for_next_agent}\nRun warnings: `;
+  for (let room = HANDOFF_LIMITS.maxNotesLength - prefix.length; room >= 40; room -= 40) {
+    const text = details.length <= room ? details : `${details.slice(0, room - 3)}...`;
+    const noted = { ...verified, notes_for_next_agent: prefix + text };
+    if (fits(noted)) return noted;
+  }
+  return verified;
+}
+
+/** Without --verify: use a matching run as evidence, else explain on stderr and change nothing. */
+async function withRunEvidence(
+  service: LocalService,
+  taskId: string,
+  cwd: string,
+  handoff: Partial<HandoffSummary>,
+  gitState: GitState,
+): Promise<Partial<HandoffSummary>> {
+  const evidence = await findRunEvidence(service, taskId, cwd);
+  const uncommitted = (gitState.dirtyFiles ?? []).filter(
+    (path) => !/(?:^|\/)\.catenext\/(?:$|runs|catenext\.sqlite)/.test(path),
+  ).length;
+  const attached =
+    typeof evidence === "string" ? null : attachRunEvidence(handoff, evidence, uncommitted);
+  if (attached) {
+    console.error(`Verification evidence: ${attached.verification_command}`);
+    return attached;
+  }
+  const reason = typeof evidence === "string" ? evidence : "the handoff is too long to add it";
+  console.error(
+    `! No run to use as verification evidence: ${reason}. Run \`catenext run ${taskId} --lease <lease_id>\` before \`catenext done\`, or pass --verify.`,
+  );
+  return handoff;
+}
+
 export async function taskDone(service: LocalService, taskId: string, opts: DoneOptions) {
   if (opts.handoff && (opts.pr !== undefined || opts.base !== undefined)) {
     throw new PlanningInputError(
@@ -123,7 +324,9 @@ export async function taskDone(service: LocalService, taskId: string, opts: Done
   }
   const rawSummary = opts.handoff
     ? await readJsonInput(opts.handoff)
-    : buildHandoff(opts, gitState);
+    : opts.verify === undefined
+      ? await withRunEvidence(service, taskId, gitCwd, buildHandoff(opts, gitState), gitState)
+      : buildHandoff(opts, gitState);
   const summary =
     opts.handoff &&
     rawSummary &&

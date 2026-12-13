@@ -28,6 +28,31 @@ async function setup(layout?: "monorepo") {
 }
 
 describe("claim without worktree for read/verify personas", () => {
+  it("returns the check command to write personas only", async () => {
+    await ctx.service.callTool("upsert_persona", { alias: "dev", role: "backend", repos: ["be"] });
+    await ctx.service.callTool("upsert_persona", {
+      alias: "arch",
+      role: "architect",
+      repos: ["be"],
+    });
+    const { id } = await ctx.draft([
+      plan("read", { persona: "arch", verify_command: "npm test" }),
+      plan("write", { persona: "dev", verify_command: "npm test" }),
+    ]);
+    for (const ref of ["read", "write"]) await ctx.manage("approve_plan", id(ref));
+    const read = await ctx.service.callTool("claim_task", {
+      task_id: id("read"),
+      agent_alias: "arch",
+    });
+    expect(read).not.toHaveProperty("next_step_hint");
+    await ctx.service.callTool("release_task", { task_id: id("read"), lease_id: read.lease_id });
+    const write = await ctx.service.callTool("claim_task", {
+      task_id: id("write"),
+      agent_alias: "dev",
+    });
+    expect(write.next_step_hint).toContain(`catenext run ${id("write")} --lease ${write.lease_id}`);
+  });
+
   it("lets a reviewer claim without worktree while a branch reservation exists", async () => {
     const { svc, id } = await setup();
     const { lease_id } = await svc.callTool("claim_task", {

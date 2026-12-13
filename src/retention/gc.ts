@@ -1,6 +1,18 @@
-import { statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { isWithin } from "../core/paths.js";
+import { deleteTaskRun, listTaskRuns, type TaskRun } from "../db/task-run-store.js";
 import { purgeOrphanEmbeddingChunks } from "../search/index.js";
+import { DEFAULT_RUNS_DIR, RUNS_DIR_ENV } from "../task-run/log-store.js";
 
 /** Milestone `task_events.event` values preserved during Tier 2 history compaction. */
 export const MILESTONE_TASK_EVENTS = [
@@ -18,6 +30,8 @@ export interface GcProjectOptions {
   compact_history?: boolean;
   active_embedding_model?: string | null;
   db_file_path?: string;
+  /** Checkout whose run logs are cleaned. Without it, task runs and their logs are left alone. */
+  repo_root?: string;
 }
 
 export interface GcProjectResult {
@@ -35,6 +49,12 @@ export interface GcProjectResult {
    */
   estimated_reclaimed_bytes: number | null;
   vacuumed: boolean;
+  /** Task runs removed: log directory, database rows, or both. Dry-run: would be removed. */
+  deleted_task_runs_count: number;
+  /** Size of the removed log files; not part of the database sizes above. */
+  deleted_run_log_bytes: number;
+  /** Runs that could not be cleaned; the next gc tries again. */
+  failed_run_cleanup_count: number;
 }
 
 /**
@@ -193,10 +213,209 @@ export function compactHistoryInProject(
   }
 }
 
+/** Runs kept per active task. */
+export const KEEP_RUNS_PER_TASK = 3;
+/** Runs of active tasks not updated for this long are removed, except the latest one. */
+export const RUN_LOG_TTL_MS = 7 * 24 * 60 * 60_000;
+
+const MINUTE_MS = 60_000;
+/** Time a live run may need besides the step timeout: planning, fingerprints, the file lock. */
+const ACTIVE_RUN_SLACK_MS = 10 * MINUTE_MS;
+/** A run still writes `meta.json` and its report after the last step was recorded. */
+const FINISHED_RUN_GRACE_MS = MINUTE_MS;
+/** The runner creates the directory before the rows, so a new one is not yet an orphan. */
+const ORPHAN_GRACE_MS = 60 * MINUTE_MS;
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const RUN_FILE = /^(?:[a-z0-9][a-z0-9_-]{0,63}\.log|meta\.json(?:\.tmp)?)$/;
+
+interface RunCleanup {
+  deleted: number;
+  bytes: number;
+  failed: number;
+}
+
+interface RunDir {
+  path: string;
+  /** Files written by the runner. Anything else is never touched. */
+  files: string[];
+  bytes: number;
+  newest_ms: number;
+  has_other_entries: boolean;
+}
+
+/** Real path of the runs directory, or null when there is none. Never creates it. */
+function findRunsDir(root: string): string | null {
+  const dir = resolve(root, process.env[RUNS_DIR_ENV]?.trim() || DEFAULT_RUNS_DIR);
+  // The runner refuses such a directory, so whatever it contains is not a run log.
+  if (!existsSync(dir) || isWithin(root, dir)) return null;
+  return realpathSync(dir);
+}
+
+/** Names of real subdirectories (no links) that are UUIDs. */
+function uuidDirs(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && UUID.test(entry.name))
+    .map((entry) => entry.name);
+}
+
+function readRunDir(path: string): RunDir {
+  const run: RunDir = {
+    path,
+    files: [],
+    bytes: 0,
+    newest_ms: lstatSync(path).mtimeMs,
+    has_other_entries: false,
+  };
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (!entry.isFile() || !RUN_FILE.test(entry.name)) {
+      run.has_other_entries = true;
+      continue;
+    }
+    const file = join(path, entry.name);
+    const { size, mtimeMs } = lstatSync(file);
+    run.files.push(file);
+    run.bytes += size;
+    run.newest_ms = Math.max(run.newest_ms, mtimeMs);
+  }
+  return run;
+}
+
+/**
+ * True while a run may still be executing. The runner updates a run when it starts and after each
+ * step, so an unfinished run is live until the longest pending step would have timed out.
+ */
+function mayBeActive(run: TaskRun, now: number): boolean {
+  const updated = Date.parse(run.updated_at);
+  if (Number.isNaN(updated)) return true;
+  const pending = run.steps.filter((step) => step.status === "PENDING");
+  if (run.steps.some((step) => step.status === "FAIL") || pending.length === 0) {
+    return now < updated + FINISHED_RUN_GRACE_MS;
+  }
+  const timeouts = pending.map(
+    (step) => Number((step.spec as { timeout_s?: unknown } | null)?.timeout_s) || 0,
+  );
+  return now < updated + Math.max(...timeouts) * 1000 + ACTIVE_RUN_SLACK_MS;
+}
+
+/**
+ * Whether the runs of a task are still needed. A database and a runs directory can serve several
+ * projects, so a task missing here is "ended" only with proof that this project deleted it: its
+ * `cancel` event. Otherwise it is "unknown" and its logs are kept.
+ */
+function taskState(
+  db: DatabaseSync,
+  projectId: string,
+  taskId: string,
+): "active" | "ended" | "unknown" {
+  const task = db
+    .prepare(
+      `SELECT t.status, COALESCE(t.archived_at, e.archived_at) AS archived_at
+       FROM tasks t LEFT JOIN epics e ON e.project_id = t.project_id AND e.id = t.epic_id
+       WHERE t.project_id = ? AND t.id = ?`,
+    )
+    .get(projectId, taskId);
+  if (task) return task.status === "DONE" || task.archived_at !== null ? "ended" : "active";
+  if (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(taskId)) return "unknown";
+  const cancelled = db
+    .prepare("SELECT 1 FROM task_events WHERE project_id = ? AND task_id = ? AND event = 'cancel'")
+    .get(projectId, taskId);
+  return cancelled ? "ended" : "unknown";
+}
+
+/**
+ * Remove run logs together with their rows: all runs of DONE, archived and cancelled tasks, and for
+ * other tasks those beyond the latest {@link KEEP_RUNS_PER_TASK} or older than
+ * {@link RUN_LOG_TTL_MS}. The latest run of an active task stays, because `--resume` continues it.
+ * Runs that may be executing always stay. Evidence of a DONE task is kept in its handoff.
+ */
+function cleanTaskRuns(
+  db: DatabaseSync,
+  projectId: string,
+  root: string,
+  dryRun: boolean,
+): RunCleanup {
+  const now = Date.now();
+  const result: RunCleanup = { deleted: 0, bytes: 0, failed: 0 };
+  const attempt = (fn: () => void) => {
+    try {
+      fn();
+    } catch {
+      result.failed += 1;
+    }
+  };
+
+  /** Files go first: if that fails the rows stay, and the next gc finds the run again. */
+  const remove = (dir: RunDir | null, runId: string | null) => {
+    if (!dryRun) {
+      for (const file of dir?.files ?? []) unlinkSync(file);
+      if (dir && !dir.has_other_entries) rmdirSync(dir.path);
+      if (runId) deleteTaskRun(db, projectId, runId);
+    }
+    result.deleted += 1;
+    result.bytes += dir?.bytes ?? 0;
+  };
+
+  const cleanTask = (taskId: string, taskDir: string | null) => {
+    const state = taskState(db, projectId, taskId);
+    if (state === "unknown") return;
+    const runs = listTaskRuns(db, projectId, taskId);
+    const onDisk = new Set(taskDir ? uuidDirs(taskDir) : []);
+    const readDir = (runId: string) =>
+      taskDir && onDisk.has(runId) ? readRunDir(join(taskDir, runId)) : null;
+
+    for (const [index, run] of runs.entries()) {
+      const expired = now - Date.parse(run.updated_at) > RUN_LOG_TTL_MS;
+      const wanted =
+        state === "active" && (index === 0 || (index < KEEP_RUNS_PER_TASK && !expired));
+      if (wanted || mayBeActive(run, now)) continue;
+      attempt(() => {
+        const dir = readDir(run.run_id);
+        // Logs written from another checkout or runs directory are cleaned from there.
+        const elsewhere = run.steps.some(
+          ({ log_path }) =>
+            log_path && existsSync(log_path) && !(dir && isWithin(log_path, dir.path)),
+        );
+        if (!elsewhere) remove(dir, run.run_id);
+      });
+    }
+
+    const known = new Set(runs.map((run) => run.run_id));
+    const orphanAge = state === "active" ? RUN_LOG_TTL_MS : ORPHAN_GRACE_MS;
+    for (const runId of onDisk) {
+      if (known.has(runId)) continue;
+      attempt(() => {
+        // The same task id can exist in another project of this database.
+        if (db.prepare("SELECT 1 FROM task_run_plans WHERE run_id = ?").get(runId)) return;
+        const dir = readDir(runId);
+        if (!dir || now - dir.newest_ms <= orphanAge) return;
+        if (dir.files.length > 0 || !dir.has_other_entries) remove(dir, null);
+      });
+    }
+    if (!dryRun && taskDir && onDisk.size > 0 && readdirSync(taskDir).length === 0) {
+      rmdirSync(taskDir);
+    }
+  };
+
+  attempt(() => {
+    const runsDir = findRunsDir(root);
+    const onDisk = new Set(runsDir ? uuidDirs(runsDir) : []);
+    const stored = db
+      .prepare("SELECT DISTINCT task_id FROM task_run_plans WHERE project_id = ?")
+      .all(projectId)
+      .map((row) => String(row.task_id));
+    for (const taskId of new Set([...stored, ...onDisk])) {
+      const taskDir = runsDir && onDisk.has(taskId) ? join(runsDir, taskId) : null;
+      attempt(() => cleanTask(taskId, taskDir));
+    }
+  });
+  return result;
+}
+
 /**
  * Tier 2 physical garbage collection (`catenext gc`):
  * optionally compacts archived DONE task history (`compact_history`), purges orphan
- * `embedding_chunks`, and runs `PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;`
+ * `embedding_chunks`, removes old task runs with their logs, and runs `PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;`
  * when not in `dry_run` mode. Must be called outside any active SQLite transaction.
  */
 export function gcProject(
@@ -222,6 +441,10 @@ export function gcProject(
     activeModel: options.active_embedding_model,
     dryRun,
   });
+
+  const runs = options.repo_root
+    ? cleanTaskRuns(db, projectId, options.repo_root, dryRun)
+    : { deleted: 0, bytes: 0, failed: 0 };
 
   let vacuumed = false;
   if (!dryRun) {
@@ -256,5 +479,8 @@ export function gcProject(
     reclaimed_bytes: reclaimedBytes,
     estimated_reclaimed_bytes: estimatedReclaimedBytes,
     vacuumed,
+    deleted_task_runs_count: runs.deleted,
+    deleted_run_log_bytes: runs.bytes,
+    failed_run_cleanup_count: runs.failed,
   };
 }

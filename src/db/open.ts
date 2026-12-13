@@ -66,8 +66,22 @@ export interface StatePermissionOptions {
   aclProbe?: WinAclProbe;
 }
 
+let schemaUpgradeNotice: ((fromVersion: number, toVersion: number) => void) | null = null;
+
+/**
+ * Register how the user is told that a command migrated an existing database to a newer schema.
+ * The CLI prints one line on stderr; library and MCP use stay silent unless they set it.
+ */
+export function setSchemaUpgradeNotice(
+  notice: ((fromVersion: number, toVersion: number) => void) | null,
+): void {
+  schemaUpgradeNotice = notice;
+}
+
 export interface OpenDatabaseOptions extends StatePermissionOptions {
   readOnly?: boolean;
+  /** Called after an existing database was migrated to a newer schema (not for a new file). */
+  onMigrated?: (fromVersion: number, toVersion: number) => void;
 }
 
 export const ICACLS_TIMEOUT_MS = 5000;
@@ -885,7 +899,10 @@ export function openDatabaseAt(file: string, options: OpenDatabaseOptions = {}):
       }
       ensureDatabasePermissions(file, perm);
     }
-    runSchemaMigrations(db);
+    const migration = runSchemaMigrations(db);
+    if (migration.fromVersion > 0 && migration.toVersion > migration.fromVersion) {
+      (options.onMigrated ?? schemaUpgradeNotice)?.(migration.fromVersion, migration.toVersion);
+    }
     // Sidecars exist only after the first write, so harden once at the end of creation.
     ensureDatabasePermissions(file, { ...perm, hardenAcl: created });
     return db;

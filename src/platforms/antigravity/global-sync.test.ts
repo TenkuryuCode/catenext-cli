@@ -112,6 +112,7 @@ describe("antigravity global paths & renderers", () => {
     expect(be).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(be).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
     expect(be).toContain("claim_task");
+    expect(be.split("catenext run <id> --lease <lease_id>")).toHaveLength(2);
     expect(be).not.toContain("payments-api");
     expect(be).not.toContain("Stack:");
     expect(be).not.toContain("Owned repos:");
@@ -131,6 +132,7 @@ describe("antigravity global paths & renderers", () => {
     expect(scribe).toContain("disallowedTools: [write_file, edit_file, run_command]");
     expect(scribe).not.toContain("commandExecutionPolicy:");
     expect(scribe).toContain("read/verify only");
+    expect(`${reviewer}${scribe}`).not.toContain("catenext run");
   });
 
   it("renders native Antigravity SKILL.md with YAML frontmatter and global marker", () => {

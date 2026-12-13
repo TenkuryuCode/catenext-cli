@@ -11,6 +11,7 @@ import { registerPersonaCommands } from "./commands/persona.js";
 import { registerProjectCommands } from "./commands/project.js";
 import { registerPromptCommands } from "./commands/prompt.js";
 import { registerReviewCommands } from "./commands/review.js";
+import { registerRunCommand } from "./commands/run.js";
 import { registerSkillCommands } from "./commands/skill.js";
 import { registerStartCommand } from "./commands/start.js";
 import {
@@ -23,10 +24,20 @@ import { registerUnlockCommand } from "./commands/unlock.js";
 import { registerValidateCommand } from "./commands/validate.js";
 import { registerWorktreeCommands } from "./commands/worktree.js";
 import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
-import { checkpointDatabaseFile } from "./db/open.js";
+import { checkpointDatabaseFile, setSchemaUpgradeNotice } from "./db/open.js";
 
 /** Set by build.mjs from package.json; "0.0.0-dev" when run via tsc/tsx. */
 const VERSION = process.env.CATENEXT_BUILD_VERSION || "0.0.0-dev";
+
+// Once per process, on stderr so --json output stays clean.
+let upgradeNoticeShown = false;
+setSchemaUpgradeNotice((from, to) => {
+  if (upgradeNoticeShown) return;
+  upgradeNoticeShown = true;
+  console.error(
+    `! Catenext upgraded this project's database from schema ${from} to ${to}. Older Catenext versions cannot open it anymore; restore a \`catenext backup\` copy to go back.`,
+  );
+});
 
 const program = new Command();
 
@@ -47,6 +58,7 @@ registerUiCommand(program);
 registerProjectCommands(program);
 registerNextClaimCommands(program);
 registerWorktreeCommands(program);
+registerRunCommand(program);
 registerHandoffCommands(program);
 registerReviewCommands(program);
 registerApprovalModeCommand(program);

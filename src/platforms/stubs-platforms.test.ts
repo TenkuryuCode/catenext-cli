@@ -266,12 +266,12 @@ describe("non-claude stub output is frozen", () => {
 
   // Frozen after Paket C1/C2 (cross-platform permissions/frontmatter & slim OpenCode orchestrator); budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "a1bd44441ed8ddce78694e11fe62e686cd6f3af1ef7a6d8f51355547573699ea",
-    antigravity: "15135fe75840f693f572d7a09d9fd9e49b5a0af87d3c346ce9ad90a7bfc81621",
-    opencode: "37f222b6c93af1572e596a5ee337012213f5c0b60454b7d464b923a3c5eb151a",
-    codex: "25280c76b8827227e8bf68fc93635764c162c74a0fdce2797ce792ced10632f9",
-    vscode: "75d1e4ac124865e3ade0f6fec4a78e05ead057672d33bb225b4d28055502f1a3",
-    windsurf: "30986fa83bdb9d20ea479660da51d02051863f3c5bc3a8912018ff5f7edfbaae",
+    cursor: "b0d6a960517b881d371cdb2c4d66a7faa3ed76f2222cc2c7fb29ec99d8cab897",
+    antigravity: "d37b379f7a588dfd3a59bf8c30fa7411f96b98ed3eac101197a9b89ec08e8a95",
+    opencode: "5baa1d8bcab9e1b0b867e32ac1e901b39708944fdb89dfc810c7320f42016386",
+    codex: "ff3662383056415b5dc8bcca29c67ba042f477b913dde9aa536869b8cf2e0466",
+    vscode: "9abf54686fa9ba9dee440a9733b8555c3285ab1381a0ec70154a66c7cdc37e4f",
+    windsurf: "7c85c6ac5454095c723925032358754e4f38c08ce2e99fcf7839d62d765224f8",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -303,7 +303,7 @@ describe("non-claude stub output is frozen", () => {
 
   it("platform-less renderSubagentBody is byte-identical", () => {
     const body = personas.map((p) => renderSubagentBody(p, ctx)).join("\u0000");
-    expect(sha(body)).toBe("6f9c0063402585a8026e95d011ba66276b28db7f61ca3f7235deacc12dbc496a");
+    expect(sha(body)).toBe("e5c9093282b5d6c40bf5070863e29fe8b45aa8f976153d98809e1b1fcb693ab8");
   });
 });
 
@@ -455,6 +455,34 @@ describe("persona stub token budgets with confirmed projectContext", () => {
         }
         if (platform === "codex" && (persona.alias === "reviewer" || persona.alias === "arch")) {
           expect(stub).toContain('sandbox_mode = "read-only"');
+        }
+      }
+    },
+  );
+
+  it.each([...platforms, "windsurf"] as const)(
+    "tells implementers once to use `catenext run`, and never read/verify personas, on %s",
+    (platform) => {
+      const contexts = [
+        undefined,
+        ...(["lean", "balanced"] as const).flatMap((work_style) =>
+          (["inplace", "epic", "task"] as const).map((mode) =>
+            ProjectContextSchema.parse({
+              ...confirmed,
+              work_style,
+              isolation: { mode, max_worktrees: 2 },
+            }),
+          ),
+        ),
+      ];
+      for (const projectContext of contexts) {
+        const ctx = { stack: ["node"], personas: [...confirmedPersonas], projectContext };
+        for (const persona of confirmedPersonas) {
+          const stub = renderSubagent(persona, ctx, platform);
+          const runs = stub.split("catenext run <id> --lease <lease_id>").length - 1;
+          const readOnly = persona === reviewer || persona === arch;
+          expect(runs, `${persona.alias}/${projectContext?.work_style}`).toBe(readOnly ? 0 : 1);
+          expect(stub.includes("--resume")).toBe(!readOnly);
         }
       }
     },

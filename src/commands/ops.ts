@@ -103,7 +103,8 @@ export function registerOpsCommands(program: Command, version: string) {
             force: Boolean(opts.force),
             defaultCommand: defaultMcpCommand,
           });
-          const service = await cliService(root);
+          // A preview must leave the database as it is, including its schema version.
+          const service = await cliService(root, { readOnly: Boolean(opts.dryRun) });
           const { personas } = await service.callTool("list_personas", {});
           const discoveredAntigravityGlobal = platforms.includes("antigravity")
             ? await discoverAntigravityGlobalAgents()
@@ -140,6 +141,8 @@ export function registerOpsCommands(program: Command, version: string) {
           const { planEntryPointers } = await import("../agents/entry-pointers.js");
           const pointers = await planEntryPointers(root, platforms, {
             force: Boolean(opts.force),
+            planned: new Set(plan.edits.map((edit) => edit.path)),
+            onWarning: (message) => plan.findings.push({ level: "warn", message }),
           });
           const allEdits = [...plan.edits, ...sub.edits, ...pointers];
           const fixable = plan.findings.some((f) => f.level === "fixable");
@@ -451,7 +454,9 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("gc")
-    .description("Compact archived DONE task history, purge orphan embeddings, and VACUUM")
+    .description(
+      "Clean old `catenext run` logs, compact archived DONE task history, purge orphan embeddings, and VACUUM",
+    )
     .option("--dry-run", "Preview changes without modifying DB")
     .option(
       "--compact-history",
@@ -462,7 +467,7 @@ export function registerOpsCommands(program: Command, version: string) {
     .action(
       (opts: { dryRun?: boolean; compactHistory?: boolean; json?: boolean; pretty?: boolean }) =>
         friendly(async () => {
-          const res = await (await cliService()).gc({
+          const res = await (await cliService(undefined, { readOnly: Boolean(opts.dryRun) })).gc({
             dry_run: Boolean(opts.dryRun),
             compact_history: Boolean(opts.compactHistory),
           });
@@ -477,6 +482,9 @@ export function registerOpsCommands(program: Command, version: string) {
             console.log(
               `  would compact_tasks=${res.compacted_task_count}, delete_events=${res.deleted_task_events_count}, purge_embeddings=${res.purged_embedding_chunks_count}`,
             );
+            console.log(
+              `  would delete_task_runs=${res.deleted_task_runs_count} (${res.deleted_run_log_bytes} bytes of logs)`,
+            );
             if (res.before_bytes !== null) {
               console.log(
                 `  size: ${res.before_bytes} bytes; estimated reclaim ~${res.estimated_reclaimed_bytes ?? 0} bytes`,
@@ -490,6 +498,9 @@ export function registerOpsCommands(program: Command, version: string) {
           );
           console.log(
             `  compacted_tasks=${res.compacted_task_count}, deleted_events=${res.deleted_task_events_count}, purged_embeddings=${res.purged_embedding_chunks_count}`,
+          );
+          console.log(
+            `  deleted_task_runs=${res.deleted_task_runs_count} (${res.deleted_run_log_bytes} bytes of logs), failed=${res.failed_run_cleanup_count}`,
           );
           if (res.before_bytes !== null && res.after_bytes !== null) {
             console.log(

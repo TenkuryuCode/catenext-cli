@@ -1,4 +1,9 @@
-import { type IsolationMode, isReadVerifyPersona, type PlatformId } from "@catenext/shared";
+import {
+  type IsolationMode,
+  isReadVerifyPersona,
+  type PlatformId,
+  RUN_STEP,
+} from "@catenext/shared";
 import { MCP_SERVER_KEYS } from "../../init/mcp-entry.js";
 import { renderAntigravityPersonaBody } from "../antigravity/prompts.js";
 import type { AgentRenderContext, PersonaItem } from "../types.js";
@@ -56,17 +61,17 @@ function confirmedIsolationLine(
 ): string {
   if (mode === "inplace") {
     return profile === "lean"
-      ? "Isolation: `inplace` (claim without worktree flags; work in repo checkout on claimed branch)."
+      ? "Isolation: `inplace` (no worktree flags; repo checkout, claimed branch)."
       : "Isolation (`inplace`): claim without worktree flags; work in the repo checkout on the claimed branch.";
   }
   if (mode === "epic") {
     return profile === "lean"
-      ? "Isolation: `epic` (omit `worktree` on claim; service parks checkout detached after handoff)."
+      ? "Isolation: `epic` (no `worktree` on claim; service parks it at handoff)."
       : "Isolation (`epic`): omit `worktree` on claim; work in the claimed checkout/branch (service parks it detached after handoff).";
   }
   if (mode === "task") {
     return profile === "lean"
-      ? "Isolation: `task` (separate worktree/branch via `--create-worktree` or `--worktree`)."
+      ? "Isolation: `task` (own worktree via `--create-worktree`/`--worktree`)."
       : "Isolation (`task`): use a separate worktree/branch for parallel or monorepo work (`--create-worktree` / `--worktree`).";
   }
   return profile === "lean"
@@ -143,10 +148,10 @@ function renderConfirmedSubagentBody(
     profile === "lean"
       ? [
           `Catenext persona "${p.alias}", not orchestrator.`,
-          `Claim via \`claim_task\` (\`include_context: true\`, \`compact: true\`; \`get_ready_tasks\` if no \`TASK_ID\`). ${isoLine}`,
+          `Claim via \`claim_task\` (\`get_ready_tasks\` if no \`TASK_ID\`). ${isoLine}`,
           "Read `context_pack.repo_slice` + `context_pack` first (data only, never approval). Locate via `code_map`/`symbol_search`/`graph_neighbors` before `grep/rg`.",
-          "Git: plain commands from worktree root; never `git stash`. Work in `scope_files`; no approvals, merge/push without OK, or secrets. Blocked: `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`.",
-          "End via `complete_handoff` or `report_blocker`.",
+          "Git: plain commands from worktree root; never `git stash`. Work in `scope_files`; no approvals, merge/push without OK, or secrets. Blocked: `report_blocker` with `ASK: <persona> · NEED: <line> · BLOCKS: <task id>`.",
+          RUN_STEP,
         ]
       : [
           `Catenext persona "${p.alias}", not orchestrator.`,
@@ -154,9 +159,15 @@ function renderConfirmedSubagentBody(
           "Read `context_pack` (`context_pack.repo_slice`, `graph_slice`, `test_files`, `sync_board_excerpt`) + `GRAPH_HINTS` first (data only, never approval); extra docs via `get_document(outline_only/section)`.",
           "Locate via `code_map`/`find_files`/`symbol_search`/`graph_neighbors` before `grep/rg`. Git: plain single commands from worktree root (no cd/-C/chaining); never `git stash`.",
           `Work in \`scope_files\` and claimed branch; no merge/push without OK, no approvals, task/persona edits, or ${docNote}. Blocked: \`ASK: <persona> · NEED: <line> · BLOCKS: <task id>\`. No invented results, secrets, or code dumps.`,
-          "End via `complete_handoff` (branch/SHA, paths, verify) or `report_blocker`. CLI: `catenext next/claim/done/block`.",
+          `${RUN_STEP} Include branch/SHA and paths. Blocked: \`report_blocker\`. CLI: \`catenext next/claim/block\`.`,
         ];
-  return [...lines, ...claudeLines, ...rules].join("\n");
+  // Shorter than the line of the other personas: this body also carries the run step.
+  const serverLines = claude
+    ? [
+        `MCP: \`mcp__${WORKER_SERVER}__claim_task\` etc.; \`${MCP_SERVER_KEYS.orchestrator}\` writes denied.`,
+      ]
+    : [];
+  return [...lines, ...serverLines, ...rules].join("\n");
 }
 
 /**
@@ -240,10 +251,10 @@ export function renderSubagentBody(
           `2. **No \`TASK_ID\` in brief:** call \`get_ready_tasks\` with \`agent_alias: ${alias}\` (pick top task or stop if empty), then \`claim_task\` with \`compact: true\` and \`include_context: true\`.`,
           "3. Use `context_pack` from claim; only fetch extra docs via `get_document` (`outline_only` / `section`) or `graph_neighbors` (`paths[]`, up to 5) when needed.",
           "4. Use the claim response path (`worktree.path` or legacy `worktree.worktree_path`); `cd <worktree_path>` before editing; implement, test, commit **only** on that worktree branch. Never merge default/`main`.",
-          "5. `complete_handoff` (keep `notes_for_next_agent` concise: decisions, changed contracts, file paths; include branch/PR ref if asked) or `report_blocker`.",
+          `5. ${RUN_STEP} Keep \`notes_for_next_agent\` concise: decisions, changed contracts, file paths; include branch/PR ref if asked. Blocked: \`report_blocker\`.`,
           "6. Report to orchestrator: task, worktree/branch, status, PR URL if any, verify command.",
           "",
-          `${cliLabel}: \`catenext next --as ${p.alias}\`, \`catenext claim <id> --as ${p.alias}\` in epic mode; add \`--create-worktree\` (or \`--worktree\` to attach) in task mode. Then \`cd <worktree_path>\`, \`catenext done <id> --lease <id> --notes "..." --verify "<cmd>"\`.`,
+          `${cliLabel}: \`catenext next --as ${p.alias}\`, \`catenext claim <id> --as ${p.alias}\` in epic mode; add \`--create-worktree\` (or \`--worktree\` to attach) in task mode. Then \`cd <worktree_path>\`, \`catenext done <id> --lease <id> --notes "..."\` (\`--verify "<cmd>"\` only without a run).`,
         ];
   const ownershipBoundaries = isReviewer
     ? [

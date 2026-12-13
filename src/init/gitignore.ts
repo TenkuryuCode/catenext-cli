@@ -11,6 +11,7 @@ const LOCAL_PATHS = [
   ".catenext/state.json.lock/",
   ".catenext/state.json.*.tmp",
   ".catenext/cache/",
+  ".catenext/runs/",
 ];
 
 export const SECURITY_IGNORE_PATTERNS: readonly string[] = [

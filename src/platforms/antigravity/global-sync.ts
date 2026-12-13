@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isReadVerifyPersona } from "@catenext/shared";
+import { isReadVerifyPersona, RUN_STEP } from "@catenext/shared";
 import { ConfigError, isMissingFile } from "../../core/config.js";
 import { renameWithRetry, unlinkWithRetry } from "../../core/fs-retry.js";
 import { DEFAULT_PERSONAS } from "../../init/seed.js";
@@ -235,8 +235,8 @@ export function renderGlobalAntigravityPersona(persona: PersonaItem): string {
           "",
           `1. Call \`claim_task\` (\`task_id\`, \`agent_alias: ${aliasJson}\`, \`compact: true\`, \`include_context: true\`); if no \`TASK_ID\` was provided, call \`get_ready_tasks\` first.`,
           "2. Read runtime project facts, `scope_files`, `doc_refs`, `verify_command`, and `context_pack` from the claim response.",
-          "3. Work only in the claimed checkout/branch and `scope_files`; run `verify_command` and commit on the claimed branch. Never run `git stash` or merge to default/`main`.",
-          "4. Finish with `complete_handoff` (concise decisions, changed contracts, file paths, verify output) or `report_blocker`, then report to the orchestrator.",
+          "3. Work only in the claimed checkout/branch and `scope_files` and commit there. Never run `git stash` or merge to default/`main`.",
+          `4. ${RUN_STEP} Handoff: concise decisions, changed contracts, file paths. Blocked: \`report_blocker\`. Then report to the orchestrator.`,
         ];
 
   return [
