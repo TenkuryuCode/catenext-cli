@@ -15,7 +15,7 @@ beforeEach(() => ctx.setup());
 afterEach(() => ctx.teardown());
 
 describe("LocalService graph freshness and hybrid search", () => {
-  it("surfaces parallel active/ready scope_files overlap warnings in session_brief hints within cap", async () => {
+  it("surfaces planned scope_files overlap warnings in session_brief hints within cap", async () => {
     await ctx.service.callTool("upsert_persona", {
       alias: "be",
       role: "backend",
@@ -51,7 +51,11 @@ describe("LocalService graph freshness and hybrid search", () => {
     }
 
     // Claim t1 so it is active IN_PROGRESS while t2, t4, t5 are parallel ready (t3 depends on t1).
-    await ctx.service.callTool("claim_task", { task_id: id("t1"), agent_alias: "be" });
+    await ctx.service.callTool("manage_task", {
+      action: "start",
+      task_id: id("t1"),
+      agent_alias: "be",
+    });
 
     const brief = await ctx.service.callTool("session_brief", {});
     expect(brief.hints).toBeDefined();
@@ -59,14 +63,15 @@ describe("LocalService graph freshness and hybrid search", () => {
     for (const h of brief.hints ?? []) {
       expect(h.length).toBeLessThanOrEqual(160);
     }
-    const overlapHint = brief.hints?.find((h) => h.includes("Parallel scope_files overlap"));
+    const overlapHint = brief.hints?.find((h) => h.includes("Planned scope_files overlap"));
     expect(overlapHint).toBeDefined();
     expect(overlapHint).toContain("apps/api/src/routes.ts");
     expect(overlapHint).toContain("apps/api/src/db.ts");
-    expect(overlapHint).not.toContain("apps/api/src/only-seq.ts");
+    // t3 is sequenced after t1, but t5's glob still overlaps it, so the planned hint keeps it.
+    expect(overlapHint).toContain("apps/api/src/only-seq.ts");
   });
 
-  it("routes read-only MCP calls through store.read and single-task mutations through taskTransaction", async () => {
+  it("routes read-only MCP calls through store.read and lifecycle mutations through transaction", async () => {
     await ctx.service.callTool("upsert_persona", { alias: "be", role: "backend" });
     await ctx.service.callTool("save_document", {
       slug: "blueprint",
@@ -81,62 +86,37 @@ describe("LocalService graph freshness and hybrid search", () => {
     const querySpy = vi.spyOn(LocalStore.prototype, "query");
     const readSpy = vi.spyOn(LocalStore.prototype, "read");
     const txSpy = vi.spyOn(LocalStore.prototype, "transaction");
-    const taskTxSpy = vi.spyOn(LocalStore.prototype, "taskTransaction");
 
     await ctx.service.callTool("get_project_board", {});
-    await ctx.service.callTool("get_ready_tasks", {});
     await ctx.service.callTool("list_epics", {});
     await ctx.service.callTool("list_personas", {});
     await ctx.service.callTool("get_document", { slug: "blueprint" });
     await ctx.service.callTool("search_context", { query: "t1", sources: ["task"] });
     await ctx.service.callTool("session_brief", {});
 
-    expect(querySpy).toHaveBeenCalledTimes(7);
-    expect(readSpy).toHaveBeenCalledTimes(4);
+    expect(querySpy).toHaveBeenCalledTimes(6);
+    expect(readSpy).toHaveBeenCalledTimes(3);
     expect(txSpy).not.toHaveBeenCalled();
 
-    // Claim t1 (full transaction), then release_task uses taskTransaction.
-    const claim1 = await ctx.service.callTool("claim_task", {
-      task_id: id("t1"),
-      agent_alias: "be",
-    });
-    expect(txSpy).toHaveBeenCalledTimes(1);
-    txSpy.mockClear();
-
-    await ctx.service.callTool("release_task", { task_id: id("t1"), lease_id: claim1.lease_id });
-    expect(taskTxSpy).toHaveBeenCalledTimes(1);
-    expect(txSpy).not.toHaveBeenCalled();
-
-    // Lease renewal on a read-only call routes through transaction.
-    const claim2 = await ctx.service.callTool("claim_task", {
+    // Lifecycle mutations (start/reset/block/record) each run in one store transaction.
+    for (const action of ["start", "reset"] as const) {
+      await ctx.service.callTool("manage_task", { action, task_id: id("t1"), agent_alias: "be" });
+    }
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("t2") });
+    await ctx.service.callTool("manage_task", {
+      action: "block",
       task_id: id("t2"),
-      agent_alias: "be",
-    });
-    txSpy.mockClear();
-    readSpy.mockClear();
-    await ctx.service.callTool("get_ready_tasks", { lease_id: claim2.lease_id });
-    expect(txSpy).toHaveBeenCalledTimes(1);
-    expect(readSpy).not.toHaveBeenCalled();
-
-    // report_blocker and complete_handoff use taskTransaction.
-    taskTxSpy.mockClear();
-    await ctx.service.callTool("report_blocker", {
-      task_id: id("t2"),
-      lease_id: claim2.lease_id,
       category: "other",
       reason: "Waiting for schema",
     });
     await ctx.manage("unblock", id("t2"));
-    const claim3 = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("t2") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("t2"),
-      agent_alias: "be",
-    });
-    await ctx.service.callTool("complete_handoff", {
-      task_id: id("t2"),
-      lease_id: claim3.lease_id,
       handoff_summary: handoff(),
     });
-    expect(taskTxSpy).toHaveBeenCalledTimes(2);
+    expect(txSpy).toHaveBeenCalledTimes(7);
   });
 
   it("gates checkGraphFreshness behind TTL and .git/index/.git/HEAD mtime", async () => {
@@ -172,7 +152,7 @@ describe("LocalService graph freshness and hybrid search", () => {
     expect(invalidated.reason).toBe("modified_files");
   });
 
-  it("supports hybrid RRF search_context with FTS5 fallback and reranks claim_task context_pack slices within 4096 B", async () => {
+  it("supports hybrid RRF search_context with FTS5 fallback", async () => {
     await mkdir(join(ctx.root, "src"), { recursive: true });
     await writeFile(
       join(ctx.root, "src/a-unrelated.ts"),
@@ -269,21 +249,6 @@ describe("LocalService graph freshness and hybrid search", () => {
     expect(fallbackSearch.reranked).toBe(false);
     expect(fallbackSearch.degraded).toBe(false);
     expect(fallbackSearch.hits.map((h) => h.ref)).toEqual(["src/b-relevant.ts"]);
-
-    // 3. claim_task reranks context_pack.graph_slice by cosine similarity to prompt_instruction within 4096 B
-    const claimed = await embService.callTool("claim_task", {
-      task_id: taskId,
-      agent_alias: "be",
-      include_context: true,
-    });
-    expect(claimed.context_pack).toBeDefined();
-    expect(claimed.context_pack?.graph_slice?.map((f) => f.path)).toEqual([
-      "src/b-relevant.ts",
-      "src/a-unrelated.ts",
-    ]);
-    expect(Buffer.byteLength(JSON.stringify(claimed.context_pack), "utf8")).toBeLessThanOrEqual(
-      4096,
-    );
   });
 
   it("persists, merges, and clears per-platform persona model overrides across upsert_persona, list_personas, and get_project_board", async () => {

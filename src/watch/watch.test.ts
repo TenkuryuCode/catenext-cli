@@ -3,12 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  type CatenextConfig,
-  CatenextConfigSchema,
-  LOCK_LEASE_MS,
-  type McpToolInput,
-} from "@catenext/shared";
+import { type CatenextConfig, CatenextConfigSchema, type McpToolInput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalProject, LocalTask } from "../core/state.js";
 import { openDatabaseAt } from "../db/open.js";
@@ -56,7 +51,7 @@ function project(overrides: Partial<LocalProject> = {}): LocalProject {
 }
 
 describe("buildWatchSnapshot", () => {
-  it("summarizes board counts, active leases, approvals, and events", () => {
+  it("summarizes board counts, delegations, approvals, and events", () => {
     const epicA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const epicB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const draftId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -85,35 +80,17 @@ describe("buildWatchSnapshot", () => {
             title: "Implement watch",
             status: "IN_PROGRESS",
             persona: "be",
-            lease: {
-              id: "sha256.abc",
+            delegation: {
               repo: "be",
               alias: "be",
-              expiresAt: new Date(start + 60_000).toISOString(),
-              worktree: {
-                session: "11111111-1111-4111-8111-111111111111",
-                worktree_path: "/tmp/wt-watch",
-                base_branch: "main",
-              },
-            },
-            branch: {
-              repo: "be",
-              name: "feat/watch",
-              worktree_path: "/tmp/wt-watch",
-              base_branch: "main",
+              startedAt: new Date(start - 60_000).toISOString(),
             },
           }),
           task({
             id: expiredId,
             epicId: epicA,
-            title: "Expired lease",
+            title: "Legacy in-progress without delegation",
             status: "IN_PROGRESS",
-            lease: {
-              id: "sha256.old",
-              repo: "be",
-              expiresAt: new Date(start - 1).toISOString(),
-            },
-            branch: { repo: "be", name: "feat/old" },
           }),
           task({
             id: reviewId,
@@ -155,9 +132,9 @@ describe("buildWatchSnapshot", () => {
     expect(snap.leases).toHaveLength(1);
     expect(snap.leases[0]).toMatchObject({
       task_id: progressId,
-      branch: "feat/watch",
-      worktree_path: "/tmp/wt-watch",
-      base_branch: "main",
+      persona: "be",
+      repo: "be",
+      started_at: new Date(start - 60_000).toISOString(),
     });
     expect(snap.approvals.map((row) => row.status).sort()).toEqual(["DRAFT", "NEEDS_REVIEW"]);
     expect(snap.events).toHaveLength(1);
@@ -221,11 +198,7 @@ describe("buildWatchSnapshot", () => {
           title: "Implement watch",
           persona: "be",
           repo: "be",
-          branch: "feat/watch",
-          worktree_path: "/tmp/wt",
-          base_branch: "main",
-          session: "s",
-          expires_at: new Date(start + 60_000).toISOString(),
+          started_at: new Date(start - 60_000).toISOString(),
         },
       ],
       approvals: [
@@ -248,7 +221,7 @@ describe("buildWatchSnapshot", () => {
       ],
     });
     expect(text).toContain("## Board");
-    expect(text).toContain("## Active leases / worktrees");
+    expect(text).toContain("## Delegated (IN_PROGRESS)");
     expect(text).toContain("@be");
     expect(text).toContain("## Pending human approvals");
     expect(text).toContain("DRAFT");
@@ -299,15 +272,7 @@ describe("collectWatchSnapshot + runWatch", () => {
     if (!draftId || !activeId) throw new Error("missing tasks");
     await service.callTool("manage_task", { action: "approve_plan", task_id: activeId });
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-    await service.callTool("claim_task", {
-      task_id: activeId,
-      worktree: {
-        session_id: randomUUID(),
-        branch: "feat/watch-test",
-        worktree_path: join(root, "wt"),
-        base_branch: "main",
-      },
-    });
+    await service.callTool("manage_task", { action: "start", task_id: activeId });
     clock.mockReturnValue(start + 1_000);
 
     mkdirSync(join(root, ".catenext"), { recursive: true });
@@ -326,15 +291,8 @@ describe("collectWatchSnapshot + runWatch", () => {
     expect(snap.leases).toHaveLength(1);
     expect(snap.leases[0]?.task_id).toBe(activeId);
     expect(snap.approvals.some((row) => row.task_id === draftId)).toBe(true);
-    expect(snap.events.some((ev) => ev.event === "claim")).toBe(true);
+    expect(snap.events.some((ev) => ev.event === "start")).toBe(true);
     expect(lockPath.endsWith(".lock")).toBe(true);
-
-    // Expired leases drop out of the active list.
-    const expired = await collectWatchSnapshot(root, config, {
-      now: start + LOCK_LEASE_MS + 5_000,
-      epic: epic.id,
-    });
-    expect(expired.leases).toHaveLength(0);
   });
 
   it("runWatch --once writes one formatted snapshot", async () => {

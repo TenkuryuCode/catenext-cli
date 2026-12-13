@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { ReleaseTaskInput } from "../api.js";
 import {
   CodeMapInput,
   CodeMapOutput,
@@ -22,7 +21,6 @@ import {
   SymbolSearchInput,
   SymbolSearchOutput,
 } from "../brief.js";
-import { IdSchema } from "../common.js";
 import {
   ArchiveDocumentInput,
   ArchiveDocumentOutput,
@@ -36,17 +34,7 @@ import {
 import { ReviewInput, ReviewOutput } from "../review.js";
 import { SearchContextInput, SearchContextOutput } from "../search.js";
 import { RequestApprovalInput, RequestApprovalOutput } from "./approval.js";
-import { EpicRunInput, EpicRunOutput } from "./epic-run.js";
-import {
-  ClaimTaskInput,
-  ClaimTaskOutput,
-  CompleteHandoffInput,
-  CompleteHandoffOutput,
-  ManageTaskInput,
-  ManageTaskOutput,
-  ReportBlockerInput,
-  ReportBlockerOutput,
-} from "./execution.js";
+import { ManageTaskInput, ManageTaskOutput } from "./execution.js";
 import {
   ListPersonasInput,
   ListPersonasOutput,
@@ -76,16 +64,12 @@ import {
   GetProjectBoardOutput,
   GetProjectContextInput,
   GetProjectContextOutput,
-  GetReadyTasksInput,
-  GetReadyTasksOutput,
   LoadSkillInput,
   LoadSkillOutput,
   ReadSymbolInput,
   ReadSymbolOutput,
   SaveRepoSkillInput,
   SaveRepoSkillOutput,
-  WorktreeStatusInput,
-  WorktreeStatusOutput,
 } from "./read.js";
 
 /**
@@ -110,11 +94,6 @@ function tool<I extends z.ZodType, O extends z.ZodType>(
 }
 
 export const MCP_TOOLS = {
-  release_task: tool(
-    "Lepas lease task (lease_id dari claim_task wajib) supaya sesi lain bisa mengambilnya.",
-    ReleaseTaskInput,
-    z.object({ task_id: IdSchema, status: z.enum(["TODO", "REVISION_REQUESTED"]) }),
-  ),
   get_project_board: tool(
     "Khusus orchestrator: papan proyek lintas repo (epic, task, status, persona, repo, dependensi).",
     GetProjectBoardInput,
@@ -151,7 +130,7 @@ export const MCP_TOOLS = {
     ManageTaskOutput,
   ),
   review_pull_request: tool(
-    "Antrean, claim, dan keputusan review PR dari handoff. Hanya state lokal; tidak cek host atau merge.",
+    "Orchestrator: list handoffs awaiting review or refresh one (local state only; no host or merge check).",
     z.object({ request: ReviewInput }),
     ReviewOutput,
   ),
@@ -159,26 +138,6 @@ export const MCP_TOOLS = {
     "Baca konteks proyek: identitas repo, aturan persona, indeks skill, dan handoff dependensi langsung.",
     GetProjectContextInput,
     GetProjectContextOutput,
-  ),
-  get_ready_tasks: tool(
-    "Task siap dikerjakan untuk repo ini (dependensi DONE); agent_alias memfilter ke persona/role itu.",
-    GetReadyTasksInput,
-    GetReadyTasksOutput,
-  ),
-  claim_task: tool(
-    "Kunci task (lease 30 menit) dan ambil instruksi, handoff dependensi, aturan persona. Simpan lease_id.",
-    ClaimTaskInput,
-    ClaimTaskOutput,
-  ),
-  complete_handoff: tool(
-    "Serahkan handoff terstruktur dengan commit lokal; status NEEDS_REVIEW sampai approve manusia eksplisit.",
-    CompleteHandoffInput,
-    CompleteHandoffOutput,
-  ),
-  report_blocker: tool(
-    "Lepas lock dan tandai task BLOCKED dengan alasan spesifik bila tidak bisa dilanjutkan.",
-    ReportBlockerInput,
-    ReportBlockerOutput,
   ),
   create_tasks: tool(
     "Ajukan rencana task berdependensi untuk epic sebagai DRAFT; persetujuan manusia lewat CLI, bukan MCP.",
@@ -211,7 +170,7 @@ export const MCP_TOOLS = {
     SetDependenciesToolOutput,
   ),
   cancel_task: tool(
-    "Remove a task without active lease or dependents. Requires opt-in MCP CRUD.",
+    "Remove a task that is not in progress and has no dependents. Requires opt-in MCP CRUD.",
     CancelTaskToolInput,
     CancelTaskToolOutput,
   ),
@@ -226,7 +185,7 @@ export const MCP_TOOLS = {
     UpsertPersonaOutput,
   ),
   remove_persona: tool(
-    "Hapus persona proyek; ditolak bila alias masih punya lease aktif atau workspace root miliknya.",
+    "Hapus persona proyek; ditolak bila alias masih memegang task IN_PROGRESS atau workspace root miliknya.",
     RemovePersonaInput,
     RemovePersonaOutput,
   ),
@@ -294,16 +253,6 @@ export const MCP_TOOLS = {
     "Read one indexed symbol body plus optional leading imports within a strict byte/line cap.",
     ReadSymbolInput,
     ReadSymbolOutput,
-  ),
-  worktree_status: tool(
-    "Read-only snapshot of local git worktrees, dirty/ahead counts, active task leases, and file overlaps.",
-    WorktreeStatusInput,
-    WorktreeStatusOutput,
-  ),
-  epic_run: tool(
-    "Orchestrate a local stepped epic run (preview, start, resume, pause, close).",
-    EpicRunInput,
-    EpicRunOutput,
   ),
   request_approval: tool(
     "Orchestrator-only: ask human to approve/revise one pending card via MCP elicitation (approval.mode=chat).",

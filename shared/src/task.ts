@@ -30,7 +30,7 @@ export const KANBAN_STATUSES = TASK_STATUSES.filter(
   (s): s is Exclude<TaskStatus, "DRAFT"> => s !== "DRAFT",
 );
 
-/** Status yang boleh diambil agen lewat claim_task. */
+/** Status yang boleh didelegasikan orchestrator lewat `task start`. */
 export const CLAIMABLE_STATUSES = [
   "TODO",
   "REVISION_REQUESTED",
@@ -40,7 +40,7 @@ export const CLAIMABLE_STATUSES = [
  * Event yang menggerakkan task. Setiap event punya pelaku yang jelas:
  * - human: dari CLI atau orchestrator
  * - agent: dari tool MCP / CLI
- * - system: dari layanan lokal (mis. lease habis)
+ * - system: dari layanan lokal (event lama; tidak lagi dipicu)
  */
 export const TASK_EVENTS = [
   "approve_plan", // human: DRAFT -> TODO
@@ -147,25 +147,6 @@ export function allowedEvents(from: TaskStatus): TaskEvent[] {
  */
 export function isDependencySatisfied(status: TaskStatus): boolean {
   return status === "DONE";
-}
-
-// ---------------------------------------------------------------------------
-// Lock & lease
-// ---------------------------------------------------------------------------
-
-/** Lease default 10 menit; panggilan CLI/MCP yang membawa identitas lease yang sesuai memperpanjangnya. */
-export const LOCK_LEASE_MS = 10 * 60 * 1000;
-
-export function leaseExpiresAt(lockedAt: Date, leaseMs: number = LOCK_LEASE_MS): Date {
-  return new Date(lockedAt.getTime() + leaseMs);
-}
-
-export function isLeaseExpired(
-  lockedAt: Date,
-  now: Date = new Date(),
-  leaseMs: number = LOCK_LEASE_MS,
-): boolean {
-  return now.getTime() >= lockedAt.getTime() + leaseMs;
 }
 
 /**

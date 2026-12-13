@@ -343,7 +343,7 @@ export function registerOpsCommands(program: Command, version: string) {
     .option("--json", "Output JSON")
     .action((out: string, opts: { force?: boolean; json?: boolean }) =>
       friendly(async () => {
-        const root = await requireRoot(true);
+        const root = await requireRoot();
         const config = await readConfig(root);
         const result = await backupDatabase({
           stateFile: stateFilePath(root, config),
@@ -368,7 +368,7 @@ export function registerOpsCommands(program: Command, version: string) {
     .option("--json", "Output JSON")
     .action((file: string, opts: { force?: boolean; json?: boolean }) =>
       friendly(async () => {
-        const root = await requireRoot(true);
+        const root = await requireRoot();
         // A backup id wins unless a file of that exact name exists (then it is a SQLite backup).
         if (BACKUP_ID_RE.test(file) && ((await hasBackup(root, file)) || !existsSync(file))) {
           const result = await restoreRepoBackup(root, file);
@@ -407,16 +407,13 @@ export function registerOpsCommands(program: Command, version: string) {
   program
     .command("mcp")
     .description("Run local MCP server (stdio)")
-    .option(
-      "--allow-crud",
-      "Allow MCP clients to edit/cancel tasks and edit epics (not for workers)",
-    )
+    .option("--allow-crud", "Allow MCP clients to edit/cancel tasks and edit epics")
     .option("--root <path>", "Project root (default: auto-detect .catenext/config.yaml)")
     .option("--role <role>", `Filter MCP tools by role (${MCP_ROLES.join(" | ")})`, (v: string) => {
       const parsed = McpRoleSchema.safeParse(v.trim());
       if (!parsed.success) {
         throw new InvalidArgumentError(
-          `Invalid role: ${JSON.stringify(v)}. Choose: ${MCP_ROLES.join(", ")}.`,
+          `Invalid role: ${JSON.stringify(v)}. Choose: ${MCP_ROLES.join(", ")} (worker/reviewer MCP was removed in v1: subagents run from the delegated brief; drop the catenext-worker server and run \`catenext sync\`).`,
         );
       }
       return parsed.data;
@@ -437,7 +434,7 @@ export function registerOpsCommands(program: Command, version: string) {
     .action(
       async (opts: {
         root?: string;
-        role?: "orchestrator" | "worker" | "reviewer";
+        role?: "orchestrator";
         platform?: PlatformId;
         allowCrud?: boolean;
       }) => {
@@ -454,9 +451,7 @@ export function registerOpsCommands(program: Command, version: string) {
 
   program
     .command("gc")
-    .description(
-      "Clean old `catenext run` logs, compact archived DONE task history, purge orphan embeddings, and VACUUM",
-    )
+    .description("Compact archived DONE task history, purge orphan embeddings, and VACUUM")
     .option("--dry-run", "Preview changes without modifying DB")
     .option(
       "--compact-history",
@@ -482,9 +477,6 @@ export function registerOpsCommands(program: Command, version: string) {
             console.log(
               `  would compact_tasks=${res.compacted_task_count}, delete_events=${res.deleted_task_events_count}, purge_embeddings=${res.purged_embedding_chunks_count}`,
             );
-            console.log(
-              `  would delete_task_runs=${res.deleted_task_runs_count} (${res.deleted_run_log_bytes} bytes of logs)`,
-            );
             if (res.before_bytes !== null) {
               console.log(
                 `  size: ${res.before_bytes} bytes; estimated reclaim ~${res.estimated_reclaimed_bytes ?? 0} bytes`,
@@ -498,9 +490,6 @@ export function registerOpsCommands(program: Command, version: string) {
           );
           console.log(
             `  compacted_tasks=${res.compacted_task_count}, deleted_events=${res.deleted_task_events_count}, purged_embeddings=${res.purged_embedding_chunks_count}`,
-          );
-          console.log(
-            `  deleted_task_runs=${res.deleted_task_runs_count} (${res.deleted_run_log_bytes} bytes of logs), failed=${res.failed_run_cleanup_count}`,
           );
           if (res.before_bytes !== null && res.after_bytes !== null) {
             console.log(

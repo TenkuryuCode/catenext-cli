@@ -3,9 +3,11 @@ import { isReadVerifyPersona } from "@catenext/shared";
 import { markdownFrontmatterLines, resolveModel, yamlScalar } from "./shared/serialize.js";
 import type { PlatformAdapter } from "./types.js";
 
-const VSCODE_ORCHESTRATOR_TOOLS = "tools: ['agent', 'search', 'runCommands', 'fetch', 'usages']";
-const VSCODE_READ_VERIFY_TOOLS = "tools: ['search', 'fetch', 'usages']";
-const VSCODE_CODING_TOOLS = "tools: ['edit', 'search', 'runCommands', 'fetch', 'usages']";
+// Built-in aliases per the VS Code custom-agent reference; only the orchestrator lists Catenext MCP.
+const VSCODE_ORCHESTRATOR_TOOLS =
+  "tools: ['agent', 'read', 'search', 'execute', 'web', 'catenext/*']";
+const VSCODE_READ_VERIFY_TOOLS = "tools: ['read', 'search', 'execute']";
+const VSCODE_CODING_TOOLS = "tools: ['read', 'edit', 'search', 'execute']";
 
 export const vscodeAdapter: PlatformAdapter = {
   id: "vscode",

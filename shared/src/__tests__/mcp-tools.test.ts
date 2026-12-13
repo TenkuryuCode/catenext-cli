@@ -2,25 +2,13 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   ApprovalCardOutcomeSchema,
-  CLAIM_CONTEXT_PACK_MAX_BYTES,
-  ClaimContextPackSchema,
-  ClaimTaskInput,
-  ClaimTaskInputSchema,
-  ClaimTaskOutput,
   CodeMapInputSchema,
   CodeMapOutputSchema,
-  CompleteHandoffInput,
   CreateTasksInput,
-  EpicRunInput,
-  EpicRunOutput,
   FindFilesInputSchema,
   FindFilesOutputSchema,
   findCycle,
   GetProjectBoardInput,
-  GetProjectBoardOutput,
-  GetProjectContextInput,
-  GetProjectContextOutput,
-  GetReadyTasksInput,
   GraphImpactInput,
   GraphImpactInputSchema,
   GraphImpactOutput,
@@ -36,7 +24,6 @@ import {
   PersonaModelNameSchema,
   PlannedTaskSchema,
   SearchContextInput,
-  SessionBriefOutput,
   SYMBOL_REFERENCES_MAX_BYTES,
   SymbolReferencesInputSchema,
   SymbolReferencesOutputSchema,
@@ -44,8 +31,6 @@ import {
   SymbolSearchInputSchema,
   SymbolSearchOutput,
   UpsertPersonaInput,
-  WorktreeStatusInput,
-  WorktreeStatusOutput,
 } from "../index.js";
 
 const EPIC = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
@@ -57,17 +42,13 @@ describe("registry tool MCP", () => {
       [
         "archive_document",
         "cancel_task",
-        "claim_task",
         "code_map",
-        "complete_handoff",
         "create_epic",
         "create_tasks",
-        "epic_run",
         "find_files",
         "get_document",
         "get_project_board",
         "get_project_context",
-        "get_ready_tasks",
         "graph_impact",
         "graph_neighbors",
         "graph_summary",
@@ -79,8 +60,6 @@ describe("registry tool MCP", () => {
         "manage_roots",
         "manage_task",
         "read_symbol",
-        "report_blocker",
-        "release_task",
         "request_approval",
         "restore_document",
         "review_pull_request",
@@ -94,7 +73,6 @@ describe("registry tool MCP", () => {
         "update_task",
         "update_epic",
         "upsert_persona",
-        "worktree_status",
       ].sort(),
     );
   });
@@ -108,63 +86,6 @@ describe("registry tool MCP", () => {
     expect(parsed).toEqual({ alias: "bambang", role: "backend" });
   });
 
-  it("get_ready_tasks memberi limit default dan tidak menerima repo_name dari agen", () => {
-    expect(GetReadyTasksInput.parse({})).toEqual({ limit: 10 });
-    const parsed = GetReadyTasksInput.parse({ repo_name: "frontend" } as never);
-    expect(parsed).not.toHaveProperty("repo_name");
-  });
-
-  it("complete_handoff menerima commit lokal dengan atau tanpa pull_request", () => {
-    const task_id = EXISTING;
-    const lease_id = "3c9f1e2d-8a7b-4c6d-9e5f-1a2b3c4d5e6f";
-    const base = {
-      task_id,
-      lease_id,
-      handoff_summary: {
-        files_modified: ["apps/api/src/x.ts"],
-        key_decisions: ["Keputusan singkat"],
-        verification_command: "pnpm test: 12 passed, 0 failed",
-        notes_for_next_agent: "Siap review.",
-        git_branch: "feat/x",
-        last_commit_hash: "a".repeat(40),
-      },
-    };
-    expect(CompleteHandoffInput.safeParse(base).success).toBe(true);
-    expect(CompleteHandoffInput.safeParse({ ...base, lease_id: undefined }).success).toBe(false);
-    for (const verification_command of [null, "", "pnpm test", "lulus", "ok"]) {
-      const res = CompleteHandoffInput.safeParse({
-        ...base,
-        handoff_summary: { ...base.handoff_summary, verification_command },
-      });
-      expect(res.success, String(verification_command)).toBe(false);
-    }
-    for (const verification_command of [
-      "pnpm --filter catenext test: Tests 42 passed (42)",
-      "vitest run: 3 failed | 40 passed",
-      "pytest -q: 17 passed, 1 skipped",
-      "go test ./...: lulus=8 gagal=0",
-    ]) {
-      const res = CompleteHandoffInput.safeParse({
-        ...base,
-        handoff_summary: { ...base.handoff_summary, verification_command },
-      });
-      expect(res.success, verification_command).toBe(true);
-    }
-    expect(
-      CompleteHandoffInput.safeParse({
-        ...base,
-        handoff_summary: {
-          ...base.handoff_summary,
-          pull_request: {
-            url: "https://github.com/org/repo/pull/1",
-            base_branch: "main",
-            head_sha: "a".repeat(40),
-          },
-        },
-      }).success,
-    ).toBe(true);
-  });
-
   it("manage_task: revisi butuh feedback, assign butuh persona atau role", () => {
     const task_id = EXISTING;
     expect(ManageTaskInput.safeParse({ action: "request_revision", task_id }).success).toBe(false);
@@ -176,29 +97,28 @@ describe("registry tool MCP", () => {
     expect(
       ManageTaskInput.safeParse({ action: "assign", task_id, agent_alias: null }).success,
     ).toBe(true);
-    const missingExp = ManageTaskInput.safeParse({ action: "force_release", task_id });
-    expect(missingExp.success).toBe(false);
-    if (!missingExp.success) {
-      expect(missingExp.error.issues[0]?.message).toContain(
-        "force_release butuh expected_lease_expires_at",
-      );
-    }
-    expect(ManageTaskAgentInput.safeParse({ action: "force_release", task_id }).success).toBe(
-      false,
-    );
-    const expected_lease_expires_at = "2026-12-05T07:30:00.000Z";
+    expect(ManageTaskInput.safeParse({ action: "force_release", task_id }).success).toBe(false);
+    expect(ManageTaskAgentInput.safeParse({ action: "start", task_id }).success).toBe(true);
+    expect(ManageTaskAgentInput.safeParse({ action: "reset", task_id }).success).toBe(true);
+    expect(ManageTaskAgentInput.safeParse({ action: "record", task_id }).success).toBe(false);
+    const handoff_summary = {
+      files_modified: ["src/a.ts"],
+      key_decisions: [],
+      verification_command: "pnpm test: 3 passed, 0 failed",
+      notes_for_next_agent: "Added the endpoint.",
+      git_branch: "feat/a",
+      last_commit_hash: "abcdef1",
+    };
     expect(
-      ManageTaskInput.safeParse({
-        action: "force_release",
-        task_id,
-        expected_lease_expires_at,
-      }).success,
+      ManageTaskAgentInput.safeParse({ action: "record", task_id, handoff_summary }).success,
     ).toBe(true);
+    expect(ManageTaskAgentInput.safeParse({ action: "block", task_id }).success).toBe(false);
     expect(
       ManageTaskAgentInput.safeParse({
-        action: "force_release",
+        action: "block",
         task_id,
-        expected_lease_expires_at,
+        category: "ambiguous_requirement",
+        reason: "Need the API contract first",
       }).success,
     ).toBe(true);
   });
@@ -372,108 +292,6 @@ describe("registry tool MCP", () => {
     expect(
       SymbolSearchOutput.parse({ hits: [], stale: true, stale_reason: "not_indexed" }),
     ).toMatchObject({ stale: true });
-  });
-
-  it("claim_task menerima worktree tanpa atau dengan worktree_path dan base_branch", () => {
-    const session_id = "3c9f1e2d-8a7b-4c6d-9e5f-1a2b3c4d5e6f";
-    expect(
-      ClaimTaskInput.safeParse({
-        task_id: EXISTING,
-        worktree: { session_id, branch: "feat/e1" },
-      }).success,
-    ).toBe(true);
-    expect(
-      ClaimTaskInput.parse({
-        task_id: EXISTING,
-        worktree: {
-          session_id,
-          branch: "feat/e1",
-          worktree_path: "/tmp/worktrees/e1",
-          base_branch: "main",
-        },
-      }),
-    ).toEqual({
-      task_id: EXISTING,
-      worktree: {
-        session_id,
-        branch: "feat/e1",
-        worktree_path: "/tmp/worktrees/e1",
-        base_branch: "main",
-      },
-    });
-    expect(
-      ClaimTaskInput.safeParse({
-        task_id: EXISTING,
-        worktree: { session_id, branch: "feat/e1", worktree_path: "" },
-      }).success,
-    ).toBe(false);
-    expect(
-      ClaimTaskInput.safeParse({
-        task_id: EXISTING,
-        worktree: { session_id, branch: "feat/e1", base_branch: "HEAD" },
-      }).success,
-    ).toBe(false);
-
-    expect(
-      ClaimTaskInput.parse({
-        task_id: EXISTING,
-        include_context: true,
-      }),
-    ).toEqual({
-      task_id: EXISTING,
-      include_context: true,
-    });
-
-    expect(CLAIM_CONTEXT_PACK_MAX_BYTES).toBe(6144);
-    expect(ClaimTaskInputSchema).toBe(ClaimTaskInput);
-    const out = ClaimTaskOutput.parse({
-      task: {
-        id: EXISTING,
-        title: "Scoped task",
-        prompt_instruction: "Do work",
-        status: "IN_PROGRESS",
-        revision_count: 0,
-        scope_files: [" packages/shared/src/task.ts "],
-        verify_command: " pnpm test ",
-        doc_refs: [" blueprint "],
-      },
-      lease_id: session_id,
-      lease_expires_at: "2026-11-27T12:00:00.000Z",
-      dependencies: [],
-      context_pack: {
-        epic_summary: "Zero-waste delegation",
-        sync_board_excerpt: "DECISIONS: Wave 1",
-        skills_hint: ["be-node"],
-        doc_hints: [
-          {
-            slug: "architecture",
-            title: "Architecture",
-            kind: "architecture",
-            excerpt: "Layer rules",
-          },
-        ],
-        graph_slice: [
-          {
-            path: "packages/shared/src/task.ts",
-            edges: [{ kind: "imports", from: "a.ts", to: "b.ts" }],
-            symbols: ["TaskSchema"],
-            symbol_locations: [{ name: "TaskSchema", line: 12 }],
-            in_count: 3,
-            out_count: 1,
-            impact_count: 5,
-          },
-        ],
-      },
-    });
-    expect(out.task.scope_files).toEqual(["packages/shared/src/task.ts"]);
-    expect(out.task.verify_command).toBe("pnpm test");
-    expect(out.task.doc_refs).toEqual(["blueprint"]);
-    expect(out.context_pack?.skills_hint).toEqual(["be-node"]);
-    expect(out.context_pack?.doc_hints?.[0]?.slug).toBe("architecture");
-    expect(out.context_pack?.graph_slice?.[0]?.impact_count).toBe(5);
-    expect(out.context_pack?.graph_slice?.[0]?.symbol_locations).toEqual([
-      { name: "TaskSchema", line: 12 },
-    ]);
   });
 
   it("code_map and find_files schemas stay flat, bounded, and within tools/list budgets", () => {
@@ -667,24 +485,6 @@ describe("registry tool MCP", () => {
     }
   });
 
-  it("validates start lines and location count in claim only", () => {
-    const legacyFile = { path: "src/a.ts", edges: [], symbols: ["run"] };
-    const parseClaim = (symbol_locations: unknown) =>
-      ClaimContextPackSchema.safeParse({ graph_slice: [{ ...legacyFile, symbol_locations }] });
-    const location = { name: "run", line: 1 };
-    expect(parseClaim([location]).success).toBe(true);
-    expect(parseClaim(Array(4).fill(location)).success).toBe(false);
-    for (const line of [undefined, null, 0, -1, 1.5]) {
-      expect(parseClaim([{ ...location, line }]).success).toBe(false);
-    }
-    expect(
-      GraphNeighborsOutput.parse({
-        edges: [],
-        files: [{ ...legacyFile, symbol_locations: [location] }],
-      }),
-    ).toEqual({ edges: [], files: [legacyFile] });
-  });
-
   it("PlannedTaskSchema validates optional scope_files, verify_command, and doc_refs", () => {
     const valid = PlannedTaskSchema.parse({
       ref: "t1",
@@ -775,84 +575,7 @@ describe("findCycle", () => {
   });
 });
 
-describe("worktree_status, epic_run, dan get_project_board filtering", () => {
-  const SNAPSHOT = "a".repeat(64);
-
-  it("memvalidasi WorktreeStatusInput dan WorktreeStatusOutput", () => {
-    expect(WorktreeStatusInput.safeParse({}).success).toBe(true);
-    expect(
-      WorktreeStatusOutput.safeParse({
-        worktrees: [
-          {
-            path: "/tmp/wt",
-            branch: "feat/x",
-            head: "abc1234",
-            prunable: false,
-            dirty_count: 1,
-            modified_files: ["src/index.ts"],
-            ahead_count: 2,
-            ahead_files: ["src/index.ts"],
-            lease: { task_id: EXISTING, persona: "be" },
-          },
-        ],
-        overlaps: [{ file: "src/index.ts", worktrees: ["/tmp/wt"] }],
-      }).success,
-    ).toBe(true);
-  });
-
-  it("memvalidasi aksi epic_run preview|start|resume|pause|close", () => {
-    expect(
-      EpicRunInput.safeParse({
-        epic_id: EPIC,
-        action: "preview",
-        base: "main",
-        check: "pnpm test",
-      }).success,
-    ).toBe(true);
-    expect(
-      EpicRunInput.safeParse({
-        epic_id: EPIC,
-        action: "preview",
-      }).success,
-    ).toBe(false);
-
-    expect(
-      EpicRunInput.safeParse({
-        epic_id: EPIC,
-        action: "start",
-        base: "main",
-        check: "pnpm test",
-        snapshot: SNAPSHOT,
-      }).success,
-    ).toBe(true);
-    expect(
-      EpicRunInput.safeParse({
-        epic_id: EPIC,
-        action: "start",
-        base: "main",
-        check: "pnpm test",
-      }).success,
-    ).toBe(false);
-
-    expect(EpicRunInput.safeParse({ epic_id: EPIC, action: "resume" }).success).toBe(true);
-    expect(EpicRunInput.safeParse({ epic_id: EPIC, action: "close" }).success).toBe(true);
-    expect(
-      EpicRunInput.safeParse({ epic_id: EPIC, action: "pause", reason: "waiting on schema" })
-        .success,
-    ).toBe(true);
-    expect(EpicRunInput.safeParse({ epic_id: EPIC, action: "pause" }).success).toBe(false);
-    expect(EpicRunInput.safeParse({ epic_id: EPIC, action: "review" }).success).toBe(false);
-
-    expect(
-      EpicRunOutput.safeParse({
-        snapshot: SNAPSHOT,
-        integration_branch: `catenext/run/${EPIC}/integration`,
-        status: "RUNNING",
-        eligible: [EXISTING],
-      }).success,
-    ).toBe(true);
-  });
-
+describe("get_project_board filtering", () => {
   it("memvalidasi filtering get_project_board (epic_id, status, limit, compact)", () => {
     const parsed = GetProjectBoardInput.parse({
       epic_id: EPIC,
@@ -967,155 +690,6 @@ describe("PersonaDisplayNameSchema", () => {
         platform_display_names: { cursor: name },
       }).success,
     ).toBe(false);
-  });
-});
-
-describe("EpicRunOutput", () => {
-  const SNAPSHOT = "b".repeat(64);
-  const SHA = "a".repeat(40);
-  const TASK_A = "11111111-1111-4111-8111-111111111111";
-  const TASK_B = "22222222-2222-4222-8222-222222222222";
-  const PLAN = {
-    epic_id: EPIC,
-    repo: "catenext",
-    base: "main",
-    base_sha: SHA,
-    check: "pnpm test",
-    tasks: [
-      {
-        id: TASK_A,
-        title: "Task A",
-        instruction: "Do A",
-        dependencies: [],
-        target: "catenext",
-        persona: "be",
-        role: "backend",
-        position: 0,
-        requires_approval: false,
-        scope: ["packages/shared/src/a.ts"],
-        verify: "pnpm test",
-        docs: [],
-        persona_definition: { role: "backend", rules: ["Write tests"], repos: [] },
-      },
-      {
-        id: TASK_B,
-        title: "Task B",
-        instruction: "Do B",
-        dependencies: [TASK_A],
-        target: null,
-        persona: "fe",
-        role: "frontend",
-        position: 1,
-        requires_approval: false,
-        scope: ["packages/shared/src/b.ts"],
-        verify: "pnpm test",
-        docs: [],
-        persona_definition: { role: "frontend", rules: ["Write tests"], repos: ["catenext"] },
-      },
-    ],
-  };
-
-  it("validates preview and runView payloads and rejects unknown keys", () => {
-    expect(
-      EpicRunOutput.safeParse({
-        plan: PLAN,
-        snapshot: SNAPSHOT,
-        integration_branch: `catenext/run/${EPIC}/integration`,
-        max_worktrees: 2,
-        max_revisions_per_task: 2,
-      }).success,
-    ).toBe(true);
-
-    expect(
-      EpicRunOutput.safeParse({
-        plan: PLAN,
-        snapshot: SNAPSHOT,
-        authorized_at: "2026-11-28T14:00:00.000Z",
-        status: "RUNNING",
-        reviews: [],
-        verification: [],
-        integration_branch: `catenext/run/${EPIC}/integration`,
-        host_mode: "stepped",
-        unattended_supported: false,
-        eligible: [TASK_A],
-        tasks: [
-          {
-            id: TASK_A,
-            status: "TODO",
-            revision: 0,
-            branch: `catenext/run/${EPIC}/${TASK_A}`,
-            head: null,
-          },
-          {
-            id: TASK_B,
-            status: "TODO",
-            revision: 0,
-            branch: `catenext/run/${EPIC}/${TASK_B}`,
-            head: SHA,
-          },
-        ],
-      }).success,
-    ).toBe(true);
-
-    expect(
-      EpicRunOutput.safeParse({
-        snapshot: SNAPSHOT,
-        integration_branch: `catenext/run/${EPIC}/integration`,
-        unexpected_field: "not-allowed",
-      }).success,
-    ).toBe(false);
-  });
-
-  it("validates compact board, context sections, and brief optional fields", () => {
-    expect(GetProjectBoardInput.parse({ include_done_epics: true }).include_done_epics).toBe(true);
-    expect(
-      GetProjectBoardOutput.safeParse({
-        epics: [{ id: EPIC, title: "E1", counts: { TODO: 1 } }],
-        done_epic_count: 2,
-        repos: [],
-        personas: [],
-        tasks: [{ id: EXISTING, title: "T1", epic_id: EPIC, status: "TODO" }],
-        truncated: false,
-      }).success,
-    ).toBe(true);
-
-    expect(
-      GetProjectContextInput.parse({ compact: true, sections: ["project", "epic_summary"] }),
-    ).toEqual({ compact: true, sections: ["project", "epic_summary"] });
-    expect(
-      GetProjectContextOutput.safeParse({
-        epic_summary: "Short summary",
-        recent_handoffs: [
-          {
-            task_id: EXISTING,
-            title: "Prev",
-            compact_handoff: {
-              files_modified: ["a.ts"],
-              key_decisions: ["k1"],
-              notes_for_next_agent: "done",
-            },
-          },
-        ],
-      }).success,
-    ).toBe(true);
-
-    expect(
-      SessionBriefOutput.safeParse({
-        lines: [],
-        ready_count: 0,
-        blocked_count: 0,
-        draft_count: 1,
-        pending_approvals: [
-          {
-            task_id: EXISTING,
-            title: "Plan",
-            status: "DRAFT",
-            summary: "Review plan",
-          },
-        ],
-        done_epics_unarchived_count: 3,
-      }).success,
-    ).toBe(true);
   });
 });
 

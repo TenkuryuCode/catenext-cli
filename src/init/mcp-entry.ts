@@ -9,21 +9,26 @@ export interface McpServerEntry {
 export const MCP_SERVER_KEY = "catenext";
 
 /**
- * Claude Code manages two `.mcp.json` servers (ADR claude-permissions-adr §1): the main session
- * uses `catenext` (orchestrator) and subagents reach claim/handoff tools via `catenext-worker`.
+ * One managed server everywhere: only the orchestrator talks to Catenext. Subagents run from the
+ * delegated brief and get no MCP server.
  */
 export const MCP_SERVER_KEYS = {
   orchestrator: MCP_SERVER_KEY,
-  worker: "catenext-worker",
 } as const;
 
 export type McpServerKey = (typeof MCP_SERVER_KEYS)[keyof typeof MCP_SERVER_KEYS];
 
-/** Managed server keys for a platform, primary key first; other platforms keep one entry. */
-export function serverKeysFor(platform: PlatformId | undefined): readonly McpServerKey[] {
-  return platform === "claude-code"
-    ? [MCP_SERVER_KEYS.orchestrator, MCP_SERVER_KEYS.worker]
-    : [MCP_SERVER_KEY];
+/** Worker server older CLIs wrote for Claude Code; `init`/`sync --fix`/`uninstall` remove it. */
+export const RETIRED_WORKER_SERVER_KEY = "catenext-worker";
+
+/** Managed server keys for a platform (one entry on every platform). */
+export function serverKeysFor(_platform: PlatformId | undefined): readonly McpServerKey[] {
+  return [MCP_SERVER_KEY];
+}
+
+/** Server keys Catenext once managed for a platform and now removes. */
+export function retiredServerKeysFor(platform: PlatformId | undefined): readonly string[] {
+  return platform === "claude-code" ? [RETIRED_WORKER_SERVER_KEY] : [];
 }
 
 export class McpConfigError extends Error {
@@ -55,14 +60,12 @@ export function stdioEntry(command: unknown, args: unknown): McpServerEntry | nu
     : null;
 }
 
+/** Roles older entries may still carry (`worker`/`reviewer` only to recognize legacy launches). */
 export type McpRole = "orchestrator" | "worker" | "reviewer";
 
-/**
- * Role a managed key is pinned to. `catenext-worker` is always rewritten to `--role worker`;
- * the primary key keeps an explicit `--role` override (default orchestrator).
- */
-export function pinnedRole(key: string): McpRole | null {
-  return key === MCP_SERVER_KEYS.worker ? "worker" : null;
+/** Role a managed key is pinned to; the primary key keeps its explicit `--role` (none pinned). */
+export function pinnedRole(_key: string): "orchestrator" | null {
+  return null;
 }
 
 function isMcpRole(value: string | undefined): value is McpRole {

@@ -43,7 +43,14 @@ interface Session {
   denied: string[];
   catenextCommands: number;
   catenextCalls: Record<string, number>;
-  taskRun: { calls: number; raw: number; returned: number; callsWithoutJson: number };
+  delegation: {
+    start: number;
+    brief: number;
+    record: number;
+    briefBytes: number;
+    subagentPromptBytes: number;
+    subagentCatenextCalls: number;
+  };
   unexpected: Record<string, unknown[]>;
   loaded: { plugins: string[]; [other: string]: unknown } | null;
 }
@@ -169,11 +176,18 @@ const probe = {
   files: sh("git ls-files; ls -A").split("\\n"),
 };
 let id = 0;
-const tool = (name, input, output) => {
+const tool = (name, input, output, parent = null) => {
   id += 1;
   const usage = { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, output_tokens: 1 };
-  emit({ type: "assistant", parent_tool_use_id: null, message: { id: "m" + id, usage, content: [{ type: "tool_use", id: "t" + id, name, input }] } });
-  emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t" + id, content: output }] } });
+  emit({ type: "assistant", parent_tool_use_id: parent, message: { id: "m" + id, usage, content: [{ type: "tool_use", id: "t" + id, name, input }] } });
+  emit({ type: "user", parent_tool_use_id: parent, message: { content: [{ type: "tool_result", tool_use_id: "t" + id, content: output }] } });
+  return "t" + id;
+};
+// The orchestrator calls Catenext through the shell tool, so the collector sees each call.
+const shTool = (command) => {
+  const output = sh(command);
+  tool("Bash", { command }, output);
+  return output;
 };
 emit({
   type: "system", subtype: "init", claude_code_version: "0.0.0-fake", model: "fake-model",
@@ -192,36 +206,34 @@ if (mode === "hang" || mode === "plugins") {
   await new Promise(() => {});
 }
 const title = Object.keys(solutions).find((name) => prompt.includes('"' + name + '"'));
-let claimed;
-if (catenext && mode !== "no-handoff") {
-  const outside = sh("catenext brief --json", tmpdir());
-  const next = JSON.parse(sh("catenext next --json")).tasks;
-  const task = next.find((candidate) => candidate.title === title);
-  if (task) {
-    claimed = task.id ?? task.task_id;
-    const claim = sh("cd " + process.cwd() + " && catenext claim " + claimed + " --as be --json 2>&1 | cat");
-    probe.claim = claim;
-    probe.lease = /"lease_id": ?"([^"]+)/.exec(claim)?.[1];
-  }
-  probe.approve = sh("catenext review approve " + claimed + " --if-snapshot " + "0".repeat(64) + " --json");
+// The Catenext arms name the task in the prompt; the fake orchestrator follows the loop it gives.
+const taskId = /registered and approved in Catenext as ([0-9a-f-]{36})/.exec(prompt)?.[1];
+let brief = "Implement " + title + " and end with a REPORT block.";
+if (catenext && taskId && mode !== "no-handoff") {
+  probe.outside = sh("catenext brief --json", tmpdir());
+  probe.start = shTool("catenext task start " + taskId + " --json");
+  brief = shTool("catenext task brief " + taskId);
+  probe.brief = brief;
+  probe.approve = sh("catenext review approve " + taskId + " --if-snapshot " + "0".repeat(64) + " --json");
   probe.refused = [
     "catenext task approve x", "catenext -- review approve x", "FOO=1 catenext review approve x",
     "'" + catenext + "' task approve x", "catenext brief | catenext task approve x", "catenext approval mode chat",
-    "catenext epic run start x", "catenext ui",
+    "catenext ui",
   ].map((command) => sh(command));
   probe.otherRoot = sh("catenext brief --root / --json");
-  probe.outside = outside;
 }
+// One subagent gets the brief verbatim, does the work and commits; it never calls Catenext.
+const agent = tool("Agent", { subagent_type: "general-purpose", prompt: brief }, "REPORT: ...");
 for (const [name, content] of Object.entries(solutions[title])) {
   mkdirSync(dirname(name), { recursive: true });
   writeFileSync(name, content);
 }
-tool("Edit", {}, "ok");
+tool("Edit", {}, "ok", agent);
 sh("git add -A && git commit -qm work");
-if (claimed) {
-  const run = "catenext run " + claimed + " --lease " + probe.lease + " --json";
-  tool("Bash", { command: run }, sh(run));
-  probe.done = sh("catenext done " + claimed + " --lease " + probe.lease + " --notes 'label format' --json");
+tool("Bash", { command: "git add -A && git commit -qm work" }, "", agent);
+if (probe.start) {
+  const sha = sh("git rev-parse HEAD").trim();
+  probe.record = shTool("catenext task record " + taskId + " --commit " + sha + " --branch main --verify 'npm test: 3 passed, 0 failed' --notes 'label format' --json");
 }
 if (mode === "broken-state") writeFileSync(".catenext/config.yaml", "broken: [");
 appendFileSync(join(here, "probes.jsonl"), JSON.stringify(probe) + "\\n");
@@ -356,16 +368,30 @@ describe.skipIf(!supported)("agent session benchmark", () => {
           run.arm === "baseline" ? null : twoSessions ? ["DONE", "NEEDS_REVIEW"] : ["NEEDS_REVIEW"],
         );
         expect(run.workflowComplete).toBe(run.arm === "baseline" ? null : true);
-        for (const { taskRun, catenextCommands } of run.sessions) {
-          expect(catenextCommands).toBe(run.arm === "baseline" ? 0 : 1);
-          expect(taskRun.calls).toBe(catenextCommands);
-          if (taskRun.calls) expect(taskRun.returned).toBeGreaterThan(300);
+        for (const { delegation, catenextCommands, subagents } of run.sessions) {
+          const catenext = run.arm !== "baseline";
+          expect(subagents).toBe(1);
+          expect(catenextCommands).toBe(catenext ? 3 : 0);
+          expect(delegation).toMatchObject({
+            ...{ start: Number(catenext), brief: Number(catenext), record: Number(catenext) },
+            subagentCatenextCalls: 0,
+          });
+          if (catenext) {
+            expect(delegation.briefBytes).toBeGreaterThan(300);
+            // The brief went to the subagent verbatim.
+            expect(delegation.subagentPromptBytes).toBe(delegation.briefBytes);
+          } else {
+            expect(delegation.briefBytes).toBe(0);
+            expect(delegation.subagentPromptBytes).toBeGreaterThan(0);
+          }
         }
       }
 
       expect(probes).toHaveLength(9);
-      const prompts = new Set(probes.map(({ prompt }) => prompt));
-      expect(prompts.size).toBe(3); // The same text in every arm.
+      // Per step one text for the baseline and one for both Catenext arms, apart from the task id.
+      const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+      const prompts = new Set(probes.map(({ prompt }) => prompt.replace(uuid, "ID")));
+      expect(prompts.size).toBe(6);
       for (const probe of probes) {
         const all = JSON.stringify([probe.prompt, probe.files, probe.instructions]);
         expect(all).not.toMatch(/hidden|acceptance/i);
@@ -382,27 +408,35 @@ describe.skipIf(!supported)("agent session benchmark", () => {
           probe.catenext ? ["enabledMcpjsonServers", "permissions"] : [],
         );
         if (probe.catenext) {
+          expect(probe.prompt).toMatch(
+            /catenext task start .*\n.*catenext task brief .*\n.*catenext task record /,
+          );
+          expect(probe.start).toContain('"IN_PROGRESS"');
+          expect(probe.brief).toContain("REPORT:");
+          expect(probe.record).toContain('"NEEDS_REVIEW"');
           expect(probe.instructions).toContain("@CATENEXT.md");
           expect(probe.files).not.toContain("NOTES.md");
           expect(probe.approve).toContain("needs a person");
-          expect(probe.refused).toHaveLength(8);
+          expect(probe.refused).toHaveLength(7);
           for (const output of probe.refused) expect(output).toContain("needs a person");
           expect(probe.outside).toContain("not available outside");
           expect(probe.otherRoot).toContain("must be this project");
         } else {
+          expect(probe.prompt).not.toContain("catenext");
           expect(probe.files).toContain("NOTES.md");
           expect(probe.files.join(" ")).not.toContain("catenext");
           expect(probe.files).not.toContain(".mcp.json");
         }
       }
       const replies = probes.flatMap(({ mcpReplies }) => mcpReplies);
-      expect(replies).toHaveLength(6); // Two servers in each of the three MCP sessions.
+      expect(replies).toHaveLength(3); // One server, the orchestrator's, in each MCP session.
       for (const reply of replies) expect(reply).toContain('"serverInfo"');
       const second = probes.filter(
         ({ catenext, prompt }) => catenext && prompt.includes("Continue the coupon work"),
       );
       expect(second).toHaveLength(2);
-      for (const { claim } of second) expect(claim).toContain("label format");
+      // The second brief carries the notes that the first orchestrator recorded.
+      for (const { brief } of second) expect(brief).toContain("label format");
     },
     slow(120_000),
   );
@@ -498,7 +532,7 @@ describe.skipIf(!supported)("agent session benchmark", () => {
         success: true, // The work counts; the unused workflow is visible next to it.
         catenextStatuses: ["TODO", "TODO"],
         workflowComplete: false,
-        notes: ["step 1 has no handoff to approve, so step 2 cannot be claimed"],
+        notes: ["step 1 has no recorded report to approve, so step 2 cannot start"],
       });
 
       const broken = await fakeSession("broken-state", options({ arms: ["cli"] }));
@@ -519,7 +553,9 @@ describe.skipIf(!supported)("agent session benchmark", () => {
       expect(() => runner.assertDisposable(process.cwd())).toThrow(/outside the harness/);
       const entry = path.join(root, "old-catenext.mjs");
       await writeFile(entry, 'console.log("0.26.6");');
-      await expect(runner.verifyCatenext({ entry }, root)).rejects.toThrow(/no `run` command/);
+      await expect(runner.verifyCatenext({ entry }, root)).rejects.toThrow(
+        /no `catenext task start`/,
+      );
       expect(build.schemaVersion).toBe(17);
       await runner.checkSetup(root, build, options({ arms: ["cli"] }));
     },
@@ -540,7 +576,7 @@ describe.skipIf(!supported)("agent session benchmark", () => {
       },
     });
     const baseline = claude.claudeSettings(spec("baseline"));
-    const mcpRule = "mcp__catenext-worker__claim_task";
+    const mcpRule = "mcp__catenext__session_brief";
     const mcp = claude.claudeSettings(spec("mcp", { mcpAllow: [mcpRule] }));
     const added = mcp.permissions.allow.filter((r) => !baseline.permissions.allow.includes(r));
     expect(added).toEqual(["Bash(catenext *)", `Bash(${root}/bin/catenext *)`, mcpRule]);
@@ -573,10 +609,15 @@ describe.skipIf(!supported)("agent session benchmark", () => {
     });
     collector.line("not json");
     send({ type: "system", subtype: "init", mcp_servers: [], plugins: [], model: "m" });
-    send(message("m1", [{ type: "text", text: "SECRET" }, use("1", "Read"), use("2", "Agent")]));
-    send(message("m1", [use("2", "Agent"), use("3", "mcp__catenext__code_map")]));
-    send(message("m2", [use("4", "Grep"), use("5", "Unknown")], "2"));
-    send(message("m3", [use("6", "Bash", { command: "cd x && catenext run ID | head -5" })]));
+    const agent = use("2", "Agent", { prompt: "BRIEF SECRET" });
+    send(message("m1", [{ type: "text", text: "SECRET" }, use("1", "Read"), agent]));
+    send(message("m1", [agent, use("3", "mcp__catenext__code_map")]));
+    // Inside the subagent: Catenext calls count against it, never as orchestrator calls.
+    const subagentCall = use("7", "Bash", { command: "catenext task record ID --notes x" });
+    send(message("m2", [use("4", "Grep"), use("5", "Unknown"), subagentCall], "2"));
+    send(
+      message("m3", [use("6", "Bash", { command: "cd x && catenext task brief ID | head -5" })]),
+    );
     const content = [{ type: "text", text: "PASS SECRET" }];
     send({
       type: "user",
@@ -591,8 +632,15 @@ describe.skipIf(!supported)("agent session benchmark", () => {
     expect(session).toMatchObject({
       ...{ outcome: "completed", reason: null, costUsd: 0.5, turns: 4, subagents: 1 },
       usage: { input: 2, output: 4, cacheRead: 6, cacheWrite: 0, complete: true },
-      tools: { read: 1, edit: 0, search: 1, shell: 1, mcp: 1, other: 2 },
-      taskRun: { calls: 1, raw: 0, returned: 11, callsWithoutJson: 1 },
+      tools: { read: 1, edit: 0, search: 1, shell: 2, mcp: 1, other: 2 },
+      catenextCommands: 2,
+      catenextCalls: {
+        ...{ "mcp code_map": 1, "catenext task record": 1, "catenext task brief": 1 },
+      },
+      delegation: {
+        ...{ start: 0, brief: 1, record: 0, briefBytes: 11 },
+        ...{ subagentPromptBytes: 12, subagentCatenextCalls: 1 },
+      },
     });
     expect(JSON.stringify(session)).not.toContain("SECRET");
 
@@ -644,7 +692,9 @@ describe.skipIf(!supported)("agent session benchmark", () => {
         message: {
           id: "m",
           content: [
-            use("t1", "Bash", { command: "catenext claim SECRET | /opt/SECRET/tool > SECRET" }),
+            use("t1", "Bash", {
+              command: "catenext task start SECRET | /opt/SECRET/tool > SECRET",
+            }),
           ],
         },
       },
@@ -664,10 +714,10 @@ describe.skipIf(!supported)("agent session benchmark", () => {
       ...{ outcome: "completed", reason: "exit_1", permissionDenials: 2, costUsd: 0.1 },
       unexpected: { notConnected: [{ name: "catenext", status: "pending" }] },
       denied: [
-        "Bash: catenext claim, other [redirect, pipe, program path]",
+        "Bash: catenext task start, other [redirect, pipe, program path]",
         "Read: outside the checkout",
       ],
-      catenextCalls: { "catenext claim": 1 },
+      catenextCalls: { "catenext task start": 1 },
     });
     const shell = (command: string) => {
       const { programs, shape } = claude.describeShell(command);
@@ -679,9 +729,13 @@ describe.skipIf(!supported)("agent session benchmark", () => {
     expect(shell("git add -A && git commit -m \"$(cat <<'EOF'\nSECRET | x\nEOF\n)\"")).toBe(
       "git add, git commit [heredoc, substitution, chain]",
     );
-    expect(shell('catenext done ID --notes "a; b\nSECRET > c" 2>&1')).toBe("catenext done []");
-    expect(shell("ID=$(catenext next --json); A=1 my-secret-tool")).toBe(
-      "catenext next, other [substitution, chain, variable]",
+    expect(shell('catenext task record ID --notes "a; b\nSECRET > c" 2>&1')).toBe(
+      "catenext task record []",
+    );
+    expect(shell("catenext task SECRET ID")).toBe("catenext task other []");
+    expect(shell("catenext review approve ID")).toBe("catenext review approve []");
+    expect(shell("ID=$(catenext board --json); A=1 my-secret-tool")).toBe(
+      "catenext board, other [substitution, chain, variable]",
     );
     expect(shell("command -v catenext || node -e 'SECRET'")).toBe("command, node -e [chain]");
     const synced = new claude.ClaudeCollector([]);
@@ -741,7 +795,10 @@ describe.skipIf(!supported)("agent session benchmark", () => {
             usage: null,
           },
           tools: { read: 1, edit: 1, search: 0, shell: 0, mcp: 0, other: 0 },
-          taskRun: { calls: 0, raw: 0, returned: 0, callsWithoutJson: 0 },
+          delegation: {
+            ...{ start: 1, brief: 1, record: 1, briefBytes: 900 },
+            ...{ subagentPromptBytes: 900, subagentCatenextCalls: arm === "cli" ? 1 : 0 },
+          },
           ...{
             wallMs: 1000,
             loaded: { tools: 9, skills: 4, agents: 5, mcpServers: [], plugins: ["cc-a"] },
@@ -772,6 +829,8 @@ describe.skipIf(!supported)("agent session benchmark", () => {
     expect(text).toContain("no success");
     expect(text).not.toMatch(/\d%|winner/);
     expect(text).toContain("| Catenext CLI | 1x Bash: node -e | 2x catenext brief |");
+    expect(text).toContain("| 1/1/1, brief 900 B; sent 900 B; 1 by subagents |");
+    expect(text).toContain("WARNING: subagents called Catenext 1 time(s)");
 
     // Incomplete workflows are counted and listed, but never compared.
     const skipped = { ...run("cli", true, 9), workflowComplete: false };

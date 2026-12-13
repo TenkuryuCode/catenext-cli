@@ -5,7 +5,7 @@
 <h1 align="center">Catenext CLI</h1>
 
 <p align="center">
-  A local team of AI coding agents for your project — planned, isolated, and always under your control. No cloud required.
+  A local team of AI coding agents for your project — planned, briefed, and always under your control. No cloud required.
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 
 ---
 
-This guide is written for beginners. Follow the steps from top to bottom. No prior experience with multi-agent tooling is needed.
+This guide covers **Catenext 1.0**, the first stable release. It is written for beginners: follow the steps from top to bottom. No prior experience with multi-agent tooling is needed.
 
 ## Table of contents
 
@@ -44,7 +44,7 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 6. [Enter MCP mode](#6-enter-mcp-mode)
 7. [Check that MCP mode is connected](#7-check-that-mcp-mode-is-connected)
 8. [Everyday workflow](#8-everyday-workflow)
-9. [Upgrading from earlier versions](#9-upgrading-from-earlier-versions)
+9. [Upgrading to 1.0](#9-upgrading-to-10)
 10. [Quick command cheat sheet](#10-quick-command-cheat-sheet)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Mini glossary](#12-mini-glossary)
@@ -56,14 +56,14 @@ This guide is written for beginners. Follow the steps from top to bottom. No pri
 
 Imagine you have a small team of AI assistants working on your code. Catenext is the team's shared **task board** and **rulebook**:
 
-- One lead assistant (the **orchestrator**) breaks your request into tasks, assigns each task to a specialist (like backend, frontend, tester, or reviewer), and reports back to you.
-- Each feature runs in an **isolated workspace** (`git worktree`) so your main branch stays clean.
+- One lead assistant (the **orchestrator**) breaks your request into tasks, sends each specialist (like backend, frontend, tester, or reviewer) one complete brief, and reports back to you.
+- Specialists **execute the brief right away**: they don't call Catenext or re-explore your repo, so no context is gathered twice.
 - **Nothing moves forward without your approval.** You stay the boss.
 - Everything stays on your own computer in `.catenext/catenext.sqlite` — no account, no cloud API, and no transcript copy-pasting.
 
-### Benchmark results on v0.25.1
+### Benchmark results
 
-Normally, an AI coding agent wastes time and tokens by running repeated `grep` searches, opening whole files (`2,000–6,000+` tokens each), and re-reading long chat history to remember past decisions. Catenext replaces guesswork with indexed, role-scoped answers from local SQLite:
+Measured on v0.25.1 (the code-graph tools are unchanged in 1.0). Normally, an AI coding agent wastes time and tokens by running repeated `grep` searches, opening whole files (`2,000–6,000+` tokens each), and re-reading long chat history to remember past decisions. Catenext replaces guesswork with indexed, role-scoped answers from local SQLite:
 
 | Measurement (proxy tokens `ceil(bytes / 4)`) | Result |
 | --- | --- |
@@ -71,13 +71,13 @@ Normally, an AI coding agent wastes time and tokens by running repeated `grep` s
 | **A/B eval (`150` files, `50` tasks, `15` queries)** | **`92.01%` tokens saved** (`258.27` vs `3,232.27` avg) · **`62.25%`** saved on `20`-file repo |
 | **Fewer wasted agent turns** | **`2.33` turns saved/query** on average, up to **`5` turns saved** on impact analysis (`Recall@5: 0.91–0.93`) |
 | **New read-only graph tools (150-file fixture)** | `code_map` 11.16 ms · `find_files` 2.21 ms · `symbol_references` 11.58 ms (p50) |
-| **Slimmer agent startup & tool schemas** | First-page `tools/list` proxy tokens by role are 587 for `worker`, 566 for `reviewer`, 701 for `orchestrator`, and 5,752 unscoped |
+| **Slimmer agent startup & tool schemas** | First-page `tools/list` for `orchestrator` measured 701 proxy tokens (v0.25.1; subagents load no Catenext tools since v1.0.0) |
 
 **Why agents stop "thinking too long" and act faster:**
 
 1. **Exact answers instead of blind file reads:** `graph_impact`, `graph_neighbors`, and `symbol_search` return callers, impacted files, and start line numbers from the index (`99.64%` saved on `symbol_lookup`, `90.17%` on `impact_analysis` at 150 files).
-2. **No noise flooding the model's context window:** Role-scoped paginated `tools/list`, compact single-card `session_brief`, `DONE`-epic hiding on `get_project_board`, and `<= 400`-token persona stubs keep prompts small so the LLM spends less time sifting through irrelevant text.
-3. **1-shot `claim_task` & instant memory recall:** Claiming a task delivers instructions, `scope_files`, `verify_command`, dependency handoffs, and a `<= 4,096 B` `context_pack` in one call (`3 → 2` calls), while `search_context` recalls past decisions from SQLite FTS5 (`0.56`–`0.67` Recall@5 vs `0.00` for raw `rg` + `git`).
+2. **No noise flooding the model's context window:** Role-scoped paginated `tools/list`, compact single-card `session_brief`, `DONE`-epic hiding on `get_project_board`, and `<= 550`-token persona stubs keep prompts small so the LLM spends less time sifting through irrelevant text.
+3. **One brief per task & instant memory recall:** `catenext task brief` hands the specialist goal, files, graph hints, contracts, dependency handoffs, and the verify command in one message while `search_context` recalls past decisions from SQLite FTS5 (`0.56`–`0.67` Recall@5 vs `0.00` for raw `rg` + `git`).
 
 Verify it on your own repository anytime with `catenext benchmark`, or see the full breakdown in **[Token & Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md)**.
 
@@ -131,7 +131,7 @@ What happens: Git starts tracking history in that folder.
    catenext --version
    ```
 
-   What happens: the installed version prints out (for example, `0.26.5`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
+   What happens: the installed version prints out (for example, `1.0.0`). If you see `command not found`, see [Troubleshooting](#11-troubleshooting).
 
 ---
 
@@ -163,7 +163,7 @@ What happens: Git starts tracking history in that folder.
    catenext init
    ```
 
-   What happens: an interactive wizard asks for your chat language, work style, AI app(s), persona team, repo facts, and isolation mode for new projects. Catenext detects commands and folder ownership automatically as suggestions only — **it never installs packages or executes project commands during init**. Review the planned files and estimated token changes before confirming. Once applied, your v1 answers are saved to `.catenext/init-answers.yaml` (if it does not already exist).
+   What happens: an interactive wizard asks for your chat language, work style, AI app(s), persona team, and repo facts. Catenext detects commands and folder ownership automatically as suggestions only — **it never installs packages or executes project commands during init**. Review the planned files and estimated token changes before confirming. Once applied, your v1 answers are saved to `.catenext/init-answers.yaml` (if it does not already exist).
 
    **Option B — AI-assisted setup before MCP is connected:**
 
@@ -186,15 +186,6 @@ layout: polyrepo                  # Repository layout: polyrepo or monorepo.
 stack: [node, typescript]         # Technologies detected or confirmed during setup.
 platforms: [codex]                # IDEs that should receive Catenext MCP setup.
 
-isolation:
-  mode: inplace                   # inplace (default), epic, or task (v0.26.3+).
-  max_parallel: 2                 # 1–8 disjoint-scope coding tasks in inplace mode (default: 2).
-  epic_branch: true               # auto-checkout catenext/epic/<epic_id>/integration (default: true).
-  max_worktrees: 2                # Maximum concurrent managed epic worktrees.
-
-lease:
-  ttl_minutes: 10                 # Lease duration in minutes; allowed range is 1–120.
-
 state_file: .catenext/catenext.sqlite # Optional shared state database path; omit to use this default.
 
 retention:
@@ -207,7 +198,7 @@ overrides:
   max_scope_files: 8              # Recommended maximum files per task (1–20, or null for no limit).
 ```
 
-`inplace` uses the current root checkout without worktrees, automatically checks out a per-epic staging branch (`catenext/epic/<epic_id>/integration` when `epic_branch: true`), and allows up to `max_parallel` (default `2`) concurrent coding claims in the same epic when all active tasks declare non-empty, disjoint `scope_files` (out-of-scope handoff changes emit non-blocking warnings). Existing projects keep their configured isolation mode; `init` and `sync` do not switch it implicitly. To change the project default, update the `isolation` block in confirmed `.catenext/init-answers.yaml`, preview with `catenext init --answers .catenext/init-answers.yaml --reconfigure isolation --dry-run`, then apply the same command without `--dry-run`.
+Isolation is host-managed: Catenext creates no worktrees or branches. Configs from older versions may still carry `isolation` / `lease` keys; they are ignored, and `catenext sync --fix` removes them.
 
 4. Verify your setup (replace `claude-code` with your platform ID):
 
@@ -235,7 +226,7 @@ When to run it again:
 - After major code changes (for small dirty-file edits, graph queries auto micro-reindex automatically).
 - When `session_brief` shows `Code graph index is stale`.
 
-> **Workspace isolation in v0.26.3:** Fresh `catenext init` defaults to **`inplace`** isolation (`max_parallel: 2`, `epic_branch: true`): tasks work in the root checkout without worktrees on a per-epic staging branch (`catenext/epic/<epic_id>/integration`), and up to `max_parallel` coding tasks in the same epic can run in parallel when their `scope_files` are non-empty and disjoint (out-of-scope changes warn on handoff without blocking). **`epic`** mode reuses one managed worktree checkout per epic, and **`task`** mode uses separate worktrees per task. Existing configs keep their selected mode; `init` and `sync` do not switch it implicitly. See [Beginner Workflow](docs/WORKFLOW.md) or [Parallel work, revisions & epics](docs/REFERENCE.md#parallel-work-git-worktrees-revisions--epics).
+> **Workspace isolation:** Catenext manages no worktrees or branches. Specialists work on the checkout your IDE or agent host gives them, and the orchestrator gives each file one owner at a time. See [Beginner Workflow](docs/WORKFLOW.md) or [Delegation, revisions & epics](docs/REFERENCE.md#delegation-revisions--epics).
 
 ---
 
@@ -263,6 +254,21 @@ Where Catenext saves MCP settings and how to run the built-in `quick-start` prom
 
 You do not need to edit these files manually — `catenext init` and `catenext sync` manage them for you.
 
+### What each app is allowed to do
+
+Every app gets the same rules: the **orchestrator** is the only agent that uses Catenext; **specialists** (personas) only get the tools they need for their brief. How that is enforced depends on what each app supports:
+
+| AI app | Specialists' tools | Read-only specialists (`reviewer`, `docs`/`scribe`, `architect`) | Catenext MCP for specialists | Human confirmation for `catenext … approve` |
+| --- | --- | --- | --- | --- |
+| Claude Code | `tools:` allowlist in `.claude/agents/*.md` | `Read, Grep, Glob, Bash` (no Edit/Write) | Not listed, so not available | `ask` rules in `.claude/settings.json`; edits to `.mcp.json`, `.claude/settings*.json`, `.claude/agents/**`, `.catenext/**` and reading `.env` files are denied |
+| Cursor | Inherits the parent agent | `readonly: true` | Not restricted (Cursor has no per-subagent tool list); stubs tell specialists not to call Catenext | Cursor's own tool-approval settings |
+| Codex | `sandbox_mode` in `.codex/agents/*.toml` (Codex may keep the parent session's sandbox) | `sandbox_mode = "read-only"` | Inherits the parent configuration; stubs tell specialists not to call Catenext | Codex's own `approval_policy` |
+| OpenCode | `permission` + `tools` frontmatter | `edit: deny`, `bash: allow` (can run VERIFY) | Hidden with `tools: "catenext_*": false` | Orchestrator agent asks before `catenext * approve *` |
+| Antigravity | `tools` / `disallowedTools` frontmatter | `read_file`, `run_command`, `send_message`; `write_file`/`edit_file` disallowed; commands run in `sandbox` | `inheritMcp: false` | Antigravity's own command and MCP permission prompts |
+| VS Code | `tools:` frontmatter in `.github/agents/*.md` | `read`, `search`, `execute` (no `edit`) | Not listed, so not available (the orchestrator lists `catenext/*`) | Add a `chat.tools.terminal.autoApprove` rule such as `"catenext task approve": false` in your **User** settings (VS Code ignores it in workspace settings) |
+
+In every app, approvals still follow the chat rule: only your explicit `1` (or `approve`) on the card shown counts, and Catenext MCP itself never approves.
+
 ---
 
 ## 7. Check that MCP mode is connected
@@ -287,7 +293,7 @@ Just talk to the orchestrator in plain language:
 - **Check daily status:** *"What tasks or approvals are waiting today?"*
 - **Review completed work:** *"Review the tasks waiting in NEEDS_REVIEW."*
 
-### How one feature goes from idea to `main` (v0.26.5)
+### How one feature goes from idea to `main`
 
 ```text
 1. You ask for a feature in chat
@@ -296,16 +302,13 @@ Just talk to the orchestrator in plain language:
 2. Orchestrator plans tasks (DRAFT) ──► You reply 1 (approve plan)
           │
           ▼
-3. Specialist agents work using the configured isolation mode (`epic`, `task`, or `inplace`)
+3. Orchestrator sends each specialist one brief; the specialist executes it and reports
           │
           ▼
 4. Work finishes (NEEDS_REVIEW)     ──► You reply 1 (approve result)
           │
           ▼
-5. Approved task merges into the epic integration branch (NOT main)
-          │
-          ▼
-6. All tasks DONE (INTEGRATE READY) ──► You choose separately: PR, merge to main, revise, or hold
+5. Task DONE (nothing merged yet)   ──► You choose separately: PR, merge, revise, or next
 ```
 
 For a step-by-step walkthrough with real chat examples and beginner FAQs, read **[Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md)**.
@@ -324,117 +327,54 @@ Keep in mind:
 
 - **Agents never approve on their own.** Only your explicit reply counts.
 - `1` applies **only to the card currently shown**.
-- In `epic` mode (default for new `v0.25.0` projects), replying `1` on `NEEDS_REVIEW` integrates the task into the **epic integration branch**, not `main`.
-- Creating a Pull Request (PR), pushing, or merging into `main` **always asks for separate permission** after all tasks finish.
+- Replying `1` on `NEEDS_REVIEW` records your decision; it never merges or pushes.
+- Creating a Pull Request (PR), pushing, or merging **always asks for separate permission**.
 
 ---
 
-## 9. Upgrading from earlier versions
+## 9. Upgrading to 1.0
 
-### Before you upgrade to `0.27.0`
+Catenext 1.0 keeps your data: the database stays at schema 17, so upgrading from `0.27.0` needs no migration. Coming from `0.26.x` or older, the first command that writes to the project migrates it to schema 17 (back up first).
 
-- **Back up first:** run `catenext backup ./catenext-backup.sqlite` in each project before you install the new version. The first v0.27.0 command that **writes** to the project database (for example `catenext claim`, `task create`, `index`, or `gc`) migrates it to schema 17 and says so in one line; 0.26.x then refuses it with `unsupported_schema`. Reading and previews (`--dry-run`, `brief`, `board`, `verify`, `doctor`, `worktree status`, `backup`) do not migrate. To go back, reinstall 0.26.6 and run `catenext restore ./catenext-backup.sqlite --force`. A whole team should upgrade together.
-- **Run `catenext sync` afterwards** to refresh agent files. On 0.26.6 and older, `sync` can crash with `EEXIST` when `CATENEXT.md` was generated by another version; v0.27.0 fixes it.
-- **A teammate on 0.26.6 running `sync --force` still replaces a `CLAUDE.md` that now holds the managed block** (the old file is kept in `.catenext/backups/<id>`; `catenext restore <id>` brings it back).
-- **Workspace roots are stored as absolute paths:** after moving or copying a project, check them with `catenext root list`.
+**What changes for you:**
 
-### What changed in `0.27.0` (and since `0.26.6`)
+- The orchestrator delegates with `catenext task start` → `catenext task brief` → `catenext task record`. Specialists execute the brief and never call Catenext.
+- **Removed:** `next`, `claim`, `run`, `done`, `release`, leases, `epic run`, `worktree …`, `review claim`, `review test-scoped`, the `catenext-worker` MCP server, and the `worker`/`reviewer` MCP roles.
+- Catenext no longer creates worktrees or branches. Worktrees made by older versions stay until you remove them (`git worktree list`); reset tasks left `IN_PROGRESS` by old sessions with `catenext task reset <id>`.
 
-- **One command for a task's checks:** `catenext run <task_id> --lease <lease_id>` checks the task's `scope_files`, then runs lint, build, and the human-approved `verify_command` (logs in `.catenext/runs/`, `--resume` after a fix, `--json` for one-line output). An unapproved `verify_command` is refused with `verify_command_unapproved`.
-- **Handoff with run evidence:** `catenext done` without `--verify` uses the latest passing run on the same code; earlier step failures stay visible to the reviewer. Generated agent instructions now name `catenext run` before handoff.
-- **Your own `CLAUDE.md` is kept:** `init`/`sync` add a small managed block instead of skipping or replacing the file, and `remove` takes only the block out. `sync` no longer crashes when `CATENEXT.md` changed.
-- **Run log cleanup:** `catenext gc` also removes old run logs; `.catenext/runs/` is gitignored.
+**Step by step (in each project):**
 
-
-### What changed in `0.26.6` (and since `0.26.5`)
-
-- **Token intelligence (`read_symbol`, smart verify log truncator, structural `symbol_diff`):** added the read-only `read_symbol` MCP tool for bounded AST/symbol-level code reading (`<= 8192 B` with optional leading imports), smart failing test/build log truncation (`truncateVerifyOutput` stripping ANSI, passing lines, and `node_modules/` stack frames), and compact structural symbol diffs (`<300` tokens) automatically attached to handoffs and dependent `context_pack` payloads.
-- **Parallel `inplace` safety & orchestrator delegation:** `claim_task` in parallel `inplace` mode now blocks hard-conflicting `verify_command`s (package installs, DB migrations) and warns on unscoped full suites; Antigravity and VS Code `orchestrator.md` stubs now explicitly include subagent delegation tools (`invoke_subagent` / `'agent'`), alongside Visual MCP Tool Picker + `work_style` in `catenext ui` and concise English CLI `--help`.
-
-### What changed in `0.26.5` (and since `0.26.4`)
-
-- **Automatic multi-project switching (MCP `roots/list` & `--root auto`):** Catenext can now follow the active project folder reported by your AI app (with a bounded 4-root LRU cache and fail-closed `--root auto` checks), while keeping fixed `--root` configs working as before.
-- **Flexible `mcp:` config & custom repo prompts:** customize which MCP tools are exposed via `.catenext/config.yaml` (`profile`, `modules`, `include_tools`/`exclude_tools`, `compact`) without ever weakening role or approval safety, add reusable project prompts in `.catenext/prompts/*.md`, and get argument autocompletion via `completion/complete`.
-- **Easier onboarding (`catenext start --preset` & `catenext ui` Settings/Health):** pick a workflow preset (`solo`, `team`, or `strict`) in `catenext start`, copy the ready-to-paste *First Task Prompt*, or inspect/edit settings with a live diff preview in the new **Settings & Health** tab of `catenext ui`.
-- **Antigravity coding subagent tools fix:** generated Antigravity coding stubs (`be`, `fe`, etc.) now explicitly declare write/shell/MCP tools (`tools`, `inheritMcp: true`, `commandExecutionPolicy: auto`) while keeping read/verify personas locked to read-only.
-
-### What changed in `0.26.4` (and since `0.26.3`)
-
-- **Reuses your existing global agents:** when setting up **Antigravity/Gemini**, **Claude Code**, or **OpenCode**, Catenext checks your existing global agent settings first and suggests whether to reuse them or create fresh ones.
-- **Optional global setup for Antigravity:** pass `--global` (or `--global-agents` / `--global-skills`) to share Catenext agents and skills across all your projects — only with your permission, while keeping per-project overrides intact.
-- **Smaller, faster prompts & health checks for Antigravity:** Antigravity prompts now use 51%–66% fewer tokens (`balanced` or `lean`), and `catenext verify` / `catenext doctor` automatically catch setup issues or mismatched project connections.
-
-### What changed in `0.26.3` (and since `0.26.2`)
-
-- **Parallel `inplace` isolation (`max_parallel: 2`, `epic_branch: true`):** fresh `catenext init` now defaults to `isolation.mode: inplace` with up to `max_parallel` (`1–8`, default `2`) concurrent disjoint-scope coding tasks on a per-epic staging branch (`catenext/epic/<epic_id>/integration`), plus non-blocking out-of-scope warnings on `catenext done`. Existing projects keep their configured isolation mode.
-
-### What changed in `0.26.2` (and since `0.26.1`)
-
-- **Nested workspace roots are indexed once:** when a `workspace_root` sits inside your main project folder (or another registered root), its files are indexed only as `@<label>/...`, not twice. Old duplicates are cleaned up on the next reindex (`catenext index --force` cleans them right away).
-- **Accurate benchmark baselines for multi-root repos:** `catenext benchmark` now reads the real files behind `@<prefix>/...` paths.
-- **Faster `graph_impact`:** a level-by-level search replaces the old all-paths query; results are unchanged but hub files answer in milliseconds.
-- **Leaner `search_context`:** local snippets are at most 280 characters (previously 800) and centered on the matched keyword.
-- **No config or schema change:** existing projects keep working after `npm install -g catenext@latest` and an app restart.
-
-### What changed in `0.26.1` (and since `0.25.1`)
-
-- **Developer workflow additions prepared in `0.26.0`:** `catenext start`, the local dashboard, `explain`, task/epic templates, scoped handoff verification, board filters/watch, auto-reindex hooks, and expanded init/doctor guardrails are included too. See the [changelog](CHANGELOG.md) for the full list.
-- **Sequential root-checkout mode (`inplace`):** opt in with `isolation.mode: inplace` to run one coding task at a time on the current branch without worktrees. Worktree claim flags are rejected, and the service enforces one coding lease per repo.
-- **Lease TTL and recovery:** leases default to 10 minutes (`lease.ttl_minutes`, range `1–120`). Orchestrators/humans can use `catenext release <task_id> --force`; the command verifies the expected expiry and records an audit event. Worker/reviewer MCP roles cannot force-release.
-- **No automatic mode switch:** existing projects retain their configured isolation mode after upgrade; `init` and `sync` do not silently switch a project to `inplace`.
-
-### What changed in `0.25.1` (and since `0.24.1`)
-
-- **Your existing data is safe:** `.catenext/catenext.sqlite` (tasks, handoffs, docs, skills) is preserved and migrates automatically to schema v16 (identifier-token `symbols_fts` with backfill, plus named `imports_symbol` and `references` edges).
-- **New code-graph tools & auto-context (`0.25.1`):** added `code_map`, `find_files`, and `symbol_references` across roles; git-aware auto micro-reindex on graph queries; automatic `claim_task` `context_pack` delivery; optional `overrides.max_scope_files` guardrail; and new CLI commands `catenext graph`, `catenext task brief <id>`, and `catenext search --path --compact`.
-- **Isolation modes:** fresh `catenext init` defaults to `inplace` (`max_parallel: 2`, `epic_branch: true`); legacy configs without `isolation` keep `task`, and existing projects keep their configured mode.
-- **Existing persona stubs stay intact until you confirm repo context:** if you only run `sync --fix`, unconfirmed legacy stubs keep working; if you add/confirm repo facts via `catenext init --answers`, stubs switch to the token-lean format (`<= 400` tokens) and `AGENTS.md` gains a compact `Repo context` block.
-- **Compact MCP is automatic:** role-based MCP (`orchestrator`, `worker`, `reviewer`) paginates `tools/list` and returns compact single-card `session_brief` responses (set `CATENEXT_MCP_COMPACT=0` if an older client needs the full unpaginated catalog).
-- **Coming from `0.24.0` or `0.23.x`?** Remember `0.24.1` removed the top-level `catenext approve` terminal queue command (approvals use the chat `1/2/3` flow), and `0.23.0` raised the minimum Node.js version to **22.16.0**.
-
-### How to update step by step
-
-1. Check your installed version and the latest npm version:
-
-   ```bash
-   catenext --version
-   npm view catenext version
-   ```
-
-2. Inside **each existing project**, back up the database first (required before `0.27.0`; see [Before you upgrade](#before-you-upgrade-to-0270)):
+1. Back up the project database:
 
    ```bash
    catenext backup ./catenext-backup.sqlite
    ```
 
-3. Install the latest version globally:
+2. Install 1.0:
 
    ```bash
    npm install -g catenext@latest
+   catenext --version
    ```
 
-4. Inside **each existing project**, sync config, MCP entries, `CATENEXT.md`, `AGENTS.md`, and stubs (replace `claude-code` with your platform ID):
+3. Refresh config, MCP entries, `CATENEXT.md`, `AGENTS.md`, and agent files (replace `claude-code` with your platform ID):
 
    ```bash
    catenext sync --platform claude-code --fix --yes
    ```
 
-5. Verify your project setup:
+   This also removes the old `catenext-worker` MCP entry and obsolete config keys (`isolation`, `lease`, `project_context.isolation`, `mcp.modules.worktree`) while keeping your comments.
+
+4. Check the result:
 
    ```bash
    catenext verify --platform claude-code
    catenext doctor
    ```
 
-   If your project uses `.catenext/init-answers.yaml`, also run:
+5. **Restart your AI app completely** so it starts the new `catenext` MCP server.
 
-   ```bash
-   catenext context verify
-   ```
-
-6. **Restart your AI app completely** so it launches the new `catenext` MCP server binary.
-
-Want full migration details (including how to opt an existing `0.24.x` project into `epic` isolation or repo-context slimming, or upgrading from `0.22.x`–`0.24.0`)? Read **[Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md)**.
+To go back, reinstall the previous version and run `catenext restore ./catenext-backup.sqlite --force`. Full details: **[Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md)**. Release notes for every version: **[Changelog](CHANGELOG.md)**.
 
 ---
 
@@ -456,11 +396,11 @@ Replace `<id>` with your AI app's platform ID from step 4.
 | Start working | Restart AI app, open new chat at root | Connects MCP mode |
 | Daily summary | `catenext brief` | Shows ready tasks & pending approvals |
 | Full task board | `catenext board` | Shows active epics/tasks (`--all` for done) |
-| Check workspaces | `catenext worktree status` | Lists active worktrees & file overlaps |
+| Delegate a task | `catenext task start <id>` then `catenext task brief <id>` | Marks the task delegated and prints the brief for the specialist (orchestrator only) |
 | Upgrade CLI | `npm install -g catenext@latest` | Updates global `catenext` binary |
 | Back up state | `catenext backup ./catenext-backup.sqlite` | Saves the project database (do this before upgrading) |
 | Upgrade project | `catenext sync --platform <id> --fix --yes` | Refreshes MCP config & stubs |
-| Check a task | `catenext run <task_id> --lease <lease_id>` | Runs scope, lint, build & `verify_command`; a PASS is handoff evidence (v0.27.0) |
+| Record a result | `catenext task record <id> --commit <sha> --verify "<cmd: output>"` | Saves the specialist's REPORT as the handoff (`NEEDS_REVIEW`) |
 | Tidy done epics | `catenext epic archive --done` | Soft-archives older 100%-`DONE` epics (keeps newest 3; undo with `catenext epic restore <id>`) |
 | Diagnostics | `catenext doctor` | Read-only health check |
 
@@ -498,8 +438,8 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 | **Task** | One concrete unit of work, e.g. *"add CSV export button"*. |
 | **Epic** | A group of related tasks for one larger goal, e.g. *"CSV export feature"*. |
 | **Approval card** | The `APPROVAL NEEDED` summary shown before a plan starts (`DRAFT → TODO`) or before finished work is accepted (`NEEDS_REVIEW → DONE`). Answer `1`, `2`, or `3`. |
-| **Task isolation modes** | `inplace` (default for fresh init in `v0.26.3`) uses the root checkout on a per-epic staging branch with up to `max_parallel` (default `2`) disjoint-scope tasks; `epic` shares one worktree per epic; `task` uses a worktree per task. Existing modes are preserved. |
-| **Epic integration branch** | A dedicated branch for an epic that collects approved (`1`) task handoffs before you decide to open a PR or merge into `main`. |
+| **Host-managed isolation** | Catenext creates no worktrees or branches; specialists work on the checkout their IDE or agent host provides. |
+| **Brief** | The single message (`catenext task brief`) the orchestrator sends a specialist: goal, files, graph hints, contracts, verify command, constraints, done-when, and report format. |
 | **PR (Pull Request)** | A request to review and merge code changes into your target branch. |
 | **Code graph / index** | A local map of files, symbols, and imports built by `catenext index`. |
 
@@ -508,8 +448,8 @@ Still stuck? [Open an issue](https://github.com/TenkuryuCode/catenext-cli/issues
 ## 13. Links
 
 - [Beginner Workflow Guide (docs/WORKFLOW.md)](docs/WORKFLOW.md) — step-by-step flow from zero to `main`, with chat examples and FAQs.
-- [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured `v0.25.1` results, fixture limits, and how to run `catenext benchmark`.
-- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — changes through `v0.27.0`, safe upgrade steps, and optional opt-ins.
+- [Token Savings & Decision Speed Proof (docs/BENCHMARKS.md)](docs/BENCHMARKS.md) — measured results, fixture limits, and how to run `catenext benchmark`.
+- [Upgrade Guide (docs/UPGRADE.md)](docs/UPGRADE.md) — safe upgrade steps to 1.0 and what changed.
 - [Technical Reference (docs/REFERENCE.md)](docs/REFERENCE.md) — all CLI commands, MCP tools, config options, and permissions.
 - [Changelog](CHANGELOG.md) — release notes for every version.
 - [Report an issue](https://github.com/TenkuryuCode/catenext-cli/issues)

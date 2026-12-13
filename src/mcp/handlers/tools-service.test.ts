@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { CatenextConfigSchema } from "@catenext/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -11,7 +9,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { scrubText } from "../../core/scrubber.js";
 import { indexProjectGraph } from "../../db/graph-index.js";
 import { LocalService } from "../../service/index.js";
-import { rmTemp } from "../../test-helpers/rm-temp.js";
 import { createCatenextMcpServer } from "../server.js";
 import type { McpTransport } from "../stdio.js";
 import { createMcpTestHarness, HANDOFF, jsonOf, TASK, textOf } from "./test-helpers.js";
@@ -21,7 +18,7 @@ const setup = h.setup.bind(h);
 afterEach(() => h.teardown());
 
 describe("MCP server — LocalService tools & scrubbing", () => {
-  it("menjalankan tools/call v0.16 via LocalService (claim_task include_context, batched graph_neighbors, graph_summary prefix, session_brief hints)", async () => {
+  it("menjalankan tools/call v0.16 via LocalService (manage_task start, batched graph_neighbors, graph_summary prefix, session_brief hints)", async () => {
     h.root = await mkdtemp(join(tmpdir(), "catenext-mcp-e2e-"));
     const repoRoot = h.root;
     const projectId = randomUUID();
@@ -138,30 +135,15 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(summaryRes.isError).toBeFalsy();
     expect(JSON.parse(textOf(summaryRes)).totals).toEqual({ files: 2, symbols: 2, edges: 1 });
 
-    const claimRes = await client.callTool({
-      name: "claim_task",
-      arguments: { task_id: taskId, agent_alias: "be", include_context: true },
+    const startRes = await client.callTool({
+      name: "manage_task",
+      arguments: { action: "start", task_id: taskId, agent_alias: "be" },
     });
-    expect(claimRes.isError).toBeFalsy();
-    expect(jsonOf(claimRes)).toMatchObject({
-      task: {
-        id: taskId,
-        scope_files: ["src/mod/a.ts"],
-        verify_command: "pnpm test",
-        doc_refs: ["sync-board"],
-      },
-      context_pack: {
-        epic_summary: "MCP v0.16: E2E verification",
-        sync_board_excerpt: "## DECISIONS\n- Compact MCP responses",
-        graph_slice: [
-          {
-            path: "src/mod/a.ts",
-            edges: [edge],
-            symbols: ["aFn"],
-            symbol_locations: [{ name: "aFn", line: 2 }],
-          },
-        ],
-      },
+    expect(startRes.isError).toBeFalsy();
+    expect(jsonOf(startRes)).toMatchObject({
+      task_id: taskId,
+      status: "IN_PROGRESS",
+      persona: "be",
     });
 
     await writeFile(modA, `export function aFn() { return 99; }\n`);
@@ -173,224 +155,6 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(jsonOf<{ hints?: unknown }>(briefStale).hints).toEqual([
       expect.stringContaining("Code graph auto-reindexed (modified_files"),
     ]);
-  });
-
-  it("rejects epic_run start over JSON-RPC without forwarding to the service", async () => {
-    const { client, calls } = await setup(undefined, undefined, "orchestrator");
-    const result = await client.callTool({
-      name: "epic_run",
-      arguments: {
-        epic_id: TASK,
-        action: "start",
-        base: "main",
-        check: "pnpm test",
-        snapshot: "a".repeat(64),
-      },
-    });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain(`catenext epic run start ${TASK}`);
-    expect(calls).toEqual([]);
-  });
-
-  it("executes worktree_status, bounded epic_run, and compact/filtered get_project_board via LocalService", async () => {
-    const execGit = promisify(execFile);
-    const repoDir = await mkdtemp(join(tmpdir(), "catenext-mcp-tools-"));
-    try {
-      await execGit("git", ["init", "-b", "main"], { cwd: repoDir });
-      await execGit("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
-      await execGit("git", ["config", "user.name", "Test"], { cwd: repoDir });
-      await mkdir(join(repoDir, "src"), { recursive: true });
-      await writeFile(join(repoDir, ".gitignore"), ".catenext/\n");
-      await writeFile(join(repoDir, "src/index.ts"), "export const v = 1;\n");
-      await execGit("git", ["add", "."], { cwd: repoDir });
-      await execGit("git", ["commit", "-m", "init"], { cwd: repoDir });
-      await writeFile(join(repoDir, "src/dirty.ts"), "export const dirty = true;\n");
-
-      const config = CatenextConfigSchema.parse({
-        schema_version: 1,
-        project_id: randomUUID(),
-        repo_name: "api",
-        state_file: ".catenext/catenext.sqlite",
-      });
-      const human = new LocalService(repoDir, config, "human");
-      await human.ensureSeed();
-      const agent = new LocalService(repoDir, config, "agent");
-
-      const { epic } = (await human.callTool("create_epic", {
-        title: "Bounded MCP Epic",
-      })) as { epic: { id: string } };
-      const longTitle = `Implement bounded epic run and compact board support with extra descriptive context ${"x".repeat(40)}`;
-      const { created } = await human.callTool("create_tasks", {
-        epic_id: epic.id,
-        tasks: [
-          {
-            ref: "t1",
-            title: longTitle,
-            prompt_instruction: "Edit src/a.ts only",
-            target_repo: "api",
-            persona: "be",
-            scope_files: ["src/a.ts"],
-            verify_command: "pnpm test",
-          },
-          {
-            ref: "t2",
-            title: "Second bounded task",
-            prompt_instruction: "Edit src/b.ts after t1",
-            depends_on: ["t1"],
-            target_repo: "api",
-            persona: "be",
-            scope_files: ["src/b.ts"],
-            verify_command: "pnpm test",
-          },
-        ],
-      });
-
-      const server = createCatenextMcpServer({
-        version: "test",
-        role: "orchestrator",
-        context: async () => ({ ok: true, service: agent, root: repoDir }),
-        log: () => {},
-      });
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "claude-code", version: "1.0.0" });
-      const transport: McpTransport = {
-        async start() {
-          a.onmessage = transport.onmessage;
-          a.onclose = transport.onclose;
-          await a.start();
-        },
-        close: () => a.close(),
-        send: (msg) => a.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
-      };
-      await Promise.all([server.connect(transport), client.connect(b)]);
-
-      try {
-        // 1. worktree_status
-        const wtRes = await client.callTool({ name: "worktree_status", arguments: {} });
-        expect(wtRes.isError).toBeUndefined();
-        const wtData = JSON.parse(textOf(wtRes)) as {
-          worktrees: Array<{
-            branch: string | null;
-            dirty_count: number;
-            modified_files: string[];
-          }>;
-          overlaps: unknown[];
-        };
-        expect(wtData.worktrees).toHaveLength(1);
-        expect(wtData.worktrees[0]).toMatchObject({
-          branch: "main",
-          dirty_count: 1,
-          modified_files: ["src/dirty.ts"],
-        });
-        expect(wtData.overlaps).toEqual([]);
-
-        // 2. get_project_board: full (compact: false) vs compact + filtering
-        const fullRes = await client.callTool({
-          name: "get_project_board",
-          arguments: { epic_id: epic.id, compact: false },
-        });
-        const compactRes = await client.callTool({
-          name: "get_project_board",
-          arguments: { epic_id: epic.id, compact: true, status: ["DRAFT"], limit: 1 },
-        });
-        const fullBoard = jsonOf<{
-          repos: unknown[];
-          personas: unknown[];
-          tasks: Array<{ title: string }>;
-          truncated: boolean;
-        }>(fullRes);
-        const compactBoard = jsonOf<{
-          repos: unknown[];
-          personas: unknown[];
-          tasks: Array<{ title: string }>;
-          truncated: boolean;
-        }>(compactRes);
-        expect(fullBoard.personas.length).toBeGreaterThan(0);
-        expect(fullBoard.repos.length).toBeGreaterThan(0);
-        expect(fullBoard.tasks).toHaveLength(2);
-        expect(fullBoard.truncated).toBe(false);
-        expect(compactBoard.personas).toEqual([]);
-        expect(compactBoard.repos).toEqual([]);
-        expect(compactBoard.tasks).toHaveLength(1);
-        expect(compactBoard.tasks[0]?.title.length).toBeLessThanOrEqual(60);
-        expect(compactBoard.truncated).toBe(true);
-        expect(textOf(compactRes).length).toBeLessThan(textOf(fullRes).length);
-
-        // 3. epic_run: preview via MCP, start blocked for agent, start via human CLI boundary, then resume/pause/close via MCP
-        const previewRes = await client.callTool({
-          name: "epic_run",
-          arguments: { epic_id: epic.id, action: "preview", base: "main", check: "pnpm test" },
-        });
-        expect(previewRes.isError).toBeUndefined();
-        const preview = JSON.parse(textOf(previewRes)) as {
-          snapshot: string;
-          integration_branch: string;
-          max_worktrees: number;
-          max_revisions_per_task: number;
-        };
-        expect(preview.snapshot).toMatch(/^[a-f0-9]{64}$/);
-        expect(preview.max_worktrees).toBe(2);
-        expect(preview.max_revisions_per_task).toBe(2);
-
-        await expect(
-          agent.callTool("epic_run", {
-            epic_id: epic.id,
-            action: "start",
-            base: "main",
-            check: "pnpm test",
-            snapshot: preview.snapshot,
-          }),
-        ).rejects.toMatchObject({ code: "human_approval_required" });
-
-        await human.epicRun(epic.id, {
-          action: "start",
-          base: "main",
-          check: "pnpm test",
-          snapshot: preview.snapshot,
-        });
-
-        const resumeRes = await client.callTool({
-          name: "epic_run",
-          arguments: { epic_id: epic.id, action: "resume" },
-        });
-        const resumed = JSON.parse(textOf(resumeRes)) as {
-          status: string;
-          host_mode: string;
-          unattended_supported: boolean;
-          eligible: string[];
-        };
-        expect(resumed).toMatchObject({
-          status: "RUNNING",
-          host_mode: "stepped",
-          unattended_supported: false,
-          eligible: [created[0]?.task_id],
-        });
-
-        const pauseRes = await client.callTool({
-          name: "epic_run",
-          arguments: { epic_id: epic.id, action: "pause", reason: "Waiting for human check" },
-        });
-        expect(JSON.parse(textOf(pauseRes))).toMatchObject({
-          status: "PAUSED",
-          reason: "Waiting for human check",
-          eligible: [],
-        });
-
-        const closeRes = await client.callTool({
-          name: "epic_run",
-          arguments: { epic_id: epic.id, action: "close" },
-        });
-        expect(JSON.parse(textOf(closeRes))).toMatchObject({
-          status: "CLOSED",
-          eligible: [],
-        });
-      } finally {
-        await client.close();
-        await server.close();
-      }
-    } finally {
-      await rmTemp(repoDir);
-    }
   });
 
   it("scrubs unlisted MCP tool inputs, MCP tool outputs, readResource, and quoted multi-word secrets", async () => {
@@ -407,7 +171,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     );
     expect(scrubText('PASSWORD="short"')).toBe('PASSWORD="short"');
 
-    // 2. Unlisted MCP tool input scrubbing (epic_run) + output scrubbing (get_document, search_context, claim_task)
+    // 2. Unlisted MCP tool input scrubbing (find_files) + output scrubbing (get_document, search_context, get_project_context)
     const {
       client,
       calls,
@@ -428,14 +192,13 @@ describe("MCP server — LocalService tools & scrubbing", () => {
           results: [{ snippet: `api_key=${fakeKey}` }],
         };
       }
-      if (call.name === "claim_task") {
+      if (call.name === "get_project_context") {
         return {
           task: {
             id: TASK,
             title: "Task with secret",
             prompt_instruction: `Run with ${fakeKey}`,
           },
-          lease_id: "22222222-3333-4444-8555-666666666666",
           dependency_handoffs: [
             {
               task_id: TASK,
@@ -448,22 +211,14 @@ describe("MCP server — LocalService tools & scrubbing", () => {
       return { ok: 1 };
     });
 
-    const epicRes = await client.callTool({
-      name: "epic_run",
-      arguments: {
-        epic_id: TASK,
-        action: "pause",
-        reason: `Paused due to ${fakeKey}`,
-      },
+    const findRes = await client.callTool({
+      name: "find_files",
+      arguments: { pattern: `x ${fakeKey}` },
     });
-    expect(epicRes.isError).toBeFalsy();
+    expect(findRes.isError).toBeFalsy();
     expect(calls[0]).toEqual({
-      name: "epic_run",
-      body: {
-        epic_id: TASK,
-        action: "pause",
-        reason: "Paused due to [REDACTED:llm_api_key]",
-      },
+      name: "find_files",
+      body: { pattern: "x [REDACTED:llm_api_key]", limit: 50 },
     });
     expect(logs.some((l) => l.includes("llm_api_key"))).toBe(true);
 
@@ -486,15 +241,13 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(searchText).toContain("[REDACTED:llm_api_key]");
 
     const claimRes = await client.callTool({
-      name: "claim_task",
+      name: "get_project_context",
       arguments: { task_id: TASK },
     });
     const claimJson = jsonOf<{
       task: { prompt_instruction: string };
-      lease_id: string;
       dependency_handoffs: Array<{ handoff_summary: { notes_for_next_agent: string } }>;
     }>(claimRes);
-    expect(claimJson.lease_id).toBe("22222222-3333-4444-8555-666666666666");
     expect(claimJson.task.prompt_instruction).toBe("Run with [REDACTED:llm_api_key]");
     expect(claimJson.dependency_handoffs[0]?.handoff_summary.notes_for_next_agent).toBe(
       "Token: [REDACTED:github_token]",
@@ -524,7 +277,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
     expect(readDocText).toContain('PASSWORD="[REDACTED:assignment]"');
   });
 
-  it("supports CATENEXT_MCP_COMPACT=0, session_brief verbose:true, reviewer role filtering, and versioned doc section ops over MCP", async () => {
+  it("supports CATENEXT_MCP_COMPACT=0, session_brief verbose:true, and versioned doc section ops over MCP", async () => {
     h.root = await mkdtemp(join(tmpdir(), "catenext-mcp-compact-docs-"));
     const repoRoot = h.root;
     const config = CatenextConfigSchema.parse({
@@ -547,7 +300,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
       ],
     });
 
-    const connectRole = async (role: "orchestrator" | "reviewer") => {
+    const connectRole = async (role: "orchestrator") => {
       const server = createCatenextMcpServer({
         version: "test",
         role,
@@ -605,42 +358,7 @@ describe("MCP server — LocalService tools & scrubbing", () => {
       );
       expect(legacyBrief.pending_approvals).toHaveLength(3);
 
-      // Reviewer role catalog pagination + CATENEXT_MCP_COMPACT=0 + out-of-role rejection.
-      const revLegacy = await connectRole("reviewer");
-      try {
-        const unpaginated = await revLegacy.client.listTools();
-        expect(unpaginated.nextCursor).toBeUndefined();
-        expect(unpaginated.tools.map((t) => t.name)).toContain("review_pull_request");
-        expect(unpaginated.tools.map((t) => t.name)).not.toContain("save_document");
-        await expect(
-          revLegacy.client.callTool({
-            name: "save_document",
-            arguments: { slug: "x", title: "X", kind: "other", content: "hi" },
-          }),
-        ).rejects.toThrow(/Tool save_document not found/);
-      } finally {
-        await revLegacy.close();
-      }
-
       delete process.env.CATENEXT_MCP_COMPACT;
-      const revCompact = await connectRole("reviewer");
-      try {
-        const page1 = await revCompact.client.listTools();
-        expect(page1.nextCursor).toEqual(expect.any(String));
-        const allTools = [...page1.tools];
-        let cursor = page1.nextCursor;
-        while (cursor) {
-          const next = await revCompact.client.listTools({ cursor });
-          allTools.push(...next.tools);
-          cursor = next.nextCursor;
-        }
-        const allNames = allTools.map((t) => t.name);
-        expect(allNames.length).toBeGreaterThan(page1.tools.length);
-        expect(allNames).toContain("review_pull_request");
-        expect(allNames).not.toContain("save_document");
-      } finally {
-        await revCompact.close();
-      }
 
       // Document section operations (replace, append, archive, missing section, version conflict) over MCP.
       const created = jsonOf<{ document: { version: number }; created: boolean }>(

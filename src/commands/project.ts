@@ -74,7 +74,7 @@ export function registerProjectCommands(program: Command) {
       .option("--json", "JSON output")
       .action((opts: { json?: boolean }) =>
         friendly(async () => {
-          const root = await requireRoot(true);
+          const root = await requireRoot();
           const { readConfig } = await import("../core/config.js");
           // Do not echo YAML or validation diagnostics that may quote input values.
           const config = await readConfig(root).catch(() => null);

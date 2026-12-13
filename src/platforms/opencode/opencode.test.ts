@@ -187,6 +187,9 @@ describe("opencode frontmatter", () => {
       "mode: subagent",
       "permission:",
       "  edit: allow",
+      "  bash: allow",
+      "tools:",
+      '  "catenext_*": false',
       "---",
     ]);
   });
@@ -204,6 +207,9 @@ describe("opencode frontmatter", () => {
       "mode: subagent",
       "permission:",
       "  edit: allow",
+      "  bash: allow",
+      "tools:",
+      '  "catenext_*": false',
       "---",
     ]);
 

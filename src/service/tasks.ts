@@ -1,49 +1,29 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
 import { devNull } from "node:os";
-import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import {
-  type ApprovalCardOutcome,
-  EPIC_BRANCH_PREFIX,
-  epicIntegrationBranch,
-  epicTaskBranch,
-  type HandoffSummary,
-  type McpToolOutput,
-  type Persona,
-  type RuntimeContext,
-  type TaskSummary,
+import type {
+  ApprovalCardOutcome,
+  HandoffSummary,
+  McpToolOutput,
+  Persona,
+  RuntimeContext,
+  TaskSummary,
 } from "@catenext/shared";
 import { type ApprovalAction, ApprovalSnapshotSchema } from "../core/approval-policy.js";
 import { resolveBin } from "../core/bin-resolve.js";
-import { isMissingFile } from "../core/config.js";
-import { isWithin, samePath, toPosix } from "../core/paths.js";
+import { toPosix } from "../core/paths.js";
 import { allowsRepo, type LocalTask } from "../core/state.js";
-import { acceptedReview, assertRunHealthy, readRun } from "../epic-run/index.js";
 import { computeCommitSymbolDiff } from "../graph/symbol-diff.js";
 import { archiveDoneEpicsInProject, filterVisibleTasks } from "../retention/index.js";
 import { reviseTask } from "../review/workflow.js";
-import { readManagedCheckout } from "../worktrees/create.js";
-import {
-  EPIC_CREATION_GUARD,
-  lastApprovedIntegrationSha,
-  prepareEpicIntegration,
-} from "../worktrees/epic.js";
-import { gitDir, readGitWorktreeRegistrations } from "../worktrees/git-parsers.js";
 import { approvalSnapshot } from "./brief.js";
-import {
-  advance,
-  claimable,
-  recordedWorktreePath,
-  returnClaim,
-  staleLeaseReasons,
-} from "./lease.js";
+import { advance, endDelegation, returnToQueue, startable, startDelegation } from "./delegation.js";
 import { findPersona, personaFor } from "./personas.js";
 import { fail, type Parsed, type WorkflowContext } from "./types.js";
 
 export function readyByDeps(wf: WorkflowContext, task: LocalTask): boolean {
-  return claimable(task) && task.dependencies.every((id) => wf.tasks.get(id)?.status === "DONE");
+  return startable(task) && task.dependencies.every((id) => wf.tasks.get(id)?.status === "DONE");
 }
 
 export function readyTasks(
@@ -162,98 +142,11 @@ export function createTasks(
   return { created, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
-/** Only persisted epic reservations enter Git integration, including explicit claim overrides. */
-async function integrateHandoff(wf: WorkflowContext, task: LocalTask) {
-  const branch = task.branch;
-  if (!branch?.name.startsWith(EPIC_BRANCH_PREFIX)) return;
-  if (task.status !== "NEEDS_REVIEW" || task.lease || task.stale) {
-    fail("invalid_transition", "Epic approval requires a current handoff without a lease.");
-  }
-  const origin = epicTaskBranch(task.epicId, task.id);
-  const integration = epicIntegrationBranch(task.epicId);
-  const path = branch.worktree_path;
-  const handoff = task.handoff;
-  if (
-    branch.repo !== wf.repo ||
-    !path ||
-    !isAbsolute(path) ||
-    isWithin(path, wf.root) ||
-    isWithin(wf.root, path) ||
-    (branch.name !== origin &&
-      (!branch.name.startsWith(`${origin}-r`) ||
-        !/^[1-9]\d*$/.test(branch.name.slice(origin.length + 2)))) ||
-    !handoff ||
-    handoff.git_branch !== branch.name
-  ) {
-    fail("worktree_changed", "Epic handoff does not match its branch reservation.");
-  }
-  const checkout = await readManagedCheckout(path);
-  const marker = checkout?.marker;
-  const [primary, ...linked] = await readGitWorktreeRegistrations(wf.root);
-  const tree = linked.find((entry) => samePath(entry.path, path));
-  if (
-    !tree ||
-    tree.prunable ||
-    !primary ||
-    !samePath(primary.path, wf.root) ||
-    !checkout ||
-    !samePath(checkout.primary, wf.root) ||
-    !marker ||
-    !("kind" in marker) ||
-    marker.project_id !== wf.config.project_id ||
-    marker.repo !== wf.repo ||
-    marker.epic_id !== task.epicId ||
-    marker.integration_branch !== integration
-  ) {
-    fail("worktree_changed", "Epic handoff checkout identity changed.");
-  }
-  if (
-    tree.locked ||
-    [primary, ...linked].some((t) => t.branch === integration || t.branch === branch.name)
-  ) {
-    fail("epic_busy", "Epic checkout is guarded or an integration ref is checked out.");
-  }
-  const common = await gitDir(wf.root, "--git-common-dir");
-  const unstable = await lstat(join(common, EPIC_CREATION_GUARD)).then(
-    () => true,
-    (error) => {
-      if (isMissingFile(error)) return false;
-      throw error;
-    },
-  );
-  if (unstable)
-    fail("epic_busy", "Epic checkout has an interrupted or conflicting creation guard.");
-  const prepared = await prepareEpicIntegration(wf.root, {
-    integrationBranch: integration,
-    taskBranch: branch.name,
-    sha: handoff.last_commit_hash,
-    message: `catenext: merge ${task.id} (${task.title})`,
-    // F3: integration must still be where the last approval (or epic creation) left it.
-    expectedIntegrationSha:
-      lastApprovedIntegrationSha(wf.db, wf.config.project_id, integration) ?? marker.base_sha,
-  });
-  if (!wf.stageEpicApproval)
-    fail("invalid_transition", "Epic integration requires the approval transaction.");
-  const integrated = { branch: integration, sha: prepared.result.integration_sha };
-  wf.stageEpicApproval({ epicId: task.epicId, path, ...integrated, apply: prepared.apply });
-  task.integrated_commit = integrated;
-  return integrated;
-}
-
 export function manageTask(
   wf: WorkflowContext,
   input: Parsed<"manage_task">,
   snapshot?: string,
 ): McpToolOutput<"manage_task"> | Promise<McpToolOutput<"manage_task">> {
-  if (input.action === "release_stale" || input.action === "force_release") {
-    const mcpRole = process.env.CATENEXT_MCP_ROLE;
-    if (wf.caller === "agent" && (mcpRole === "worker" || mcpRole === "reviewer")) {
-      if (input.action === "force_release") {
-        fail("force_release_forbidden", "force_release hanya untuk orchestrator atau manusia.");
-      }
-      fail("release_stale_forbidden", "release_stale hanya untuk orchestrator atau manusia.");
-    }
-  }
   const task =
     wf.tasks.get(input.task_id) ?? fail("not_found", "Task tidak ditemukan di proyek ini.");
   if (snapshot !== undefined) {
@@ -274,32 +167,10 @@ export function manageTask(
     }
   }
   if (task.archived_at) fail("already_archived", "Restore epic before editing archived task.");
-  const rawRun = readRun(wf.db, wf.config.project_id, task.epicId);
-  const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
-  if (run) {
-    assertRunHealthy(run, wf.project, wf.db, wf.config.project_id);
-    if (input.action === "approve") {
-      if (run.plan.repo !== wf.repo) fail("wrong_repo", "Run belongs to another repo.");
-      if (!acceptedReview(run, task))
-        fail(
-          "run_review",
-          "Record delegated acceptance before requesting separate human handoff approval.",
-        );
-    } else {
-      fail(
-        "run_state",
-        "Record revisions through epic run review; close the run for manual governance changes.",
-      );
-    }
-  }
   const fromStatus = task.status;
   let stale: string[] = [];
   if (input.action === "approve") {
     return (async () => {
-      if (task.branch?.name.startsWith(EPIC_BRANCH_PREFIX) && snapshot === undefined) {
-        fail("invalid_input", "Epic approval requires the human approval snapshot.");
-      }
-      const integrated = await integrateHandoff(wf, task);
       const unlocked = finalizeApproveTask(wf, task, "approve");
       wf.recordEvent({
         task_id: task.id,
@@ -311,7 +182,6 @@ export function manageTask(
           to: task.status,
           ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
           ...(snapshot !== undefined ? { dispatch: "conditional_cli" } : {}),
-          ...(integrated ? { integrated_commit: integrated } : {}),
         },
       });
       wf.dirty();
@@ -326,8 +196,10 @@ export function manageTask(
       };
     })();
   }
-  if (input.action === "release_stale") return releaseStale(wf, task, input);
-  if (input.action === "force_release") return forceRelease(wf, task, input);
+  if (input.action === "start") return startTask(wf, task, input.agent_alias);
+  if (input.action === "record") return recordHandoff(wf, task, input);
+  if (input.action === "block") return blockTask(wf, task, input);
+  if (input.action === "reset") return resetTask(wf, task);
   if (input.action === "assign" || input.action === "request_revision") {
     if (input.action === "request_revision")
       stale = reviseTask(
@@ -336,7 +208,7 @@ export function manageTask(
         input.feedback ?? fail("invalid_input", "Feedback revisi wajib."),
         wf.iso,
       );
-    else if (task.status !== "DRAFT" && !claimable(task) && task.status !== "BLOCKED")
+    else if (task.status !== "DRAFT" && !startable(task) && task.status !== "BLOCKED")
       fail(
         "task_not_assignable",
         "Task aktif atau sudah diserahkan; gunakan request_revision setelah handoff.",
@@ -403,56 +275,10 @@ export function manageTask(
   };
 }
 
-function releaseLeaseClaim(
-  wf: WorkflowContext,
+function lifecycleOutput(
   task: LocalTask,
-  input: Parsed<"manage_task">,
-  forced: boolean,
+  extra: Partial<McpToolOutput<"manage_task">> = {},
 ): McpToolOutput<"manage_task"> {
-  // Called under the state write lock also held by handoff until commit. Lease release
-  // only changes the lease; interrupted Git reservations remain untouched for inspection.
-  const lease = task.lease;
-  if (task.status !== "IN_PROGRESS" || !lease)
-    fail("no_active_lease", "Task tidak sedang IN_PROGRESS dengan lease aktif.");
-  const expected = input.expected_lease_expires_at;
-  if (expected === undefined || Date.parse(expected) !== Date.parse(lease.expiresAt))
-    fail(
-      "lease_changed",
-      "Lease berubah (mungkin diperpanjang) sejak dibaca; baca ulang session_brief.",
-      { lease_expires_at: lease.expiresAt },
-    );
-  const reasons = staleLeaseReasons(task, wf.now);
-  if (!forced && reasons.length === 0)
-    fail("lease_not_stale", "Lease masih hidup: belum kedaluwarsa dan worktree masih ada.", {
-      lease_expires_at: lease.expiresAt,
-      worktree_path_recorded: recordedWorktreePath(task) !== undefined,
-    });
-  const alias = lease.alias ?? null;
-  const sessionId = lease.worktree?.session ?? null;
-  const fromStatus = task.status;
-  const action = forced ? "force_release" : "release_stale";
-  advance(task, action);
-  const to = returnClaim(task);
-  wf.recordEvent({
-    task_id: task.id,
-    event: action,
-    actor: wf.caller,
-    note: forced
-      ? `force release (${alias ?? "?"})${reasons.length ? `: ${reasons.join(", ")}` : ""}`
-      : `stale lease (${alias ?? "?"}): ${reasons.join(", ")}`,
-    detail: {
-      from: fromStatus,
-      to,
-      repo: lease.repo,
-      ...(forced ? { forced: true } : {}),
-      ...(reasons.length ? { stale_reasons: reasons } : {}),
-      lease_alias: alias,
-      lease_expires_at: lease.expiresAt,
-      session_id: sessionId,
-      worktree_path_missing: reasons.includes("worktree_missing"),
-    },
-  });
-  wf.dirty();
   return {
     task_id: task.id,
     status: task.status,
@@ -460,33 +286,135 @@ function releaseLeaseClaim(
     role: task.role,
     revision_count: task.revision,
     stale_task_ids: [],
-    ...(reasons.length > 0
-      ? {
-          released_lease: {
-            stale_reasons: reasons,
-            alias,
-            lease_expires_at: lease.expiresAt,
-            session_id: sessionId,
-          },
-        }
-      : {}),
+    ...extra,
   };
 }
 
-function releaseStale(
+/** Orchestrator delegated the task: TODO | REVISION_REQUESTED -> IN_PROGRESS. */
+function startTask(
   wf: WorkflowContext,
   task: LocalTask,
-  input: Parsed<"manage_task">,
+  aliasInput: string | null | undefined,
 ): McpToolOutput<"manage_task"> {
-  return releaseLeaseClaim(wf, task, input, false);
+  if (!startable(task)) {
+    fail(
+      "task_not_startable",
+      `Task ${task.status} tidak bisa didelegasikan; butuh TODO atau REVISION_REQUESTED.`,
+    );
+  }
+  if (task.stale) fail("task_stale", "Task stale: tinjau ulang dependensi sebelum delegasi.");
+  const pending = task.dependencies.filter((id) => wf.tasks.get(id)?.status !== "DONE");
+  if (pending.length > 0) {
+    fail("dependencies_pending", "Dependensi belum DONE.", { pending_task_ids: pending });
+  }
+  const alias = aliasInput ?? task.persona;
+  if (alias) {
+    const persona = findPersona(wf.project, alias);
+    if (!allowsRepo(persona, wf.repo))
+      fail("wrong_repo", `Persona ${alias} tidak memegang repo ini.`);
+  }
+  const fromStatus = task.status;
+  startDelegation(task, wf.repo, alias ?? null, wf.iso);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "start",
+    actor: wf.caller,
+    note: alias ? `@${alias}` : null,
+    detail: { from: fromStatus, to: task.status, repo: wf.repo },
+  });
+  wf.dirty();
+  return lifecycleOutput(task);
 }
 
-function forceRelease(
+/** Orchestrator records the subagent report: IN_PROGRESS -> NEEDS_REVIEW. */
+async function recordHandoff(
+  wf: WorkflowContext,
+  task: LocalTask,
+  input: Parsed<"manage_task">,
+): Promise<McpToolOutput<"manage_task">> {
+  const handoff = input.handoff_summary ?? fail("invalid_input", "record butuh handoff_summary.");
+  if (task.status !== "IN_PROGRESS") {
+    fail(
+      "invalid_transition",
+      `record butuh task IN_PROGRESS (sekarang ${task.status}); jalankan start dulu.`,
+    );
+  }
+  const warnings = await collectInplaceHandoffScopeWarnings(wf.root, task.scope_files, handoff);
+  const enriched = await enrichHandoffWithSymbolDiff(wf.root, handoff);
+  const fromStatus = task.status;
+  const alias = task.delegation?.alias ?? task.persona;
+  advance(task, "complete");
+  task.handoff = enriched;
+  if (handoff.pull_request) {
+    task.review = {
+      ref: handoff.pull_request,
+      repo: wf.repo,
+      author: alias ?? null,
+      updatedAt: wf.iso,
+      approvedLocally: false,
+    };
+  } else {
+    delete task.review;
+  }
+  endDelegation(task);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "handoff",
+    actor: alias ?? wf.caller,
+    note: handoff.notes_for_next_agent,
+    detail: {
+      from: fromStatus,
+      to: task.status,
+      recorded_by: "orchestrator",
+      git_branch: handoff.git_branch,
+      last_commit_hash: handoff.last_commit_hash,
+      files_count: handoff.files_modified.length,
+      ...(handoff.pull_request?.url ? { pr_url: handoff.pull_request.url } : {}),
+    },
+  });
+  wf.dirty();
+  return lifecycleOutput(task, warnings.length > 0 ? { warnings } : {});
+}
+
+/** Subagent could not finish: IN_PROGRESS -> BLOCKED. */
+function blockTask(
   wf: WorkflowContext,
   task: LocalTask,
   input: Parsed<"manage_task">,
 ): McpToolOutput<"manage_task"> {
-  return releaseLeaseClaim(wf, task, input, true);
+  if (!input.category || !input.reason) fail("invalid_input", "block butuh category dan reason.");
+  const fromStatus = task.status;
+  const alias = task.delegation?.alias ?? task.persona;
+  advance(task, "report_blocker");
+  task.blocker = { category: input.category, reason: input.reason };
+  endDelegation(task);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "blocker",
+    actor: alias ?? wf.caller,
+    note: `[${input.category}] ${input.reason}`,
+    detail: { from: fromStatus, to: task.status, category: input.category, reason: input.reason },
+  });
+  wf.dirty();
+  return lifecycleOutput(task);
+}
+
+/** Abandon a delegation without a result: IN_PROGRESS -> TODO | REVISION_REQUESTED. */
+function resetTask(wf: WorkflowContext, task: LocalTask): McpToolOutput<"manage_task"> {
+  if (task.status !== "IN_PROGRESS") fail("invalid_transition", "reset butuh task IN_PROGRESS.");
+  const fromStatus = task.status;
+  const alias = task.delegation?.alias ?? null;
+  advance(task, "release");
+  const to = returnToQueue(task);
+  wf.recordEvent({
+    task_id: task.id,
+    event: "reset",
+    actor: wf.caller,
+    note: alias ? `@${alias}` : null,
+    detail: { from: fromStatus, to },
+  });
+  wf.dirty();
+  return lifecycleOutput(task);
 }
 
 function finalizeApproveTask(
@@ -499,7 +427,6 @@ function finalizeApproveTask(
   if (task.review) {
     task.review.approvedLocally = true;
     task.review.updatedAt = wf.iso;
-    delete task.review.lease;
   }
   delete task.branch;
   const unlocked = wf.project.tasks
@@ -550,26 +477,6 @@ export async function applyElicitationDecisionInWorkflow(
     );
   }
 
-  const rawRun = readRun(wf.db, wf.config.project_id, task.epicId);
-  const run = rawRun?.status === "CLOSED" ? undefined : rawRun;
-  if (run) {
-    assertRunHealthy(run, wf.project, wf.db, wf.config.project_id);
-    if (input.decision === "approve" && input.action === "approve") {
-      if (run.plan.repo !== wf.repo) fail("wrong_repo", "Run belongs to another repo.");
-      if (!acceptedReview(run, task)) {
-        fail(
-          "run_review",
-          "Record delegated acceptance before requesting separate human handoff approval.",
-        );
-      }
-    } else {
-      fail(
-        "run_state",
-        "Record revisions through epic run review; close the run for manual governance changes.",
-      );
-    }
-  }
-
   const fromStatus = task.status;
   const runtime = input.runtime ?? wf.runtime;
   const elicitationMeta = {
@@ -611,7 +518,6 @@ export async function applyElicitationDecisionInWorkflow(
     };
   }
 
-  const integrated = input.action === "approve" ? await integrateHandoff(wf, task) : undefined;
   const unlocked = finalizeApproveTask(wf, task, input.action);
   wf.recordEvent({
     task_id: task.id,
@@ -622,7 +528,6 @@ export async function applyElicitationDecisionInWorkflow(
       from: fromStatus,
       to: task.status,
       ...elicitationMeta,
-      ...(integrated ? { integrated_commit: integrated } : {}),
       ...(unlocked?.length ? { unlocked_task_ids: unlocked } : {}),
     },
   });

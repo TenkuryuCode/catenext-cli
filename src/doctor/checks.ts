@@ -1,5 +1,6 @@
 import type { CatenextConfig } from "@catenext/shared";
 import { CONFIG_PATH, findProjectRoot, parseConfig } from "../core/config.js";
+import { readGitWorktreeRegistrations } from "../core/git-parsers.js";
 import {
   findUnknownFolderOwners,
   formatUnknownFolderOwners,
@@ -7,7 +8,6 @@ import {
 } from "../init/answers.js";
 import { readRepoFile } from "../init/repo-files.js";
 import type { CheckLine } from "../verify/format.js";
-import { readGitWorktreeRegistrations } from "../worktrees/git-parsers.js";
 import { type Finding, finding, type Status } from "./format.js";
 
 const ARTIFACT_OK: Record<string, string> = {
@@ -30,12 +30,11 @@ export function artifactFinding(line: CheckLine): Finding {
   const path = artifactPath(line.label);
   if (id === "stubs.claude.tools") {
     return line.ok
-      ? finding(id, "ok", "Claude Code stub disallowedTools frontmatter is up to date.", path)
+      ? finding(id, "ok", "Claude Code stub tools frontmatter is up to date.", path)
       : finding(
           id,
           "warning",
-          line.hint ??
-            "Stale Claude Code stub disallowedTools frontmatter. Run catenext sync --fix.",
+          line.hint ?? "Stale Claude Code stub tools frontmatter. Run catenext sync --fix.",
           path,
         );
   }

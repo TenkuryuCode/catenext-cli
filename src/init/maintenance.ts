@@ -33,7 +33,7 @@ import {
   planClaudeSettings,
   planClaudeSettingsRemoval,
 } from "./claude-settings.js";
-import { updateConfig } from "./config-file.js";
+import { stripObsoleteConfigKeys, updateConfig } from "./config-file.js";
 import { ensureGitignore } from "./gitignore.js";
 import {
   adapterServerKeys,
@@ -46,6 +46,7 @@ import {
   McpConfigError,
   type McpServerEntry,
   pinnedRole,
+  pruneRetiredServers,
   scopedEntry,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
@@ -119,14 +120,36 @@ export async function planSync(opts: {
     if (resolve(root, path) === stateFilePath(root, config)) {
       throw new McpConfigError(`${path} dipakai sebagai state_file; file tidak disentuh.`);
     }
-    if (before !== after) edits.push({ path, before, after });
+    if (before === after) return;
+    // Several steps may rewrite the same file: keep the original `before`, take the latest `after`.
+    const existing = edits.find((edit) => edit.path === path);
+    if (existing) existing.after = after;
+    else edits.push({ path, before, after });
   };
+  // Pre-1.0 keys (isolation, lease, mcp.modules.worktree) are ignored since 1.0.0; --fix removes them.
+  const obsolete = configBefore ? stripObsoleteConfigKeys(configBefore) : null;
+  let configSource = configBefore;
+  if (obsolete && obsolete.removed.length > 0) {
+    if (opts.fix || opts.force) {
+      configSource = obsolete.source;
+      add(CONFIG_PATH, configBefore, configSource);
+      findings.push({
+        level: "ok",
+        message: `${CONFIG_PATH}: removed obsolete ${obsolete.removed.join(", ")} (ignored since 1.0.0).`,
+      });
+    } else {
+      findings.push({
+        level: "fixable",
+        message: `${CONFIG_PATH}: obsolete ${obsolete.removed.join(", ")} (ignored since 1.0.0). Run \`catenext sync --fix\`.`,
+      });
+    }
+  }
   if (platforms.includes("windsurf"))
     findings.push({ level: "warn", message: WINDSURF_UNSUPPORTED });
   const compat = checkConfigCompatibility(config.schema_version);
   if (!compat.ok && compat.reason === "too_old") {
     if (opts.fix) {
-      add(CONFIG_PATH, configBefore, updateConfig(configBefore ?? "", {}));
+      add(CONFIG_PATH, configBefore, updateConfig(configSource ?? "", {}));
     } else {
       findings.push({ level: "warn", message: compat.message });
     }
@@ -218,6 +241,22 @@ export async function planSync(opts: {
           primaryBase ??= entryBase(current.entry);
         }
       }
+      const pruned = pruneRetiredServers(text, adapter);
+      if (pruned.removed.length > 0) {
+        if (!opts.fix && !opts.force) {
+          blocked = true;
+          findings.push({
+            level: "fixable",
+            message: `${adapter.path}: entri ${pruned.removed.join(", ")} sudah tidak dipakai (subagent tanpa MCP). Jalankan \`catenext sync --fix\`.`,
+          });
+        } else {
+          text = pruned.text;
+          findings.push({
+            level: "ok",
+            message: `${adapter.path}: entri ${pruned.removed.join(", ")} dihapus.`,
+          });
+        }
+      }
       if (blocked) {
         for (const id of adapter.ids) failed.add(id);
         continue;
@@ -238,7 +277,11 @@ export async function planSync(opts: {
   const platformsChanged =
     trackedSet.size !== previousSet.size || tracked.some((platform) => !previousSet.has(platform));
   if (platformsChanged && configBefore !== null) {
-    add(CONFIG_PATH, configBefore, updateConfig(configBefore, { platforms: tracked }));
+    add(
+      CONFIG_PATH,
+      configBefore,
+      updateConfig(configSource ?? configBefore, { platforms: tracked }),
+    );
   }
   if (platforms.includes("claude-code")) {
     // Additive by default; stale namespace values are pruned only with --fix/--force.
@@ -344,6 +387,7 @@ export async function planRemove(opts: {
         text = changeMcp(text, adapter, null, key);
       }
     }
+    text = pruneRetiredServers(text, adapter).text;
     add(adapter.path, before, text);
   }
   const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));

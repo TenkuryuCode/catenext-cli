@@ -210,12 +210,7 @@ describe("CLI stdio — validation, dry-run, NO_COLOR, and JSON output", () => {
         await h.approveInProcess("approve_plan", task.task_id);
       }
 
-      const uiCommands: string[][] = [
-        ["board"],
-        ["worktree", "list"],
-        ["doctor"],
-        ["epic", "run", "preview", epic.id, "--base", "main", "--check", "pnpm test"],
-      ];
+      const uiCommands: string[][] = [["board"], ["doctor"]];
 
       for (const args of uiCommands) {
         // Non-TTY default

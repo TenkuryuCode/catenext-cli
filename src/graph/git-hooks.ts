@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { runGit } from "../worktrees/git-parsers.js";
+import { runGit } from "../core/git-parsers.js";
 import { isAutoReindexDisabled } from "./auto-reindex.js";
 
 /** Git events after which the working tree content may have changed. */

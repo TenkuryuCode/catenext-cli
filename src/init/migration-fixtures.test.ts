@@ -119,25 +119,28 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     expect(after[ORCH]).toBe(stub);
   });
 
-  it(".mcp.json missing catenext-worker is repaired; unrelated user servers survive", async () => {
+  it(".mcp.json with a retired catenext-worker entry is pruned; unrelated user servers survive", async () => {
     const mcp = await readJson(MCP);
     const user = { command: "uvx", args: ["my-tool", "--flag"], env: { TOKEN_NAME: "x" } };
-    mcp.mcpServers = { mine: user, catenext: mcp.mcpServers.catenext };
+    const catenext = mcp.mcpServers.catenext;
+    const worker = {
+      ...catenext,
+      args: (catenext.args as string[]).map((a) => (a === "orchestrator" ? "worker" : a)),
+    };
+    mcp.mcpServers = { mine: user, catenext, "catenext-worker": worker };
     await writeJson(MCP, mcp);
 
     const { after } = await upgrade(["--fix"]);
     const next = JSON.parse(after[MCP] as string);
-    expect(Object.keys(next.mcpServers).sort()).toEqual(["catenext", "catenext-worker", "mine"]);
+    expect(Object.keys(next.mcpServers).sort()).toEqual(["catenext", "mine"]);
     expect(next.mcpServers.mine).toEqual(user);
-    expect(next.mcpServers["catenext-worker"].args).toContain("worker");
-    expect(next.mcpServers["catenext-worker"].args).toContain("claude-code");
     expect(verifyOutput().status).toBe(0);
   });
 
-  it("orchestrator/worker entries missing --platform: verify warns, plain sync leaves, --fix repairs", async () => {
+  it("orchestrator entry missing --platform: verify warns, plain sync leaves, --fix repairs", async () => {
     const mcp = await readJson(MCP);
     const user = { command: "node", args: ["server.js"] };
-    for (const name of ["catenext", "catenext-worker"]) {
+    for (const name of ["catenext"]) {
       const args: string[] = mcp.mcpServers[name].args;
       const i = args.indexOf("--platform");
       expect(i).toBeGreaterThan(-1);
@@ -148,7 +151,6 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     const legacy = await read(MCP);
     const legacyArgs = {
       catenext: mcp.mcpServers.catenext.args as string[],
-      worker: mcp.mcpServers["catenext-worker"].args as string[],
     };
 
     // verify warns but passes.
@@ -175,16 +177,11 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     const platformPair = (args: string[]) =>
       args.slice(args.indexOf("--platform"), args.indexOf("--platform") + 2);
     expect(platformPair(next.mcpServers.catenext.args)).toEqual(["--platform", "claude-code"]);
-    expect(platformPair(next.mcpServers["catenext-worker"].args)).toEqual([
-      "--platform",
-      "claude-code",
-    ]);
     const stripped = (args: string[]) => {
       const i = args.indexOf("--platform");
       return i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)];
     };
     expect(stripped(next.mcpServers.catenext.args)).toEqual(legacyArgs.catenext);
-    expect(stripped(next.mcpServers["catenext-worker"].args)).toEqual(legacyArgs.worker);
     expect(next.mcpServers.other).toEqual(user);
 
     // Second sync is a no-op; verify passes without the warning.
@@ -223,7 +220,7 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     expect(s.permissions.deny).not.toContain("Bash(catenext task approve *)");
     expect(s.permissions.deny).not.toContain("Bash(catenext review approve *)");
     expect(s.permissions.deny).toContain("Bash(npm run *)");
-    expect(s.permissions.deny).toContain("Bash(catenext epic run start *)");
+    expect(s.permissions.deny).not.toContain("Bash(catenext epic run start *)");
     expect(s.permissions.ask).toEqual([
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
@@ -284,7 +281,7 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
     expect(paths(real.report)).toEqual([BE, MCP, SHARED].sort());
     const next = JSON.parse(after[MCP] as string);
     expect(next.mcpServers.keep).toEqual({ command: "keep", args: ["--x"] });
-    expect(next.mcpServers["catenext-worker"]).toBeDefined();
+    expect(next.mcpServers["catenext-worker"]).toBeUndefined();
     expect(JSON.parse(after[SHARED] as string).permissions.ask).toEqual([
       "Bash(ls *)",
       "Bash(catenext task approve *)",
@@ -296,7 +293,7 @@ describe("migration fixtures: old setups upgrade via sync --yes", () => {
 
   it("non-TTY sync without --yes writes nothing and exits 1", async () => {
     const mcp = await readJson(MCP);
-    delete mcp.mcpServers["catenext-worker"];
+    delete mcp.mcpServers.catenext;
     await writeJson(MCP, mcp);
     const before = await snapshot();
     const result = h.runCli(["sync", ...P, "--fix"]);

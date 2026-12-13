@@ -5,13 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { cleanGitEnv, customMergeDrivers, git, runGit, SAFE_GIT_ARGS } from "./git-parsers.js";
 import {
+  cleanGitEnv,
+  customMergeDrivers,
+  git,
   parseGitDiffNameOnly,
   parseGitStatusPorcelain,
   parseMergeTreeConflicts,
   parseWorktreeListPorcelain,
-} from "./index.js";
+  runGit,
+  SAFE_GIT_ARGS,
+} from "./git-parsers.js";
 
 describe("parseWorktreeListPorcelain", () => {
   it("parses -z output with spaced, newline and non-ASCII paths", () => {

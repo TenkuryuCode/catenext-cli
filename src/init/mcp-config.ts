@@ -19,6 +19,7 @@ import {
   type McpRole,
   type McpServerEntry,
   type McpServerKey,
+  retiredServerKeysFor,
   serverKeysFor,
   stdioEntry,
 } from "./mcp-entry.js";
@@ -38,6 +39,8 @@ export {
   type McpServerEntry,
   type McpServerKey,
   pinnedRole,
+  RETIRED_WORKER_SERVER_KEY,
+  retiredServerKeysFor,
   serverKeysFor,
 } from "./mcp-entry.js";
 export { CURSOR_WORKSPACE_FOLDER, WINDSURF_UNSUPPORTED };
@@ -155,6 +158,26 @@ export function entryMatchesRoot(
 /** Managed server keys for an adapter (primary first). */
 export function adapterServerKeys(adapter: ClientAdapter): readonly McpServerKey[] {
   return serverKeysFor(adapter.ids[0]);
+}
+
+/**
+ * Drop retired managed entries (e.g. `catenext-worker`) from an MCP config text. An unmanaged
+ * same-name entry is left alone. Returns the new text and the removed keys.
+ */
+export function pruneRetiredServers(
+  text: string | null,
+  adapter: ClientAdapter,
+): { text: string | null; removed: string[] } {
+  const removed: string[] = [];
+  if (adapter.kind === "toml") return { text, removed };
+  let out = text;
+  for (const key of retiredServerKeysFor(adapter.ids[0])) {
+    if (out !== null && inspectJson(out, adapter, key).managed) {
+      out = editJson(out, adapter, null, key);
+      removed.push(key);
+    }
+  }
+  return { text: out, removed };
 }
 
 function tomlKey(adapter: ClientAdapter, serverKey: string): void {

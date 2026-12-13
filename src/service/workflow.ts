@@ -2,12 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   type CatenextConfig,
   HANDOFF_LIMITS,
-  type McpToolName,
   type RuntimeContext,
-  resolveLeaseMs,
   SYMBOL_REFERENCES_MAX_BYTES,
 } from "@catenext/shared";
-import type { z } from "zod";
 import type { ApprovalAction } from "../core/approval-policy.js";
 import { DEFAULT_VERIFY_MAX_BYTES, hasAnsi, truncateVerifyOutput } from "../core/log-truncator.js";
 import { scrubText } from "../core/scrubber.js";
@@ -15,24 +12,16 @@ import type { LocalProject, LocalTask } from "../core/state.js";
 import { queryGraphNeighbors, symbolSearch } from "../db/graph-index.js";
 import { analyzeGraphImpact, summarizeProjectGraph } from "../db/graph-summary.js";
 import type { NewTaskEvent } from "../db/task-events.js";
-import type { EpicRun, epicRunAction } from "../epic-run/index.js";
 import { buildCodeMap, findFiles, querySymbolReferences } from "../graph/query.js";
 import { buildInterviewSetup } from "../init/interview.js";
+import { prepareReviewPullRequest } from "../review/workflow.js";
 import type { EmbeddingClient } from "../search/embeddings-client.js";
 import { loadCatalogSkill, saveSkill } from "../skills/index.js";
-import {
-  plannedOverlapsForTasks,
-  readWorktreeStatus,
-  snapshotWorktreeLeases,
-} from "../worktrees/index.js";
 import { getProjectBoard } from "./board.js";
 import { approvalPreview, pendingApprovalCards, sessionBriefFromWorkflow } from "./brief.js";
-import { claimTask, type PreparedEpicClaim, reviewPullRequest } from "./claim.js";
 import { getProjectContext, graphFreshness, graphRootDirs, manageRoots } from "./context.js";
 import { archiveDocument, getDocument, restoreDocument, saveDocument } from "./docs.js";
 import { createEpic, epicSummaries } from "./epic.js";
-import { advanceEpicRun, handleEpicRun, runView, startEpicRun } from "./epic-run.js";
-import { leaseEnd, leaseMatches } from "./lease.js";
 import { listPersonas, removePersona, upsertPersona } from "./personas.js";
 import { searchContext } from "./search.js";
 import {
@@ -41,15 +30,8 @@ import {
   manageTask,
   readyByDeps,
   readyTasks,
-  taskSummary,
 } from "./tasks.js";
-import {
-  type EpicApproval,
-  fail,
-  type Handlers,
-  type Parsed,
-  type WorkflowContext,
-} from "./types.js";
+import { fail, type Handlers, type Parsed, type WorkflowContext } from "./types.js";
 
 /**
  * Normalize oversized or ANSI-polluted verification evidence (`verification_output` or
@@ -71,8 +53,6 @@ export class LocalWorkflow {
   readonly repo: string;
   readonly iso: string;
   private readonly events: NewTaskEvent[] = [];
-  private readonly runs: EpicRun[] = [];
-  private epicApproval?: EpicApproval;
   private readonly ctx: WorkflowContext;
 
   constructor(
@@ -103,10 +83,6 @@ export class LocalWorkflow {
       runtime: this.runtime,
       dirty: this.dirty,
       recordEvent: (event) => this.recordEvent(event),
-      pushRun: (run) => this.runs.push(run),
-      stageEpicApproval: (approval) => {
-        this.epicApproval = approval;
-      },
     };
   }
 
@@ -116,62 +92,6 @@ export class LocalWorkflow {
 
   drainEvents(): NewTaskEvent[] {
     return this.events.splice(0);
-  }
-
-  drainRuns(): EpicRun[] {
-    return this.runs.splice(0);
-  }
-
-  drainEpicApproval(): EpicApproval | undefined {
-    const approval = this.epicApproval;
-    delete this.epicApproval;
-    return approval;
-  }
-
-  private activeLease(task: LocalTask): LocalTask["lease"] | undefined {
-    if (!task.lease) return undefined;
-    return Date.parse(task.lease.expiresAt) > this.now ? task.lease : undefined;
-  }
-
-  startRun(plan: EpicRun["plan"], snapshot: string): EpicRun {
-    return startEpicRun(this.ctx, plan, snapshot, (taskId) => {
-      this.manageTask({ action: "approve_plan", task_id: taskId });
-    });
-  }
-
-  advanceRun(
-    run: EpicRun,
-    options: Exclude<z.output<typeof epicRunAction>, { action: "preview" | "start" }>,
-  ) {
-    advanceEpicRun(this.ctx, run, options);
-  }
-
-  runView(run: EpicRun) {
-    return runView(this.ctx, run);
-  }
-
-  /** Only the exact lease_id holder renews its own lease; expired leases are returned first. */
-  tick(leaseId: string | undefined, name: McpToolName): void {
-    for (const task of this.tasks.values()) {
-      const lease = task.lease;
-      if (task.review?.lease && Date.parse(task.review.lease.expiresAt) <= this.now) {
-        delete task.review.lease;
-        this.dirty();
-      }
-      if (!lease) continue;
-      // Lease expired TIDAK langsung dilepas: holder yang sama masih boleh menyerahkan
-      // pekerjaan (handoff terlambat) sampai ada claim baru yang menggantikannya.
-      if (
-        Date.parse(lease.expiresAt) > this.now &&
-        name !== "claim_task" &&
-        leaseId !== undefined &&
-        leaseMatches(lease.id, leaseId) &&
-        lease.repo === this.repo
-      ) {
-        lease.expiresAt = leaseEnd(this.now, resolveLeaseMs(this.config));
-        this.dirty();
-      }
-    }
   }
 
   /** Normalize handoff `verification_command` and `verification_output` if oversized or ANSI-polluted. */
@@ -206,12 +126,14 @@ export class LocalWorkflow {
     return sessionBriefFromWorkflow(this.ctx, verbose);
   }
 
-  reviewPullRequest(input: Parsed<"review_pull_request">) {
-    return reviewPullRequest(this.ctx, input);
-  }
-
-  claim(input: Parsed<"claim_task">, prepared?: PreparedEpicClaim) {
-    return claimTask(this.ctx, input, prepared);
+  reviewPullRequest({ request }: Parsed<"review_pull_request">) {
+    return prepareReviewPullRequest(request, {
+      project: this.project,
+      tasks: this.tasks,
+      repoRoot: this.root,
+      repo: this.repo,
+      iso: this.iso,
+    });
   }
 
   manageTask(input: Parsed<"manage_task">, snapshot?: string) {
@@ -236,19 +158,16 @@ export class LocalWorkflow {
     manage_task: (input) => this.manageTask(input),
     list_personas: () => listPersonas(this.ctx),
     upsert_persona: (input) => upsertPersona(this.ctx, input),
-    remove_persona: (input) => removePersona(this.ctx, input, (t) => this.activeLease(t)),
+    remove_persona: (input) => removePersona(this.ctx, input, (t) => t.delegation),
     get_project_board: (input) =>
       getProjectBoard(
         this.ctx,
         input,
         (t) => readyByDeps(this.ctx, t),
-        (t) => this.activeLease(t),
+        (t) => t.delegation,
       ),
     get_project_context: (input) =>
       getProjectContext(this.ctx, input, (inp, lim) => readyTasks(this.ctx, inp, lim)),
-    get_ready_tasks: (input) => ({
-      tasks: readyTasks(this.ctx, input, input.limit).map((task) => taskSummary(task)),
-    }),
     get_document: (input) => getDocument(this.ctx, input),
     save_document: (input) => saveDocument(this.ctx, input),
     archive_document: (input) => archiveDocument(this.ctx, input),
@@ -321,18 +240,6 @@ export class LocalWorkflow {
     code_map: (input) =>
       buildCodeMap(this.db, this.config.project_id, input, graphRootDirs(this.ctx)),
     find_files: (input) => findFiles(this.db, this.config.project_id, input),
-    worktree_status: (input) =>
-      readWorktreeStatus(this.root, {
-        leases: snapshotWorktreeLeases(this.project.tasks, this.config.repo_name),
-        ...(input.merge_dry_run !== undefined ? { mergeDryRun: input.merge_dry_run } : {}),
-        ...(input.planned
-          ? { plannedOverlaps: plannedOverlapsForTasks(this.project.tasks, this.config.repo_name) }
-          : {}),
-      }),
-    epic_run: (input) =>
-      handleEpicRun(this.ctx, input, (taskId) => {
-        this.manageTask({ action: "approve_plan", task_id: taskId });
-      }),
     request_approval: () =>
       fail("elicitation_unsupported", "request_approval must be invoked via MCP server."),
   };

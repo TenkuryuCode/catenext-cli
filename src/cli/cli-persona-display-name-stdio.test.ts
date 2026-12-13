@@ -40,7 +40,7 @@ describe("CLI persona --display-name", () => {
       expect(md).toContain("name: be\n");
       expect(md).toContain(
         `description: ${JSON.stringify(
-          `Catenext persona "be" (O'Sairi, role backend). Use when asked "O'Sairi" or "be, work on" or for tasks owned by be. One task, then report.`,
+          `Catenext persona "be" (O'Sairi, role backend). Use when asked "O'Sairi" or when the orchestrator delegates a brief for be. Executes one brief, then reports.`,
         )}`,
       );
       expect(md).toContain("**be** (nickname: O'Sairi; role: backend)");

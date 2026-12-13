@@ -113,8 +113,6 @@ describe("scripts/benchmark smoke suite", () => {
         expect(report.suite).toBe("all");
         expect(report.scales).toEqual(["small"]);
         expect(report.micro?.schemaOverhead.map(({ role }) => role)).toEqual([
-          "worker",
-          "reviewer",
           "orchestrator",
           "all",
         ]);
@@ -134,7 +132,6 @@ describe("scripts/benchmark smoke suite", () => {
           "impact_analysis",
           "decision_recall",
           "doc_section",
-          "stale_worktree_drift",
         ]);
         expect(evalSmall?.overall.tokenSavedPct).toBeGreaterThan(0);
         expect(evalSmall?.overall.avgTurnsSaved).toBeGreaterThan(0);

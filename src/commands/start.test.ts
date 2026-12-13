@@ -186,8 +186,7 @@ describe("registerStartCommand", () => {
       await program.parseAsync(["node", "catenext", "start", "--preset", "solo", "--yes"]);
 
       const cfg = await readConfig(dir);
-      expect(cfg.isolation?.mode).toBe("inplace");
-      expect(cfg.isolation?.max_parallel).toBe(1);
+      expect(cfg.isolation).toBeUndefined();
       expect(cfg.mcp?.profile).toBe("minimal");
       expect(cfg.approval?.mode).toBe("terminal");
 
@@ -256,21 +255,19 @@ describe("registerStartCommand", () => {
 });
 
 describe("workflow presets & First Task Prompt", () => {
-  it("maps solo, team, and strict presets cleanly to isolation, mcp.profile, and persona_seed", () => {
+  it("maps solo, team, and strict presets to mcp.profile and persona_seed without isolation", () => {
     expect(WORKFLOW_PRESETS).toEqual(["solo", "team", "strict"]);
 
     const solo = resolveWorkflowPreset("solo");
-    expect(solo.isolation.mode).toBe("inplace");
+    expect(solo).not.toHaveProperty("isolation");
     expect(solo.mcp.profile).toBe("minimal");
     expect(solo.persona_seed).toBe("minimal");
 
     const team = resolveWorkflowPreset("team");
-    expect(team.isolation.mode).toBe("epic");
     expect(team.mcp.profile).toBe("standard");
     expect(team.persona_seed).toBe("matched");
 
     const strict = resolveWorkflowPreset("strict");
-    expect(strict.isolation.mode).toBe("task");
     expect(strict.mcp.profile).toBe("full");
     expect(strict.persona_seed).toBe("all");
   });
@@ -307,7 +304,7 @@ describe("workflow presets & First Task Prompt", () => {
       const updated = applyWorkflowPresetToConfigYaml(baseYaml, presetId);
       expect(updated).toContain("# human config");
       const preset = resolveWorkflowPreset(presetId);
-      expect(updated).toContain(`mode: ${preset.isolation.mode}`);
+      expect(updated).not.toContain("isolation:");
       expect(updated).toContain(`profile: ${preset.mcp.profile}`);
       expect(updated).toContain("mode: terminal");
     }

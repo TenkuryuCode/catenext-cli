@@ -88,7 +88,7 @@ export function registerApprovalModeCommand(program: Command): void {
     .option("--json", "Output JSON")
     .action((mode: string | undefined, opts: { json?: boolean }) =>
       friendly(async () => {
-        const root = await findProjectRoot(undefined, { managedWorktree: true });
+        const root = await findProjectRoot(undefined);
         if (!root) {
           throw new ConfigError(
             "No .catenext/config.yaml in this directory or parents. Run `catenext init` at repo root.",

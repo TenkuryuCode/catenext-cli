@@ -91,28 +91,6 @@ export function requireHumanApproval(
   );
 }
 
-/** Enforce CLI-only human authorization for starting a bounded local epic run. */
-export function requireHumanEpicRunApproval(
-  caller: "human" | "agent",
-  input: {
-    action: string;
-    epic_id: string;
-    base?: string;
-    check?: string;
-    snapshot?: string;
-  },
-): void {
-  if (caller === "human" || input.action !== "start") return;
-  const epicId = quoteCliArg(input.epic_id);
-  const base = input.base !== undefined ? quoteCliArg(input.base) : "<branch>";
-  const check = input.check !== undefined ? quoteCliArg(input.check, true) : '"<command>"';
-  const snapshot = input.snapshot !== undefined ? quoteCliArg(input.snapshot) : "<sha256>";
-  throw new LocalServiceError(
-    "human_approval_required",
-    `Aksi epic_run start hanya lewat CLI setelah persetujuan manusia. Jalankan \`catenext epic run start ${epicId} --base ${base} --check ${check} --if-snapshot ${snapshot}\` dari terminal; agen MCP tidak boleh memulai epic run.`,
-  );
-}
-
 /** Untrusted free text (summary, notes, branch) made safe to print: no control/bidi/C1 chars. */
 export function sanitizeDisplayText(value: string, max = 600): string {
   const clean = sanitizeCliControlChars(value.replace(BIDI_CONTROLS, ""));

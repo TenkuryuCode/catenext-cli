@@ -159,6 +159,21 @@ export function emptyExtendedProject(): LocalProject {
   };
 }
 
+/**
+ * Read a delegation from `lease_json`. Legacy rows hold a claim lease
+ * (`{ id, repo, alias?, expiresAt, worktree? }`); keep only who and roughly when.
+ */
+function toDelegation(raw: Record<string, unknown>): NonNullable<LocalTask["delegation"]> {
+  const pick = [raw.startedAt, raw.expiresAt].find(
+    (v): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v)),
+  );
+  return {
+    repo: String(raw.repo ?? ""),
+    alias: typeof raw.alias === "string" ? raw.alias : null,
+    startedAt: new Date(pick ? Date.parse(pick) : 0).toISOString(),
+  };
+}
+
 export function hydrateTaskRow(row: Record<string, unknown>, dependencies: string[]): LocalTask {
   const task: LocalTask = {
     id: String(row.id),
@@ -176,11 +191,11 @@ export function hydrateTaskRow(row: Record<string, unknown>, dependencies: strin
     stale: Boolean(row.stale),
   };
   if (row.feedback) task.feedback = String(row.feedback);
-  const lease = parseJson<LocalTask["lease"] | undefined>(
+  const delegation = parseJson<Record<string, unknown> | undefined>(
     row.lease_json as string | null,
     undefined,
   );
-  if (lease) task.lease = lease;
+  if (delegation) task.delegation = toDelegation(delegation);
   const branch = parseJson<LocalTask["branch"] | undefined>(
     row.branch_json as string | null,
     undefined,
@@ -191,11 +206,15 @@ export function hydrateTaskRow(row: Record<string, unknown>, dependencies: strin
     undefined,
   );
   if (handoff) task.handoff = handoff;
-  const review = parseJson<LocalTask["review"] | undefined>(
+  const review = parseJson<(LocalTask["review"] & { lease?: unknown }) | undefined>(
     row.review_json as string | null,
     undefined,
   );
-  if (review) task.review = review;
+  if (review) {
+    // Legacy reviewer leases are dropped: review is an orchestrator-only read now.
+    delete review.lease;
+    task.review = review;
+  }
   const blocker = parseJson<LocalTask["blocker"] | undefined>(
     row.blocker_json as string | null,
     undefined,
@@ -264,7 +283,7 @@ export function serializeTask(task: LocalTask): SerializedTask {
     revision: task.revision,
     stale: task.stale ? 1 : 0,
     feedback: task.feedback ?? null,
-    leaseJson: task.lease ? JSON.stringify(task.lease) : null,
+    leaseJson: task.delegation ? JSON.stringify(task.delegation) : null,
     branchJson: task.branch ? JSON.stringify(task.branch) : null,
     handoffJson: task.handoff ? JSON.stringify(task.handoff) : null,
     reviewJson: task.review ? JSON.stringify(task.review) : null,

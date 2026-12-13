@@ -83,12 +83,12 @@ When an AI coding agent seems slow or "stuck thinking", the bottleneck is rarely
    - **Paginated, role-filtered `tools/list`:** a worker session only loads worker tools on page 1 (587 proxy tokens on page one versus 5,752 unscoped), with `<= 12`-word descriptions and stripped regex boilerplate.
    - **Compact defaults everywhere:** `session_brief` returns 1 pending approval card at a time (205 proxy tokens versus a 1,943-token baseline in this repo run); `get_project_board` hides `100%`-`DONE` epics by default.
    - **Confirmed `<= 400`-token persona stubs:** after repo context is verified (`catenext init` / `init --answers`), each subagent starts with a crisp stub (`<= 400` tokens) instead of repeating long generic checklists.
-3. **1-shot task context (`claim_task`) instead of multi-turn archaeology:**
+3. **1-shot task context instead of multi-turn archaeology** (measured with `claim_task` before v1.0.0; since v1.0.0 the same context ships in `catenext task brief`):
    When a worker claims a task (`claim_task(compact: true, include_context: true)`), it receives instructions, `scope_files`, `verify_command`, dependency `compact_handoff` notes, and a capped `<= 4,096 B` `context_pack` (epic summary + `sync-board` excerpt + `test_files` + `symbol_locations`) in **one call** (`~4 ms` p50). Benchmark tests confirm this cuts claim/doc round-trips from **3 calls → 2 calls** (`-13.9%` to `-29.5%` bytes).
 4. **Decisions live in SQLite FTS5, not buried in old chats:**
    In the `decision_recall` eval, baseline `rg` + `git log` scored **`0.00` Recall@5** because architectural decisions made in earlier sessions are not stored in source files. Catenext stores structured handoffs, section-versioned `sync-board` docs, and `epic_summary_fts`, so new agents recall prior decisions immediately without re-debating architecture.
 5. **Parallel safety without merge guesswork:**
-   With `epic` worktree isolation and `catenext worktree status`, agents do not waste turns checking dirty branches or accidentally editing another task's files — and `review_pull_request` uses a 64-entry LRU diff cache (`~3.31 ms` p50, down from `118.99 ms` pre-optimization) with zero SQLite writer-lock contention.
+   (Measured before v1.0.0, when Catenext managed worktrees.) With `epic` worktree isolation and `catenext worktree status`, agents do not waste turns checking dirty branches or accidentally editing another task's files — and `review_pull_request` uses a 64-entry LRU diff cache (`~3.31 ms` p50, down from `118.99 ms` pre-optimization) with zero SQLite writer-lock contention.
 
 ---
 
@@ -109,7 +109,7 @@ On Catenext's own 485-file monorepo, six real end-to-end Antigravity `@be` worke
 
 Deterministic compact stubs and tight `<= 8`-file scopes keep the prompt prefix stable across turns (**87.7%–94.3% cache hit rate**), which directly translates into lower real-world cost and faster turn latency.
 
-### `catenext run` checks (v0.27.0)
+### `catenext run` checks (v0.27.0; removed in v1.0.0)
 
 Checked locally on macOS only, on one real project (Go + Next.js):
 

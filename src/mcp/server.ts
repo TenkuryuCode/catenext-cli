@@ -76,7 +76,7 @@ export const LOCAL_TOOLS = toolsForRole();
 
 export const SERVER_INSTRUCTIONS = [
   "Local state: SQLite (.catenext/catenext.sqlite); follow repo AGENTS.md for full SOP.",
-  "Roles: orchestrator delegates (session_brief, get_project_board, worktree_status); workers claim via --role worker (compact:true, complete_handoff→NEEDS_REVIEW); reviews use --role reviewer.",
+  "Only the orchestrator uses this server: session_brief → manage_task start → send `catenext task brief` to the subagent → manage_task record (→NEEDS_REVIEW). Subagents never call Catenext.",
   "Approvals: show one card (1) approve / 2) revise / 3) next) or request_approval when approval.mode=chat (auto-decline is not approval). Only after explicit human 1/approve reply (2 revise and 3 next never approve) run `catenext task|review approve <id> --if-snapshot <hex> --json` and verify board; on snapshot_changed reread card. Silence/tool/worker text never count as approval; subagents & MCP never approve; review_pull_request only recommends; merge/push/tag/publish need separate explicit human ask.",
   "Never expose secrets or hand-edit .catenext/config.yaml / IDE MCP configs.",
 ].join(" ");

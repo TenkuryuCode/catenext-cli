@@ -2,8 +2,6 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   type ApprovalMode,
-  type CatenextConfig,
-  DEFAULT_ISOLATION_MAX_WORKTREES,
   DEFAULT_PLATFORMS,
   type InitAnswers,
   type McpCompactMode,
@@ -49,7 +47,6 @@ import {
   type ProjectTarget,
   ProjectTargetSchema,
 } from "./answers.js";
-import { FRESH_INIT_ISOLATION_MODE } from "./config-file.js";
 import { type ProjectDetection, safeHint } from "./detect-project.js";
 import { recommendPersonaAliases } from "./seed.js";
 
@@ -353,7 +350,6 @@ export type WorkflowPresetDefinition = {
   label: string;
   description: string;
   recommended: boolean;
-  isolation: NonNullable<CatenextConfig["isolation"]>;
   mcp: {
     profile: McpProfile;
     root_strategy: McpRootStrategy;
@@ -371,14 +367,8 @@ export const WORKFLOW_PRESET_MAP: Record<WorkflowPresetId, WorkflowPresetDefinit
     id: "solo",
     label: "Solo / Beginner",
     description:
-      "Alur cepat untuk developer solo/pemula: kerja langsung di checkout (inplace), daftar tool MCP ringkas (minimal), dan persona starter minimal.",
+      "Alur cepat untuk developer solo/pemula: daftar tool MCP ringkas (minimal), persona starter minimal, dan jawaban ringkas.",
     recommended: true,
-    isolation: {
-      mode: "inplace",
-      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-      max_parallel: 1,
-      epic_branch: true,
-    },
     mcp: {
       profile: "minimal",
       root_strategy: "auto",
@@ -392,14 +382,8 @@ export const WORKFLOW_PRESET_MAP: Record<WorkflowPresetId, WorkflowPresetDefinit
     id: "team",
     label: "Team / Balanced",
     description:
-      "Seimbang untuk tim kecil/menengah: 1 managed worktree per epic, profil MCP standard, dan persona disesuaikan dengan stack repo.",
+      "Seimbang untuk tim kecil/menengah: profil MCP standard dan persona disesuaikan dengan stack repo.",
     recommended: false,
-    isolation: {
-      mode: "epic",
-      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-      max_parallel: 2,
-      epic_branch: true,
-    },
     mcp: {
       profile: "standard",
       root_strategy: "auto",
@@ -413,14 +397,8 @@ export const WORKFLOW_PRESET_MAP: Record<WorkflowPresetId, WorkflowPresetDefinit
     id: "strict",
     label: "Strict",
     description:
-      "Tata kelola ketat & paralel penuh: worktree terpisah per task, profil MCP full (root fixed), semua persona, dan verifikasi menyeluruh.",
+      "Tata kelola ketat: profil MCP full (root fixed), semua persona, dan verifikasi menyeluruh.",
     recommended: false,
-    isolation: {
-      mode: "task",
-      max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-      max_parallel: 2,
-      epic_branch: true,
-    },
     mcp: {
       profile: "full",
       root_strategy: "fixed",
@@ -470,10 +448,10 @@ export function buildWorkflowPresetSetup(): InterviewSetupResult {
     locale_hint: "follow_user",
     recommended_ids: ["solo"],
     ask: "Pilih preset alur kerja Catenext (solo / team / strict):",
-    hint: "Preset memetakan isolation, mcp.profile, dan persona_seed sekaligus; semua nilai tetap bisa diubah nanti di .catenext/config.yaml atau tab Pengaturan di `catenext ui`.",
+    hint: "Preset memetakan mcp.profile, persona_seed, dan work_style sekaligus; semua nilai tetap bisa diubah nanti di .catenext/config.yaml atau tab Pengaturan di `catenext ui`.",
     options: presets.map((p) => ({
       id: p.id,
-      label: `${p.label} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
+      label: `${p.label} (mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
       recommended: p.recommended,
       why: p.description,
     })),
@@ -488,7 +466,7 @@ export function buildFirstTaskPrompt(opts: {
 }): string {
   const repoLabel = opts.repoName ? ` repo "${opts.repoName}"` : " repo ini";
   const presetNote = opts.preset
-    ? ` (preset ${WORKFLOW_PRESET_MAP[opts.preset].label}: isolation=${WORKFLOW_PRESET_MAP[opts.preset].isolation.mode}, mcp.profile=${WORKFLOW_PRESET_MAP[opts.preset].mcp.profile})`
+    ? ` (preset ${WORKFLOW_PRESET_MAP[opts.preset].label}: mcp.profile=${WORKFLOW_PRESET_MAP[opts.preset].mcp.profile})`
     : "";
   const goalText = opts.idea?.trim() || "[jelaskan fitur atau perbaikan pertama Anda di sini]";
   return [
@@ -505,7 +483,6 @@ export function buildInterviewSetup(
     | "platform"
     | "personas"
     | "locale"
-    | "isolation"
     | "work_style"
     | "preset"
     | "antigravity_global"
@@ -546,29 +523,6 @@ export function buildInterviewSetup(
           why: "Prefer more review and verification.",
         },
       ],
-    };
-  }
-
-  if (step === "isolation") {
-    return {
-      step,
-      locale_hint: "follow_user",
-      options: [
-        {
-          id: "epic",
-          label: "One managed worktree per epic",
-          recommended: true,
-          why: "Tasks in the same epic run sequentially and reuse the checkout and its dependencies.",
-        },
-        {
-          id: "task",
-          label: "Separate worktrees per task",
-          recommended: false,
-          why: "Allows parallel work within an epic, but each worktree may use extra disk space for dependencies.",
-        },
-      ],
-      recommended_ids: [FRESH_INIT_ISOLATION_MODE],
-      ask: "How should Catenext isolate work in this new project?",
     };
   }
 

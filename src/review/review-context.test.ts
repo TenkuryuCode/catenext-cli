@@ -186,7 +186,7 @@ describe("review-context unit and integration tests", () => {
     expect(Buffer.from(prefix, "utf8").toString("utf8")).toBe(prefix);
   });
 
-  it("builds review_context_pack on claim and refresh, reports exact byte_length, and rejects stale commits", async () => {
+  it("builds review_context_pack on refresh, reports exact byte_length, and rejects stale commits", async () => {
     git(root, "init", "-b", "main");
     git(root, "config", "user.name", "Test User");
     git(root, "config", "user.email", "test@example.com");
@@ -238,14 +238,15 @@ describe("review-context unit and integration tests", () => {
     });
 
     await service.callTool("manage_task", { action: "approve_plan", task_id: taskId });
-    const claim = await service.callTool("claim_task", {
+    await service.callTool("manage_task", {
+      action: "start",
       task_id: taskId,
       agent_alias: "be",
     });
 
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: taskId,
-      lease_id: claim.lease_id,
       handoff_summary: {
         files_modified: ["src/service.ts"],
         key_decisions: [
@@ -263,39 +264,19 @@ describe("review-context unit and integration tests", () => {
       },
     });
 
-    // 1. Stale head_sha on claim is rejected without acquiring a lease or returning stale pack.
-    const staleClaim = await service.callTool("review_pull_request", {
-      request: {
-        action: "claim",
-        task_id: taskId,
-        agent_alias: "reviewer",
-        head_sha: staleSha,
-        include_context: true,
-      },
-    });
-    expect(staleClaim).toMatchObject({
-      task_id: taskId,
-      stale_commit: true,
-      warning: expect.stringContaining("head SHA"),
-    });
-    expect(staleClaim).not.toHaveProperty("lease_id");
-    expect(staleClaim).not.toHaveProperty("review_context_pack");
-
-    // 2. Claim with include_context: true returns full review_context_pack and exact byte_length.
+    // 2. Refresh with include_context: true returns full review_context_pack and exact byte_length.
     const claimed = await service.callTool("review_pull_request", {
       request: {
-        action: "claim",
+        action: "refresh",
         task_id: taskId,
-        agent_alias: "reviewer",
         head_sha: headSha,
         include_context: true,
       },
     });
     const validatedClaim = MCP_TOOLS.review_pull_request.output.parse(claimed);
     if ("reviews" in validatedClaim || !validatedClaim.review_context_pack) {
-      throw new Error("Expected review_context_pack on claim");
+      throw new Error("Expected review_context_pack on refresh");
     }
-    expect(validatedClaim.lease_id).toBeDefined();
     expect(validatedClaim.byte_length).toBe(
       Buffer.byteLength(JSON.stringify(validatedClaim), "utf8"),
     );
@@ -354,22 +335,6 @@ describe("review-context unit and integration tests", () => {
       Buffer.byteLength(JSON.stringify(compactRefresh), "utf8"),
     );
     expect(compactRefresh.review_context_pack.byte_length).toBeLessThanOrEqual(pack.byte_length);
-
-    // 5. Submit with stale head_sha sets stale_commit: true and does not consume the lease.
-    const staleSubmit = await service.callTool("review_pull_request", {
-      request: {
-        action: "submit",
-        task_id: taskId,
-        lease_id: validatedClaim.lease_id ?? "",
-        head_sha: staleSha,
-        decision: "approve",
-        feedback: "Should not apply to stale commit.",
-      },
-    });
-    expect(staleSubmit).toMatchObject({
-      stale_commit: true,
-      warning: expect.stringContaining("lease atau head SHA"),
-    });
 
     // 6. CLI taskReview helper prints context pack summary and JSON cleanly.
     const logs: string[] = [];

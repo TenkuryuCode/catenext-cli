@@ -104,10 +104,18 @@ const RULES: Rule[] = [
 
 /** Structured identity/metadata keys exempted per MCP tool so free text is scrubbed cleanly. */
 export const SCRUB_TOOL_FIELDS: Partial<Record<McpToolName, readonly string[]>> = {
-  complete_handoff: ["task_id", "last_commit_hash", "head_sha", "lease_id"],
-  report_blocker: ["task_id", "category", "lease_id"],
-  review_pull_request: ["action", "task_id", "head_sha", "lease_id", "agent_alias", "decision"],
-  manage_task: ["action", "task_id", "agent_alias", "role"],
+  review_pull_request: ["action", "task_id", "head_sha"],
+  manage_task: [
+    "action",
+    "task_id",
+    "agent_alias",
+    "role",
+    "category",
+    "last_commit_hash",
+    "head_sha",
+    "git_branch",
+    "base_branch",
+  ],
   save_document: ["slug", "kind", "expected_version"],
   get_document: ["slug", "section"],
   search_context: ["sources", "limit"],

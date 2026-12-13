@@ -495,7 +495,6 @@ export async function collectSettingsAndHealth(root: string, fallbackConfig: Cat
         description: p.description,
         recommended: p.recommended,
         mcp: p.mcp,
-        isolation: p.isolation,
         approval: p.approval,
         persona_seed: p.persona_seed,
         work_style: p.work_style,

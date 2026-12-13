@@ -2,12 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOCK_LEASE_MS } from "@catenext/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { slow } from "../test-helpers/slow.js";
 import { LocalService } from "./index.js";
-import { createServiceContext, handoff, heads, plan, start, testSecret } from "./test-helpers.js";
+import { createServiceContext, handoff, heads, plan, testSecret } from "./test-helpers.js";
 
 const ctx = createServiceContext();
 beforeEach(() => ctx.setup());
@@ -15,121 +14,7 @@ afterEach(() => ctx.teardown());
 
 describe("LocalService reviews and context", () => {
   it(
-    "records PR review locally, refuses stale lease/SHA and never asserts remote merge",
-    async () => {
-      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-      const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
-      await ctx.service.callTool("upsert_persona", {
-        alias: "qori",
-        role: "reviewer",
-        repos: ["be"],
-      });
-      await ctx.service.callTool("upsert_persona", {
-        alias: "reviewer-two",
-        role: "reviewer",
-        repos: ["be"],
-      });
-      const { id } = await ctx.draft([plan("pr")]);
-      const task_id = id("pr");
-      const agent = new LocalService(ctx.root, ctx.config, "agent");
-      const review = (request: Record<string, unknown>) =>
-        agent.callTool("review_pull_request", { request: { task_id, ...request } });
-      const pr = {
-        url: "https://github.com/example/ctx.repo/pull/42",
-        head_sha: heads.current,
-        base_branch: "main",
-      };
-      await ctx.manage("approve_plan", task_id);
-      const { lease_id: qoriLease } = await ctx.service.callTool("claim_task", {
-        task_id,
-        agent_alias: "qori",
-      });
-      await ctx.service.callTool("complete_handoff", {
-        lease_id: qoriLease,
-        task_id,
-        handoff_summary: handoff({ pull_request: pr }),
-      });
-      expect(await review({ action: "list" })).toMatchObject({
-        reviews: [{ task_id, review: { stage: "awaiting_review", merge_sha: null } }],
-      });
-      await expect(review({ action: "claim", agent_alias: "qori" })).rejects.toMatchObject({
-        code: "self_review",
-      });
-      const first = await review({ action: "claim", agent_alias: "reviewer-two" });
-      expect(first).toMatchObject({
-        review: { stage: "in_review", reviewer: "reviewer-two" },
-        notice: expect.any(String),
-      });
-      expect(first).not.toHaveProperty("warning");
-      if (!("lease_id" in first)) throw new Error("Missing review lease");
-      expect(await review({ action: "claim" })).not.toHaveProperty("lease_id");
-      expect(
-        await review({
-          action: "submit",
-          lease_id: first.lease_id,
-          head_sha: heads.next,
-          decision: "approve",
-          feedback: "Looks good",
-        }),
-      ).toHaveProperty("warning");
-      clock.mockReturnValue(start + LOCK_LEASE_MS);
-      expect(
-        await review({
-          action: "submit",
-          lease_id: first.lease_id,
-          head_sha: heads.current,
-          decision: "approve",
-          feedback: "Looks good",
-        }),
-      ).toHaveProperty("warning");
-      const second = await review({ action: "claim", agent_alias: "reviewer-two" });
-      if (!("lease_id" in second)) throw new Error("Missing replacement review lease");
-      expect(
-        await review({
-          action: "submit",
-          lease_id: second.lease_id,
-          head_sha: heads.current,
-          decision: "request_changes",
-          feedback: "Add edge case coverage.",
-        }),
-      ).toMatchObject({ status: "REVISION_REQUESTED", review: { stage: "changes_requested" } });
-      const revisionClaim = await ctx.service.callTool("claim_task", { task_id });
-      expect(revisionClaim).toMatchObject({
-        revision: { review_feedback: "Add edge case coverage." },
-      });
-      await ctx.service.callTool("complete_handoff", {
-        lease_id: revisionClaim.lease_id,
-        task_id,
-        handoff_summary: handoff({
-          pull_request: { ...pr, head_sha: heads.next },
-          last_commit_hash: heads.next,
-        }),
-      });
-      const third = await review({ action: "claim", agent_alias: "reviewer-two" });
-      if (!("lease_id" in third)) throw new Error("Missing next-head review lease");
-      expect(
-        await review({
-          action: "submit",
-          lease_id: third.lease_id,
-          head_sha: heads.next,
-          decision: "approve",
-          feedback: "Looks good",
-        }),
-      ).toMatchObject({ status: "NEEDS_REVIEW", review: { stage: "awaiting_human_approval" } });
-      expect(await ctx.service.readTaskEvents({ taskId: task_id, event: "approve" })).toEqual([]);
-      expect(await ctx.manage("approve", task_id)).toMatchObject({ status: "DONE" });
-      expect(await review({ action: "refresh" })).toMatchObject({
-        status: "DONE",
-        notice: expect.stringContaining("tidak diperiksa"),
-        review: { stage: "approved_locally", merge_sha: null, head_sha: heads.next },
-      });
-      expect(fetch).not.toHaveBeenCalled();
-    },
-    slow(30_000),
-  );
-
-  it(
-    "supports complete_handoff and review_pull_request with pull_request without url for local review",
+    "records a handoff and lists it via review_pull_request with a url-less pull_request",
     async () => {
       await ctx.service.callTool("upsert_persona", {
         alias: "dev",
@@ -144,22 +29,20 @@ describe("LocalService reviews and context", () => {
       const { id } = await ctx.draft([plan("local-rev")]);
       const task_id = id("local-rev");
       await ctx.manage("approve_plan", task_id);
-      const { lease_id } = await ctx.service.callTool("claim_task", {
+      await ctx.service.callTool("manage_task", {
+        action: "start",
         task_id,
         agent_alias: "dev",
       });
 
-      const done = await ctx.service.callTool("complete_handoff", {
-        lease_id,
+      const done = await ctx.service.callTool("manage_task", {
+        action: "record",
         task_id,
         handoff_summary: handoff({
           pull_request: { base_branch: "main", head_sha: heads.current },
         }),
       });
-      expect(done).toMatchObject({
-        status: "NEEDS_REVIEW",
-        next_step_hint: expect.stringContaining("Review lokal"),
-      });
+      expect(done).toMatchObject({ status: "NEEDS_REVIEW" });
 
       const listed = await ctx.service.callTool("review_pull_request", {
         request: { action: "list" },
@@ -181,26 +64,6 @@ describe("LocalService reviews and context", () => {
       if ("reviews" in listed) {
         expect(listed.reviews[0]?.review.url).toBeUndefined();
       }
-
-      const claimed = await ctx.service.callTool("review_pull_request", {
-        request: { action: "claim", task_id, agent_alias: "rev" },
-      });
-      if (!("lease_id" in claimed) || !claimed.lease_id) throw new Error("Missing review lease");
-
-      const submitted = await ctx.service.callTool("review_pull_request", {
-        request: {
-          action: "submit",
-          task_id,
-          lease_id: claimed.lease_id,
-          head_sha: heads.current,
-          decision: "approve",
-          feedback: "Local review approved.",
-        },
-      });
-      expect(submitted).toMatchObject({
-        status: "NEEDS_REVIEW",
-        review: { stage: "awaiting_human_approval", head_sha: heads.current },
-      });
     },
     slow(30_000),
   );

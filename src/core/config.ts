@@ -1,4 +1,4 @@
-import { access, lstat, readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   type CatenextConfig,
@@ -62,10 +62,7 @@ export async function readConfig(cwd: string = process.cwd()): Promise<CatenextC
  * Cari folder terdekat (cwd lalu induknya) yang berisi .catenext/config.yaml, karena
  * IDE bisa menjalankan server MCP dari subfolder repo.
  */
-export async function findProjectRoot(
-  start: string = process.cwd(),
-  { managedWorktree = false }: { managedWorktree?: boolean } = {},
-): Promise<string | null> {
+export async function findProjectRoot(start: string = process.cwd()): Promise<string | null> {
   let dir = resolve(start);
   for (;;) {
     try {
@@ -73,32 +70,11 @@ export async function findProjectRoot(
       return dir;
     } catch (error) {
       if (!isMissingFile(error)) throw error;
-      if (managedWorktree) {
-        const inherited = await managedConfigRoot(dir);
-        if (inherited) return inherited;
-      }
       const parent = dirname(dir);
       if (parent === dir) return null;
       dir = parent;
     }
   }
-}
-
-/** Managed linked checkouts inherit primary config/state without copying local files. */
-async function managedConfigRoot(dir: string): Promise<string | null> {
-  const dotGit = await lstat(join(dir, ".git")).catch((error: unknown) => {
-    if (isMissingFile(error)) return null;
-    throw error;
-  });
-  if (!dotGit?.isFile()) return null;
-  const { readManagedCheckout } = await import("../worktrees/index.js");
-  const managed = await readManagedCheckout(dir);
-  if (!managed) return null;
-  const config = await readConfig(managed.primary);
-  if (config.project_id !== managed.marker.project_id || config.repo_name !== managed.marker.repo) {
-    throw new ConfigError("Worktree Catenext tidak cocok dengan config worktree utama.");
-  }
-  return managed.primary;
 }
 
 /** Temukan root dan baca config valid dalam satu langkah. */

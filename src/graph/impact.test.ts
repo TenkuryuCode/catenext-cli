@@ -1,10 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { CLAIM_CONTEXT_PACK_MAX_BYTES, GraphImpactOutput } from "@catenext/shared";
+import { GraphImpactOutput } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { LocalProject, LocalTask } from "../core/state.js";
 import { indexProjectGraph } from "../db/graph-index.js";
 import {
   analyzeGraphImpact,
@@ -12,7 +10,6 @@ import {
   renderImpactMarkdown,
 } from "../db/graph-summary.js";
 import { openDatabaseAt } from "../db/open.js";
-import { boundClaimContextPack, snapshotClaimContext } from "../service/claim-context.js";
 import { FILE_EDGE_KINDS_SQL } from "./db-helpers.js";
 import { isTestFilePath } from "./summary-shared.js";
 import { createGraphContext } from "./test-helpers.js";
@@ -495,7 +492,7 @@ describe("analyzeGraphImpact BFS parity with reference all-paths query", () => {
   });
 });
 
-describe("mapScopeFilesToTests & ClaimContextPack", () => {
+describe("mapScopeFilesToTests", () => {
   it("maps scope_files to related tests via reverse edges and naming conventions", async () => {
     await mkdir(join(ctx.root, "src/auth"), { recursive: true });
     await mkdir(join(ctx.root, "src/billing/__tests__"), { recursive: true });
@@ -555,98 +552,5 @@ describe("mapScopeFilesToTests & ClaimContextPack", () => {
     expect(mapScopeFilesToTests(ctx.dbPath, ctx.projectId, ["py/worker.py"])).toEqual([
       "py/test_worker.py",
     ]);
-  });
-
-  it("populates pack.test_files in snapshotClaimContext and stays within byte cap", async () => {
-    await mkdir(join(ctx.root, "src"), { recursive: true });
-    await writeFile(
-      join(ctx.root, "src/engine.ts"),
-      `export function runEngine() { return 42; }\n`,
-    );
-    await writeFile(
-      join(ctx.root, "src/engine.test.ts"),
-      `import { runEngine } from "./engine.js";\nexport const ok = runEngine();\n`,
-    );
-    await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
-
-    const project: LocalProject = {
-      repos: ["default"],
-      epics: [],
-      personas: [],
-      tasks: [],
-      documents: [],
-      permissions: [],
-      workspace_roots: [],
-      session_prefs: {},
-      platform_setup: [],
-    };
-    const task = {
-      id: randomUUID(),
-      epicId: null,
-      title: "Engine task",
-      description: "",
-      status: "IN_PROGRESS",
-      role: "backend",
-      persona: "be",
-      priority: 1,
-      depends_on: [],
-      blocks: [],
-      scope_files: ["src/engine.ts"],
-      doc_refs: [],
-      verify_command: null,
-      prompt_instruction: null,
-      acceptance_criteria: [],
-      created_at: "2026-01-01T00:00:00.000Z",
-      updated_at: "2026-01-01T00:00:00.000Z",
-    } as unknown as LocalTask;
-
-    const db = openDatabaseAt(ctx.dbPath);
-    try {
-      const snap = snapshotClaimContext({
-        project,
-        task,
-        db,
-        projectId: ctx.projectId,
-        graphRootDirs: () => [{ rootId: null, dir: ctx.root }],
-      });
-      expect(snap.pack.test_files).toEqual(["src/engine.test.ts"]);
-      const fitted = boundClaimContextPack(snap.pack);
-      expect(fitted.test_files).toEqual(["src/engine.test.ts"]);
-      expect(Buffer.byteLength(JSON.stringify(fitted), "utf8")).toBeLessThanOrEqual(
-        CLAIM_CONTEXT_PACK_MAX_BYTES,
-      );
-
-      // When sync_board_excerpt alone exceeds CLAIM_CONTEXT_PACK_MAX_BYTES, priority truncation shrinks excerpt first and keeps test_files.
-      const oversizedExcerptPack = {
-        ...snap.pack,
-        sync_board_excerpt: "x".repeat(CLAIM_CONTEXT_PACK_MAX_BYTES + 100),
-      };
-      const boundedExcerpt = boundClaimContextPack(oversizedExcerptPack);
-      expect(boundedExcerpt.truncated).toBe(true);
-      expect(boundedExcerpt.test_files).toEqual(["src/engine.test.ts"]);
-      expect(boundedExcerpt.sync_board_excerpt?.length ?? 0).toBeLessThanOrEqual(400);
-      expect(Buffer.byteLength(JSON.stringify(boundedExcerpt), "utf8")).toBeLessThanOrEqual(
-        CLAIM_CONTEXT_PACK_MAX_BYTES,
-      );
-
-      // When non-excerpt fields also fill the cap, boundClaimContextPack drops test_files to stay within cap.
-      const oversizedPack = {
-        ...snap.pack,
-        graph_slice: Array.from({ length: 80 }, (_, i) => ({
-          path: `src/mod-${i}/index.ts`,
-          symbols: [`fn_${i}`, `helper_${i}`],
-          edges: [{ kind: "imports", from: `src/mod-${i}/index.ts`, to: `src/mod-${i}/dep.ts` }],
-        })),
-        sync_board_excerpt: "x".repeat(CLAIM_CONTEXT_PACK_MAX_BYTES + 100),
-      };
-      const bounded = boundClaimContextPack(oversizedPack);
-      expect(bounded.truncated).toBe(true);
-      expect(bounded.test_files).toBeUndefined();
-      expect(Buffer.byteLength(JSON.stringify(bounded), "utf8")).toBeLessThanOrEqual(
-        CLAIM_CONTEXT_PACK_MAX_BYTES,
-      );
-    } finally {
-      db.close();
-    }
   });
 });

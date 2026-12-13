@@ -19,16 +19,13 @@ export type WatchEpicSummary = {
   counts: WatchStatusCounts;
 };
 
+/** IN_PROGRESS task delegated by the orchestrator (no lease or worktree; subagents never claim). */
 export type WatchLeaseRow = {
   task_id: string;
   title: string;
   persona: string | null;
   repo: string;
-  branch: string | null;
-  worktree_path: string | null;
-  base_branch: string | null;
-  session: string | null;
-  expires_at: string;
+  started_at: string;
 };
 
 export type WatchApprovalRow = {
@@ -66,9 +63,8 @@ export function bump(counts: WatchStatusCounts, status: TaskStatus): void {
   counts[status] = (counts[status] ?? 0) + 1;
 }
 
-export function activeLease(task: LocalTask, now: number): LocalTask["lease"] | undefined {
-  if (!task.lease) return undefined;
-  return Date.parse(task.lease.expiresAt) > now ? task.lease : undefined;
+export function activeLease(task: LocalTask, _now: number): LocalTask["delegation"] | undefined {
+  return task.delegation;
 }
 
 /** Pure snapshot builder — used by CLI polling and unit tests. */
@@ -103,13 +99,9 @@ export function buildWatchSnapshot(
     leases.push({
       task_id: task.id,
       title: briefText(task.title, 80),
-      persona: task.persona ?? lease.alias ?? null,
+      persona: lease.alias ?? task.persona ?? null,
       repo: lease.repo,
-      branch: task.branch?.name ?? null,
-      worktree_path: lease.worktree?.worktree_path ?? task.branch?.worktree_path ?? null,
-      base_branch: lease.worktree?.base_branch ?? task.branch?.base_branch ?? null,
-      session: lease.worktree?.session ?? null,
-      expires_at: lease.expiresAt,
+      started_at: lease.startedAt,
     });
   }
 

@@ -3,11 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOCK_LEASE_MS, type Persona } from "@catenext/shared";
+import type { Persona } from "@catenext/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalServiceError } from "../core/errors.js";
 import type { LocalProject, LocalReview, LocalTask } from "../core/state.js";
-import { leaseKey } from "../service/lease.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
   enrichReviewResult,
@@ -123,6 +122,12 @@ function makeWorkflow(
   };
 }
 
+function baseHandoff() {
+  const handoff = makeTask().handoff;
+  if (!handoff) throw new Error("makeTask() must include a handoff");
+  return handoff;
+}
+
 describe("local-review-workflow", () => {
   const tempDirs: string[] = [];
 
@@ -132,29 +137,9 @@ describe("local-review-workflow", () => {
   });
 
   describe("reviewPullRequest list", () => {
-    it("filters by repo, status, active lease, decision, and applies limit including <= 0", () => {
+    it("filters by repo, status, decision, and applies limit including <= 0", () => {
       const pending1 = makeTask({ title: "Pending 1", review: makeReview() });
       const pending2 = makeTask({ title: "Pending 2", review: makeReview() });
-      const expiredLease = makeTask({
-        title: "Expired Lease",
-        review: makeReview({
-          lease: {
-            id: leaseKey("old"),
-            reviewer: "rev",
-            expiresAt: new Date(NOW).toISOString(),
-          },
-        }),
-      });
-      const activeLease = makeTask({
-        title: "Active Lease",
-        review: makeReview({
-          lease: {
-            id: leaseKey("active"),
-            reviewer: "rev",
-            expiresAt: new Date(NOW + 10_000).toISOString(),
-          },
-        }),
-      });
       const decided = makeTask({
         title: "Decided",
         review: makeReview({
@@ -167,25 +152,13 @@ describe("local-review-workflow", () => {
       });
       const wrongStatus = makeTask({ status: "DONE", review: makeReview() });
 
-      const { ctx } = makeWorkflow([
-        pending1,
-        pending2,
-        expiredLease,
-        activeLease,
-        decided,
-        wrongRepo,
-        wrongStatus,
-      ]);
+      const { ctx } = makeWorkflow([pending1, pending2, decided, wrongRepo, wrongStatus]);
 
       const all = reviewPullRequest({ action: "list", limit: 10 }, ctx);
       expect(all).toEqual({
         reviews: [
           expect.objectContaining({ task_id: pending1.id }),
           expect.objectContaining({ task_id: pending2.id }),
-          expect.objectContaining({
-            task_id: expiredLease.id,
-            review: expect.objectContaining({ stage: "awaiting_review", reviewer: null }),
-          }),
         ],
       });
 
@@ -207,9 +180,7 @@ describe("local-review-workflow", () => {
       expect(() =>
         reviewPullRequest({ action: "refresh", task_id: randomUUID() }, ctx),
       ).toThrowError(expect.objectContaining({ code: "not_found" }));
-      expect(() => reviewPullRequest({ action: "claim", task_id: noReview.id }, ctx)).toThrowError(
-        expect.objectContaining({ code: "not_found" }),
-      );
+      expect(() => reviewPullRequest({ action: "list", limit: 0 }, ctx)).not.toThrow();
       expect(() =>
         reviewPullRequest({ action: "refresh", task_id: wrongRepo.id }, ctx),
       ).toThrowError(expect.objectContaining({ code: "not_found" }));
@@ -222,11 +193,11 @@ describe("local-review-workflow", () => {
       const noReview = makeTask({ review: undefined });
       const noPr = makeTask({
         review: undefined,
-        handoff: { ...makeTask().handoff!, pull_request: undefined },
+        handoff: { ...baseHandoff(), pull_request: undefined },
       });
       const shortHash = makeTask({
         review: undefined,
-        handoff: { ...makeTask().handoff!, pull_request: undefined, last_commit_hash: "abc1234" },
+        handoff: { ...baseHandoff(), pull_request: undefined, last_commit_hash: "abc1234" },
       });
       const noHandoff = makeTask({ review: undefined, handoff: undefined });
       const { ctx, dirty } = makeWorkflow([noReview, noPr, shortHash, noHandoff]);
@@ -263,7 +234,7 @@ describe("local-review-workflow", () => {
       const mk = () =>
         makeTask({
           review: undefined,
-          handoff: { ...makeTask().handoff!, pull_request: undefined },
+          handoff: { ...baseHandoff(), pull_request: undefined },
         });
       const t1 = mk();
       const withRepo = makeWorkflow([t1], { repoRoot: repoDir });
@@ -443,280 +414,6 @@ describe("local-review-workflow", () => {
         const enriched = await enrichReviewResult(prepared, repoDir);
         expect(enriched).toEqual(expected);
       }
-
-      // Claim comparison: prepared snapshots inside tx, enriches outside tx
-      const expectedClaim = reviewPullRequest(
-        {
-          action: "claim",
-          task_id: syncTask.id,
-          agent_alias: "rev",
-          include_context: true,
-          compact: true,
-        },
-        syncCtx,
-      );
-      const preparedClaim = prepareReviewPullRequest(
-        {
-          action: "claim",
-          task_id: asyncTask.id,
-          agent_alias: "rev",
-          include_context: true,
-          compact: true,
-        },
-        asyncCtx,
-      );
-      expect(preparedClaim.contextSnapshot).toBeDefined();
-      expect(preparedClaim.result).not.toHaveProperty("review_context_pack");
-      const enrichedClaim = await enrichReviewResult(preparedClaim, repoDir);
-
-      if (
-        "reviews" in expectedClaim ||
-        "reviews" in enrichedClaim ||
-        !expectedClaim.review_context_pack ||
-        !enrichedClaim.review_context_pack
-      ) {
-        throw new Error("Expected review_context_pack on claim");
-      }
-      expect(enrichedClaim.review_context_pack).toEqual(expectedClaim.review_context_pack);
-      expect(enrichedClaim.byte_length).toBe(
-        Buffer.byteLength(JSON.stringify(enrichedClaim), "utf8"),
-      );
-    });
-
-    it("warns when claiming or submitting a task that is already DONE or REVISION_REQUESTED", () => {
-      const doneTask = makeTask({ status: "DONE", review: makeReview({ approvedLocally: true }) });
-      const { ctx } = makeWorkflow([doneTask]);
-      expect(
-        reviewPullRequest({ action: "claim", task_id: doneTask.id, agent_alias: "rev" }, ctx),
-      ).toMatchObject({
-        status: "DONE",
-        warning: expect.stringContaining("tidak menunggu keputusan"),
-      });
-    });
-  });
-
-  describe("reviewPullRequest claim & submit", () => {
-    it("enforces reviewer role, repo ownership, and prevents self-review", () => {
-      const task = makeTask({ review: makeReview({ author: "dev" }) });
-      const { ctx } = makeWorkflow([task]);
-
-      expect(() =>
-        reviewPullRequest({ action: "claim", task_id: task.id, agent_alias: "dev" }, ctx),
-      ).toThrowError(expect.objectContaining({ code: "reviewer_required" }));
-      expect(() =>
-        reviewPullRequest({ action: "claim", task_id: task.id, agent_alias: "rev-other" }, ctx),
-      ).toThrowError(expect.objectContaining({ code: "reviewer_required" }));
-
-      const authorReviewer = makeTask({
-        review: makeReview({ author: "rev" }),
-      });
-      const { ctx: selfCtx } = makeWorkflow([authorReviewer]);
-      expect(() =>
-        reviewPullRequest(
-          { action: "claim", task_id: authorReviewer.id, agent_alias: "rev" },
-          selfCtx,
-        ),
-      ).toThrowError(expect.objectContaining({ code: "self_review" }));
-    });
-
-    it("rejects stale head_sha on claim and active lease conflicts, but allows reclaim when expired", () => {
-      const task = makeTask({
-        handoff: {
-          files_modified: ["src/a.ts"],
-          key_decisions: ["D"],
-          notes_for_next_agent: "x".repeat(200),
-          verification_command: "pnpm test",
-          git_branch: "feat/review",
-          last_commit_hash: HEAD_A,
-        },
-        review: makeReview(),
-      });
-      const { ctx, dirty } = makeWorkflow([task]);
-
-      expect(
-        reviewPullRequest(
-          { action: "claim", task_id: task.id, agent_alias: "rev", head_sha: HEAD_B },
-          ctx,
-        ),
-      ).toMatchObject({ stale_commit: true, warning: expect.any(String) });
-
-      const first = reviewPullRequest(
-        { action: "claim", task_id: task.id, agent_alias: "rev", compact: true },
-        ctx,
-      );
-      if (!("lease_id" in first) || !first.lease_id) throw new Error("expected lease_id");
-      expect(first).toMatchObject({
-        review: { stage: "in_review", reviewer: "rev" },
-        byte_length: expect.any(Number),
-        notice: offlineReview,
-      });
-      expect(first.notes_for_next_agent?.length).toBeLessThanOrEqual(160);
-      expect(dirty).toHaveBeenCalledTimes(1);
-
-      // Active lease conflict blocks second claim.
-      const conflict = reviewPullRequest(
-        { action: "claim", task_id: task.id, agent_alias: "rev" },
-        ctx,
-      );
-      expect(conflict).toMatchObject({
-        warning: expect.stringContaining("sudah diambil atau diputuskan"),
-      });
-      expect(conflict).not.toHaveProperty("lease_id");
-
-      // Once expired (at exact boundary NOW + LOCK_LEASE_MS), reclaim succeeds and rotates lease_id.
-      const { ctx: expiredCtx, dirty: expiredDirty } = makeWorkflow([task], {
-        now: NOW + LOCK_LEASE_MS,
-      });
-      const reclaimed = reviewPullRequest(
-        { action: "claim", task_id: task.id, agent_alias: "rev" },
-        expiredCtx,
-      );
-      if (!("lease_id" in reclaimed) || !reclaimed.lease_id) throw new Error("expected reclaim");
-      expect(reclaimed.lease_id).not.toBe(first.lease_id);
-      expect(expiredDirty).toHaveBeenCalled();
-    });
-
-    it("rejects submit when lease is missing, mismatched, stale head_sha, or expired", () => {
-      const task = makeTask({ review: makeReview() });
-      const { ctx } = makeWorkflow([task]);
-
-      expect(
-        reviewPullRequest(
-          {
-            action: "submit",
-            task_id: task.id,
-            lease_id: randomUUID(),
-            head_sha: HEAD_A,
-            decision: "approve",
-            feedback: "Looks good",
-          },
-          ctx,
-        ),
-      ).toMatchObject({ warning: expect.stringContaining("tidak cocok") });
-
-      const claimed = reviewPullRequest(
-        { action: "claim", task_id: task.id, agent_alias: "rev" },
-        ctx,
-      );
-      if (!("lease_id" in claimed) || !claimed.lease_id) throw new Error("expected lease");
-
-      expect(
-        reviewPullRequest(
-          {
-            action: "submit",
-            task_id: task.id,
-            lease_id: randomUUID(),
-            head_sha: HEAD_A,
-            decision: "approve",
-            feedback: "Looks good",
-          },
-          ctx,
-        ),
-      ).toMatchObject({ warning: expect.stringContaining("tidak cocok") });
-
-      expect(
-        reviewPullRequest(
-          {
-            action: "submit",
-            task_id: task.id,
-            lease_id: claimed.lease_id,
-            head_sha: HEAD_B,
-            decision: "approve",
-            feedback: "Looks good",
-          },
-          ctx,
-        ),
-      ).toMatchObject({
-        stale_commit: true,
-        warning: expect.stringContaining("tidak cocok"),
-      });
-
-      // Expired lease at submit time cleans lease and rejects without saving decision.
-      const { ctx: expiredCtx, dirty: expiredDirty } = makeWorkflow([task], {
-        now: NOW + LOCK_LEASE_MS,
-      });
-      const expiredSubmit = reviewPullRequest(
-        {
-          action: "submit",
-          task_id: task.id,
-          lease_id: claimed.lease_id,
-          head_sha: HEAD_A,
-          decision: "request_changes",
-          feedback: "Too late",
-        },
-        expiredCtx,
-      );
-      expect(expiredSubmit).toMatchObject({
-        review: { stage: "awaiting_review", reviewer: null },
-        warning: expect.stringContaining("kadaluarsa"),
-      });
-      expect(task.review?.lease).toBeUndefined();
-      expect(task.review?.decision).toBeUndefined();
-      expect(task.status).toBe("NEEDS_REVIEW");
-      expect(expiredDirty).toHaveBeenCalledTimes(1);
-    });
-
-    it("records approve without marking DONE and records request_changes by revising task", () => {
-      const approveTask = makeTask({ review: makeReview() });
-      const { ctx: approveCtx, recordEvent: approveEvents } = makeWorkflow([approveTask]);
-      const c1 = reviewPullRequest(
-        { action: "claim", task_id: approveTask.id, agent_alias: "rev" },
-        approveCtx,
-      );
-      if (!("lease_id" in c1) || !c1.lease_id) throw new Error("expected lease");
-      const approved = reviewPullRequest(
-        {
-          action: "submit",
-          task_id: approveTask.id,
-          lease_id: c1.lease_id,
-          head_sha: HEAD_A,
-          decision: "approve",
-          feedback: "Ready for human approval",
-        },
-        approveCtx,
-      );
-      expect(approved).toMatchObject({
-        status: "NEEDS_REVIEW",
-        review: { stage: "awaiting_human_approval", reviewer: "rev" },
-        notice: offlineReview,
-      });
-      expect(approveTask.status).toBe("NEEDS_REVIEW");
-      expect(approveEvents).not.toHaveBeenCalled();
-
-      const reviseTarget = makeTask({ review: makeReview() });
-      const { ctx: revCtx, recordEvent: revEvents } = makeWorkflow([reviseTarget]);
-      const c2 = reviewPullRequest(
-        { action: "claim", task_id: reviseTarget.id, agent_alias: "rev" },
-        revCtx,
-      );
-      if (!("lease_id" in c2) || !c2.lease_id) throw new Error("expected lease");
-      const requested = reviewPullRequest(
-        {
-          action: "submit",
-          task_id: reviseTarget.id,
-          lease_id: c2.lease_id,
-          head_sha: HEAD_A,
-          decision: "request_changes",
-          feedback: "Add unit tests",
-        },
-        revCtx,
-      );
-      expect(requested).toMatchObject({
-        status: "REVISION_REQUESTED",
-        review: { stage: "changes_requested", reviewer: "rev" },
-        notice: offlineReview,
-      });
-      expect(reviseTarget.status).toBe("REVISION_REQUESTED");
-      expect(reviseTarget.revision).toBe(1);
-      expect(reviseTarget.feedback).toBe("Add unit tests");
-      expect(revEvents).toHaveBeenCalledWith(
-        expect.objectContaining({
-          task_id: reviseTarget.id,
-          event: "revision",
-          actor: "rev",
-          note: "Add unit tests",
-        }),
-      );
     });
   });
 
@@ -728,7 +425,6 @@ describe("local-review-workflow", () => {
         integrated_commit: { branch: "main", sha: HEAD_A },
         review: makeReview({
           approvedLocally: true,
-          lease: { id: leaseKey("l1"), reviewer: "rev", expiresAt: ISO },
           decision: { value: "approve", reviewer: "rev", feedback: "Old" },
         }),
       });
@@ -739,7 +435,6 @@ describe("local-review-workflow", () => {
       expect(task.feedback).toBe("Needs fixes");
       expect(task.integrated_commit).toBeUndefined();
       expect(task.handoff).toBeDefined();
-      expect(task.review?.lease).toBeUndefined();
       expect(task.review?.decision).toBeUndefined();
       expect(task.review?.approvedLocally).toBe(false);
       expect(task.review?.updatedAt).toBe("2026-01-02T00:00:00.000Z");
@@ -836,14 +531,11 @@ describe("local-review-workflow", () => {
         review: { base_branch: "release/[REDACTED:github_token]" },
       });
 
-      const claimed = reviewPullRequest(
-        { action: "claim", task_id: task.id, agent_alias: "rev", compact: true },
+      const compact = reviewPullRequest(
+        { action: "refresh", task_id: task.id, compact: true },
         ctx,
       );
-      expect(JSON.stringify(claimed)).not.toContain(token);
-      if ("reviews" in claimed) throw new Error("expected claimed review");
-      expect(claimed.notes_for_next_agent).toContain("[REDACTED:github_token]");
-      expect(claimed.notes_for_next_agent?.length).toBeLessThanOrEqual(160);
+      expect(JSON.stringify(compact)).not.toContain(token);
     });
   });
 });

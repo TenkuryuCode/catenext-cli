@@ -134,7 +134,7 @@ export function boardNextStep(tasks: readonly BoardTask[]): string {
   const ready = tasks.find((t) => t.is_ready);
   if (ready) {
     const alias = ready.persona ?? "<alias>";
-    return `delegasikan ${shortId(ready.id)} ke @${alias} (catenext claim ${ready.id} --as ${alias})`;
+    return `delegasikan ${shortId(ready.id)} ke @${alias} (catenext task start ${ready.id} --as ${alias}; kirim catenext task brief)`;
   }
   const blocked = tasks.find((t) => t.status === "BLOCKED");
   if (blocked) {

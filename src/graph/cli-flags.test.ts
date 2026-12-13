@@ -15,7 +15,7 @@ import {
   graphSummaryCommand,
 } from "../cli/handlers/project-index.js";
 import { registerProjectCommands } from "../commands/project.js";
-import { registerNextClaimCommands, registerTaskCommands } from "../commands/task.js";
+import { registerTaskCommands } from "../commands/task.js";
 import {
   getGraphCounts,
   getGraphIndexFastPathState,
@@ -364,12 +364,14 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
     const taskCmd = program.commands.find((c) => c.name() === "task");
     const briefCmd = taskCmd?.commands.find((c) => c.name() === "brief");
     expect(briefCmd).toBeDefined();
-    expect(briefCmd?.options.map((o) => o.long)).toEqual(["--json"]);
-
-    registerNextClaimCommands(program);
-    const claimCmd = program.commands.find((c) => c.name() === "claim");
-    const isolationOpt = claimCmd?.options.find((o) => o.long === "--isolation");
-    expect(isolationOpt?.argChoices).toEqual(["epic", "task", "inplace"]);
+    expect(briefCmd?.options.map((o) => o.long)).toEqual(["--max-bytes", "--json"]);
+    for (const name of ["start", "record", "block", "reset"]) {
+      expect(
+        taskCmd?.commands.find((c) => c.name() === name),
+        name,
+      ).toBeDefined();
+    }
+    expect(program.commands.find((c) => c.name() === "claim")).toBeUndefined();
   });
 
   it("executes graph search, neighbors, impact, summary, map, and files in --json and --compact modes", async () => {
@@ -580,10 +582,10 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       { action: "approve_plan", task_id: depId },
       { approvalSnapshot: depCard?.approval_snapshot },
     );
-    const claimed = await service.callTool("claim_task", { task_id: depId, agent_alias: "be" });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: depId, agent_alias: "be" });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: depId,
-      lease_id: claimed.lease_id,
       handoff_summary: {
         files_modified: ["src/core/db.ts"],
         key_decisions: ["Return numeric version from queryDb"],
@@ -604,7 +606,6 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       const text = logs.at(-1) ?? "";
       for (const heading of [
         `TASK_ID: ${mainId}`,
-        "WORKTREE:",
         "GOAL: Wire API route",
         "FILES:",
         "CONTRACTS:",
@@ -615,10 +616,10 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       ]) {
         expect(text).toContain(heading);
       }
-      expect(text).toContain(`catenext run ${mainId} --lease <lease_id>`);
-      expect(text).toContain(
-        `catenext done ${mainId} --lease <lease_id> --notes "..." (tanpa --verify`,
-      );
+      expect(text).toContain("REPORT:");
+      expect(text).toContain("jangan jalankan catenext");
+      expect(text).toContain("src/core/db.ts (impact=2)");
+      expect(text).not.toContain("--lease");
       expect(text).toContain("src/core/db.test.ts");
       expect(text).toContain("queryDb is ready in src/core/db.ts");
       expect(text).toContain("Keep DB queries parameterized");
@@ -653,23 +654,14 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       ).rejects.toThrow(/tidak ditemukan/);
       await expect(taskBrief(ctx.root, config, "not-a-uuid")).rejects.toThrow(/UUID yang valid/);
 
+      // Isolation config no longer changes the brief: the host owns checkouts.
       const inplaceConfig = CatenextConfigSchema.parse({
         ...config,
         isolation: { mode: "inplace" },
       });
       logs.length = 0;
       await taskBrief(ctx.root, inplaceConfig, mainId, { json: false });
-      const inplaceText = logs.at(-1) ?? "";
-      expect(inplaceText).toContain("isolation=inplace (checkout root, tanpa worktree)");
-      expect(inplaceText).not.toContain("--create-worktree");
-
-      logs.length = 0;
-      await taskBrief(ctx.root, inplaceConfig, mainId, { json: true });
-      const inplaceJson = JSON.parse(logs.at(-1) ?? "{}") as {
-        worktree: { isolation: string; claim_command: string };
-      };
-      expect(inplaceJson.worktree.isolation).toBe("inplace");
-      expect(inplaceJson.worktree.claim_command).toBe(`catenext claim ${mainId} --as be`);
+      expect(logs.at(-1)).toBe(text);
     } finally {
       vi.restoreAllMocks();
     }

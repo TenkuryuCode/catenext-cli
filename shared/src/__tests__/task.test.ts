@@ -3,11 +3,7 @@ import {
   allowedEvents,
   InvalidTransitionError,
   isDependencySatisfied,
-  isLeaseExpired,
   KANBAN_STATUSES,
-  LOCK_LEASE_MS,
-  leaseExpiresAt,
-  lockScopeKey,
   nextStatus,
   TASK_EVENT_ACTOR,
   TASK_STATUSES,
@@ -116,25 +112,6 @@ describe("state machine", () => {
 
   it("hanya DONE yang memenuhi dependensi", () => {
     expect(TASK_STATUSES.filter(isDependencySatisfied)).toEqual(["DONE"]);
-  });
-});
-
-describe("lock & lease", () => {
-  const lockedAt = new Date("2026-01-01T00:00:00Z");
-
-  it("lease 10 menit", () => {
-    expect(LOCK_LEASE_MS).toBe(10 * 60 * 1000);
-    expect(leaseExpiresAt(lockedAt).toISOString()).toBe("2026-01-01T00:10:00.000Z");
-  });
-
-  it("mendeteksi lease yang habis tepat di batasnya", () => {
-    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:09:59Z"))).toBe(false);
-    expect(isLeaseExpired(lockedAt, new Date("2026-01-01T00:10:00Z"))).toBe(true);
-  });
-
-  it("scope lock per (project, repo)", () => {
-    expect(lockScopeKey("p1", "backend")).not.toBe(lockScopeKey("p1", "frontend"));
-    expect(lockScopeKey("p1", "backend")).toBe("p1:backend");
   });
 });
 

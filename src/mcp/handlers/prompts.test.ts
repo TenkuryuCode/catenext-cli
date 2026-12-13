@@ -126,7 +126,7 @@ describe("MCP server — workflow prompts & instructions", () => {
     });
   });
 
-  it("references --role reviewer and worktree_status in SERVER_INSTRUCTIONS and workflow prompts", async () => {
+  it("describes the orchestrator-only flow in SERVER_INSTRUCTIONS and workflow prompts", async () => {
     expect(SERVER_INSTRUCTIONS).toContain("1) approve / 2) revise / 3) next");
     expect(SERVER_INSTRUCTIONS).toContain("--if-snapshot <hex> --json");
     expect(SERVER_INSTRUCTIONS).toContain(
@@ -136,20 +136,21 @@ describe("MCP server — workflow prompts & instructions", () => {
     expect(SERVER_INSTRUCTIONS).toContain("snapshot_changed");
     expect(SERVER_INSTRUCTIONS).not.toContain("catenext approve");
     expect(SERVER_INSTRUCTIONS).not.toContain("--watch");
-    expect(SERVER_INSTRUCTIONS).toContain("--role reviewer");
-    expect(SERVER_INSTRUCTIONS).toContain("worktree_status");
+    expect(SERVER_INSTRUCTIONS).toContain("Subagents never call Catenext");
+    expect(SERVER_INSTRUCTIONS).not.toContain("--role reviewer");
+    expect(SERVER_INSTRUCTIONS).not.toContain("worktree_status");
 
     const { client } = await setup();
     const { prompts } = await client.listPrompts();
     const rcPrompt = prompts.find((p) => p.name === "rc-review");
-    expect(rcPrompt?.description).toContain("--role reviewer");
+    expect(rcPrompt?.description).not.toContain("--role reviewer");
 
     const rcRendered = await client.getPrompt({
       name: "rc-review",
       arguments: { task_id: TASK },
     });
     const rcText = (rcRendered.messages[0]?.content as { text?: string } | undefined)?.text;
-    expect(rcText).toContain("worktree_status");
+    expect(rcText).not.toContain("worktree_status");
 
     const kickoffRendered = await client.getPrompt({
       name: "kickoff-brainstorm",
@@ -157,7 +158,7 @@ describe("MCP server — workflow prompts & instructions", () => {
     });
     const kickoffText = (kickoffRendered.messages[0]?.content as { text?: string } | undefined)
       ?.text;
-    expect(kickoffText).toContain("worktree_status");
+    expect(kickoffText).not.toContain("worktree_status");
     expect(kickoffText).toContain("graph_summary");
     expect(kickoffText).toContain("code_map");
     expect(kickoffText).toContain("catenext index");
@@ -183,7 +184,7 @@ describe("MCP server — workflow prompts & instructions", () => {
     const statusDefault = textOf(await client.getPrompt({ name: "status" }));
     expect(statusDefault).toContain("pending_approvals");
     expect(statusDefault).toContain("get_project_board");
-    expect(statusDefault).toContain("worktree_status");
+    expect(statusDefault).not.toContain("worktree_status");
 
     const statusEpic = textOf(
       await client.getPrompt({ name: "status", arguments: { epic_id: epicId } }),

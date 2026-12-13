@@ -1,794 +1,837 @@
 # Changelog
 
-Semua perubahan penting Catenext dicatat di sini, satu bagian per versi rilis CLI
-(`catenext` di npm). Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/)
-dan versi memakai [SemVer](https://semver.org/lang/id/).
+All notable changes to Catenext are recorded here, one section per CLI release
+(`catenext` on npm). The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and versions follow [SemVer](https://semver.org/).
 
-Aturan: setiap PR yang mengubah perilaku menambah baris di **Belum dirilis**. Saat menyiapkan rilis,
-bagian itu diganti judul versi + tanggal (`## [X.Y.Z] - YYYY-MM-DD`), dan workflow *Release CLI*
-menolak tag yang versinya belum ada di file ini. Entri versi tidak berarti paket sudah terbit di npm.
-Lihat [docs/STATUS.md](docs/STATUS.md) untuk status publikasi.
+Rule: every PR that changes behavior adds a line under **Unreleased**. When preparing a release,
+that section is replaced by a version heading plus date (`## [X.Y.Z] - YYYY-MM-DD`), and the *Release CLI*
+workflow rejects a tag whose version is not in this file. A version entry does not mean the package is already published on npm.
+See [docs/STATUS.md](docs/STATUS.md) for publication status.
+
+## [1.0.0] - 2026-12-14
+
+Catenext 1.0.0 is the first stable release. Catenext is now orchestrator-only: the orchestrator plans with the code graph and delegates one compiled brief per task (`catenext task start` → `catenext task brief` → `catenext task record`); persona subagents execute the brief without calling Catenext.
+
+The CLI helps the orchestrator understand the project and compose briefs, so subagents do not repeat context gathering.
+
+### Upgrade notes (read before updating)
+- **Back up first (`catenext backup <file>`),** then run `catenext sync --platform <id> --fix --yes` and `catenext verify --platform <id>`. `sync` removes the `catenext-worker` MCP server and the `Bash(catenext epic run start *)` deny rule, and rewrites persona stubs. The old skill files `.catenext/skills/quick-start.md` and `cross-agent-sync.md` are not deleted automatically; delete them yourself if unused. Before that, `verify`/`doctor` flag the old entry as `mcp.claude.worker`.
+- **Schema stays at 17.** A 0.27.0 database opens without migration; the old `task_runs`/`epic_runs` tables are kept but no longer written. `IN_PROGRESS` tasks from old leases show as delegated tasks; return them to the queue with `catenext task reset <id>` if their old session is dead.
+- **Worktrees created by older Catenext versions are not deleted automatically.** Check them with `git worktree list` and delete them yourself when no longer used.
+- **The `isolation` and `lease` config keys are ignored** (still accepted so old configs stay valid). `init` no longer asks for or writes `isolation`, the `solo`/`team`/`strict` presets no longer set it, and the `--reconfigure isolation` slice is removed.
+
+### Removed
+- **Worker path:** `catenext next`, `claim`, `run`, `done`, `release`, and leases (`--lease`); MCP `claim_task`, `complete_handoff`, `report_blocker`, `release_task`, `get_ready_tasks`; the MCP `worker` and `reviewer` roles (`--role` is now only `orchestrator`) along with the `catenext-worker` server.
+- **`catenext epic run`** (CLI and MCP `epic_run`).
+- **Worktree manager:** `catenext worktree list|status|prune`, MCP `worktree_status`, the `epic`/`task`/`inplace` isolation modes, and epic integration branches. Isolation is now the host's job (IDE worktree or the current checkout).
+- **Worker review queue:** `catenext review claim` and `review test-scoped`, plus `brief --test-scoped`.
+- **Run logs:** `.catenext/runs/` and its cleanup in `gc`.
+- **Built-in skills** `quick-start` and `cross-agent-sync` are no longer installed (built-in skills are now `docs-hygiene`, `safe-edit-impact`, `human-approval-flow`, `board-tidy`).
+
+### Added
+- **Orchestrator-owned delegation cycle:** `catenext task start <id>` (→ `IN_PROGRESS`, records `delegation {repo, alias, startedAt}`), `task record <id> --commit --branch --verify` (subagent report → handoff, `NEEDS_REVIEW`; changed files are taken from Git), `task block <id>` (for `ASK`), and `task reset <id>` (cancel the delegation). MCP `manage_task` gains the `start`/`record`/`block`/`reset` actions.
+- **`catenext task brief <id>` as a complete execution package:** `TASK_ID`, `GOAL`, `FILES`, `GRAPH_HINTS` (impact count, symbols, related tests), `CONTRACTS`, prerequisite handoffs, `VERIFY`, `CONSTRAINTS`, `DONE WHEN`, and the `REPORT` format; `--max-bytes` (default 3000).
+- **`catenext explain`:** a `delegation` entry (aliases `delegate`, `worktree`, `lease`, `claim`) and the error codes `task_not_startable`, `task_stale`, `epic_has_active_lease`, `epic_has_run`.
+
+### Changed
+- **Per-role decision template:** persona stubs on all six platforms now use the same template. It covers the scan decision (work directly from FILES/GRAPH_HINTS, no whole-repo scan), the role decision (default, when ambiguous, trade-offs, prohibitions), and the verify gate (at most 2 retries, then `ASK`). Recognized roles: backend, frontend, mobile, testing, security, reviewer, docs, architect, devops, and general. Per-project customization still goes through `catenext persona set`. The `persona_stub` budget rises from 400 to 550 tokens (lean version at most 350). Run `catenext sync` to update stubs.
+- **Persona stubs** for all IDEs: the orchestrator's brief is the entire context; subagents do not run `catenext`, do not call Catenext MCP, and do not re-read `AGENTS.md`, and reply with a `REPORT` or `ASK` block. Claude Code stubs use a `tools:` allowlist (implementer: `Read, Edit, Write, Grep, Glob, Bash`; read-only: `Read, Grep, Glob, Bash`) instead of `disallowedTools`. Stubs with confirmed context are shorter (no stack line and no "Default repo").
+- **Per-host permission parity for persona stubs:** read-only personas (reviewer, docs/scribe, architect) can run VERIFY but cannot edit on OpenCode (`bash: allow`, `edit: deny`), Antigravity (`run_command` kept, `commandExecutionPolicy: sandbox`), and VS Code (`read`, `search`, `execute`). Persona subagents no longer see Catenext MCP tools on OpenCode (`tools: "catenext_*": false`) and Antigravity (`inheritMcp: false`). The VS Code orchestrator lists `catenext/*` and uses the current built-in tool names (`agent`, `read`, `search`, `execute`, `web`, `edit`). The OpenCode orchestrator asks before `catenext * approve *`.
+- **Orchestrator stub:** host-managed isolation, the `task start → task brief → task record` flow, and the PR | merge | revise | next landing choice, always asked of the human.
+- **Claude Code:** `.mcp.json` contains only `catenext`; `settings.local.json` allows 18 read tools and asks for confirmation on 11 tools that change data.
+- **MCP tool count:** 29 (33 with `--allow-crud`).
+- **`watch`/`ui`/`board`** show delegated tasks instead of leases.
+- **`catenext sync --fix`** removes the obsolete pre-1.0 config keys `isolation`, `lease`, `project_context.isolation`, and `mcp.modules.worktree` (comments and other values are kept); plain `sync` reports them as fixable. Fresh `config.yaml` comments are now English.
+
+### Fixed
+- **Agent session benchmark (`pnpm bench:sessions`)** now measures the `task start → task brief → task record` flow: `delegation` metrics (orchestrator calls, brief bytes, subagent prompt bytes, and Catenext calls by subagents, which should be 0).
+- The `GRAPH_HINTS` line in `task brief` no longer writes `( impact=2)` with an extra space.
+- The CI bundled smoke check no longer calls the removed `worktree` command; a cross-process persistence test retries lock timeouts (`state_busy`) on slow runners.
+
+### Known limitations
+- The Settings tab in `catenext ui` can still change `isolation`, even though the value is ignored.
 
 ## [0.27.0] - 2026-12-13
 
-### Catatan upgrade (baca sebelum memperbarui)
-- **Backup dulu (`catenext backup <file>`):** perintah v0.27.0 pertama yang **menulis** ke database proyek (misalnya `catenext claim`, `task create`, `index`, atau `gc`) memigrasikannya ke schema 17 dan menampilkan satu baris pemberitahuan; setelah itu 0.26.x menolaknya dengan `unsupported_schema`. Perintah yang hanya membaca atau pratinjau (`--dry-run`, `brief`, `board`, `verify`, `doctor`, `worktree status`, `backup`) tidak memigrasi. Untuk kembali: pasang 0.26.6 lalu `catenext restore <file> --force` (perubahan setelah backup hilang). Satu tim sebaiknya upgrade bersamaan.
-- **Jalankan `catenext sync` sesudah upgrade** untuk menyegarkan file agen. Di 0.26.6 dan lebih lama, `sync` bisa crash dengan `EEXIST` bila `CATENEXT.md` dibuat oleh versi lain; v0.27.0 memperbaikinya.
-- **Rekan tim yang masih 0.26.6 dan menjalankan `sync --force`** tetap mengganti `CLAUDE.md` yang kini berisi blok terkelola (salinan lama ada di `.catenext/backups/<id>`, pulihkan dengan `catenext restore <id>`).
-- **Workspace root disimpan sebagai path absolut:** setelah memindah atau menyalin proyek, periksa dengan `catenext root list`.
+### Upgrade notes (read before updating)
+- **Back up first (`catenext backup <file>`):** the first v0.27.0 command that **writes** to the project database (for example `catenext claim`, `task create`, `index`, or `gc`) migrates it to schema 17 and prints one notice line; after that, 0.26.x rejects it with `unsupported_schema`. Read-only or preview commands (`--dry-run`, `brief`, `board`, `verify`, `doctor`, `worktree status`, `backup`) do not migrate. To go back: install 0.26.6, then `catenext restore <file> --force` (changes made after the backup are lost). A team should upgrade together.
+- **Run `catenext sync` after upgrading** to refresh agent files. In 0.26.6 and older, `sync` could crash with `EEXIST` when `CATENEXT.md` was created by another version; v0.27.0 fixes this.
+- **Teammates still on 0.26.6 who run `sync --force`** still replace `CLAUDE.md`, which now contains a managed block (the old copy is in `.catenext/backups/<id>`; restore it with `catenext restore <id>`).
+- **Workspace roots are stored as absolute paths:** after moving or copying a project, check them with `catenext root list`.
 
-### Ditambahkan
-- **`catenext run <task_id>`:** satu perintah untuk cek task: scope (`scope_files`), lint, build, lalu `verify_command` tanpa shell (tanpa `verify_command`: perintah `test` proyek; `--full` menambah test penuh). Log per langkah di `.catenext/runs/`, keluaran PASS/FAIL ringkas (`--json` satu baris, juga untuk error), fingerprint isi kode, dan `--resume` yang memakai ulang langkah yang lulus pada kode yang sama. Exit code `0` hanya untuk PASS.
-- **Hanya perintah yang disetujui:** `verify_command` yang belum disetujui manusia dalam bentuk sekarang ditolak dengan `verify_command_unapproved`. Agen pemegang lease bisa menambah langkah lewat `--add-step` (hanya perintah bernama `build|lint|test|test_scoped` atau `file_exists`) dan menghapusnya dengan `--remove-step`; reviewer melihat langkah yang dihapus.
-- **Bukti handoff dari run:** `catenext done` tanpa `--verify` memakai run terakhir yang lulus penuh pada kode dan langkah yang sama; kegagalan langkah sebelumnya tetap terlihat di bukti. `claim_task` MCP mengembalikan `next_step_hint` untuk task dengan `verify_command`.
-- **`catenext gc` membersihkan log run:** semua run task DONE/arsip/batal, dan untuk task aktif run di luar 3 terbaru atau lebih tua dari 7 hari (run terakhir tetap ada untuk `--resume`). `.catenext/runs/` masuk `.gitignore`.
-- **Dev:** `pnpm bench:sessions` menjalankan sesi agen nyata dengan dan tanpa Catenext (lihat [docs/benchmark.md](docs/benchmark.md)).
+### Added
+- **`catenext run <task_id>`:** one command to check a task: scope (`scope_files`), lint, build, then `verify_command` without a shell (without `verify_command`: the project's `test` command; `--full` adds the full test suite). Per-step logs in `.catenext/runs/`, short PASS/FAIL output (`--json` is one line, including errors), a code content fingerprint, and `--resume`, which reuses passing steps on the same code. Exit code `0` only for PASS.
+- **Approved commands only:** a `verify_command` that a human has not approved in its current form is rejected with `verify_command_unapproved`. The lease-holding agent can add steps with `--add-step` (only named commands `build|lint|test|test_scoped` or `file_exists`) and remove them with `--remove-step`; reviewers see removed steps.
+- **Handoff evidence from runs:** `catenext done` without `--verify` uses the last fully passing run on the same code and steps; earlier step failures stay visible in the evidence. MCP `claim_task` returns `next_step_hint` for tasks with a `verify_command`.
+- **`catenext gc` cleans run logs:** all runs of DONE/archived/cancelled tasks, and for active tasks, runs beyond the 3 most recent or older than 7 days (the last run is kept for `--resume`). `.catenext/runs/` is added to `.gitignore`.
+- **Dev:** `pnpm bench:sessions` runs real agent sessions with and without Catenext (see [docs/benchmark.md](docs/benchmark.md)).
 
-### Diubah
-- **Instruksi agen yang dibuat `init`/`sync`** kini menyebut `catenext run` sebelum handoff; sesi orkestrator yang diminta mengerjakan task sendiri boleh mengikuti jalur worker.
-- **Schema SQLite 17:** tabel baru `task_run_plans` dan `task_run_steps` (migrasi otomatis).
-- **Workflow rilis** tidak lagi jatuh kembali ke `NPM_TOKEN`; publikasi hanya lewat OIDC Trusted Publishing.
+### Changed
+- **Agent instructions generated by `init`/`sync`** now mention `catenext run` before handoff; an orchestrator session asked to do a task itself may follow the worker path.
+- **SQLite schema 17:** new `task_run_plans` and `task_run_steps` tables (automatic migration).
+- **The release workflow** no longer falls back to `NPM_TOKEN`; publishing happens only through OIDC Trusted Publishing.
 
-### Diperbaiki
-- **Pratinjau dan perintah baca tidak lagi memigrasi database:** `sync --dry-run`, `brief`, `board`, dan perintah baca lain membaca database lama lewat salinan sementara, sehingga 0.26.x tetap bisa membukanya; `worktree status` tidak lagi menolak database lama. Migrasi pertama yang sungguhan menampilkan satu baris pemberitahuan di stderr.
-- **Teks bantuan:** `init --help` menyebut isolasi default `inplace` (bukan `epic`), pesan `git_scope` dari `catenext run` tidak lagi menyarankan flag yang tidak ada, dan `gc --help` menyebut pembersihan log `catenext run`.
-- **`CLAUDE.md` milik pengguna:** `init`/`sync` menambah blok terkelola kecil alih-alih melewati atau mengganti file; `sync --force` tidak lagi mengganti isinya, dan `remove` hanya mengeluarkan blok itu.
-- **`sync` tidak lagi crash (`EEXIST`)** saat `CATENEXT.md` berubah; file lama tetap disalin ke `.catenext/backups/<id>`.
+### Fixed
+- **Previews and read commands no longer migrate the database:** `sync --dry-run`, `brief`, `board`, and other read commands read an old database through a temporary copy, so 0.26.x can still open it; `worktree status` no longer rejects old databases. The first real migration prints one notice line on stderr.
+- **Help text:** `init --help` states the default isolation is `inplace` (not `epic`), the `git_scope` message from `catenext run` no longer suggests a flag that does not exist, and `gc --help` mentions cleanup of `catenext run` logs.
+- **User-owned `CLAUDE.md`:** `init`/`sync` add a small managed block instead of skipping or replacing the file; `sync --force` no longer replaces its contents, and `remove` only removes that block.
+- **`sync` no longer crashes (`EEXIST`)** when `CATENEXT.md` changes; the old file is still copied to `.catenext/backups/<id>`.
 
-### Diverifikasi di rilis ini (lokal, hanya macOS)
-- Satu proyek nyata (Go + Next.js): lint, build, dan test PASS dalam sekitar 20 detik; `--resume` dengan kode tidak berubah melewati semua langkah; kegagalan menyebut test yang gagal atau file dan barisnya.
-- Byte yang kembali ke agen: sekitar 590 alih-alih 3.200 saat PASS, tetapi satu error TypeScript pendek mengembalikan 1.145 byte untuk 250 byte keluaran. Manfaatnya adalah satu perintah dengan bukti yang bisa dipercaya, bukan persentase hemat token.
-- Satu sesi agen nyata memakai `catenext run` atas inisiatif sendiri dan melakukan handoff dengan bukti run.
-- Windows: test runner, database, dan file terkelola kini dijalankan di CI Windows; hasil run GitHub pertama belum ada saat catatan ini ditulis.
+### Verified in this release (local, macOS only)
+- One real project (Go + Next.js): lint, build, and test PASS in about 20 seconds; `--resume` with unchanged code skips all steps; failures name the failing test or the file and line.
+- Bytes returned to the agent: about 590 instead of 3,200 on PASS, but one short TypeScript error returned 1,145 bytes for 250 bytes of output. The benefit is one command with trustworthy evidence, not a token-saving percentage.
+- One real agent session used `catenext run` on its own initiative and handed off with run evidence.
+- Windows: the test runner, database, and managed files now run in Windows CI; the first GitHub run result was not available when this note was written.
 
 ## [0.26.6] - 2026-12-11
 
-### Ditambahkan
-- **MCP tool `read_symbol` (AST/symbol-level code slicing):** menambah tool read-only `read_symbol` di modul `graph` untuk semua role (`orchestrator`: 31/35, `worker`: 18, `reviewer`: 15, unscoped: 36/40) serta profil `standard`/`full`/`code-intel`, dengan validasi path boundary & symlink, auto micro-reindex, pencarian exact + saran case-insensitive/partial (`suggestions`), blok import opsional (`include_imports`), batas `max_lines` (default 120) & `8192 B` UTF-8, serta secret scrubbing via `scrubText`.
-- **Smart Test & Build Log Truncator (`truncateVerifyOutput`):** meringkas output `verify_command` yang gagal (vitest, jest, tsc, biome, node) secara cerdas — menghapus ANSI escape codes, baris passing test (`✓`, `PASS `, `ok `), dan frame internal `node_modules/` / `node:internal/`, sambil mempertahankan header error, diagnostik TypeScript (`error TS...`), workspace stack frames (default maks 15), summary footer, batas 2048 B UTF-8, dan `scrubText`; terhubung ke `catenext done` dan normalisasi bukti verifikasi di `LocalWorkflow`.
-- **Structural Symbol Diff Summary (`<300` token) pada handoff & `context_pack`:** menambah `computeStructuralSymbolDiff` / `computeCommitSymbolDiff` dan field opsional `symbol_diff?: string[]` (`<= 1200 B`, 100% backward-compatible) pada handoff schema yang otomatis diisi (best-effort) saat `complete_handoff` dan diteruskan ke `context_pack` task dependen sesuai byte budget.
-- **Parallel `inplace` `verify_command` conflict detector:** `claim_task` pada mode `isolation.mode: inplace` paralel kini mendeteksi konflik shared resource (`detectInplaceVerifyConflict`) — menolak hard-conflict (package install / DB migration seperti `pnpm install`, `npm ci`, `prisma migrate`, `drizzle-kit push`) dengan saran `isolation.mode: epic` atau sekuensial, serta melampirkan `warnings?: string[]` non-blocking untuk command test/build full tanpa filter/target file.
-- **Visual MCP Tool Picker & `work_style` di `catenext ui`:** tab **Pengaturan & Health** kini memisahkan **Pengaturan Utama** vs **Pengaturan Lanjutan (Opsional)**, menambah penjelasan bahasa sederhana di tiap field, kontrol `project_context.work_style` (`lean|balanced|thorough`) dengan preview diff YAML, serta mengganti input teks `include_tools`/`exclude_tools` menjadi **Visual MCP Tool Picker** terkelompok per modul dengan pencarian, filter, dan badge status efektif live (`listMcpToolCatalogSummary`).
-- **Dual-profile `lean` & *active-only isolation* lintas platform:** stub persona confirmed di Cursor, Codex, OpenCode, VS Code, dan Claude Code kini mendukung mode `lean` (`work_style: lean`) dan hanya mencetak mode isolasi aktif (`inplace`/`epic`/`task`); `renderOrchestratorAgent` OpenCode dipangkas dari ~3,6 KB menjadi ≤ 1,5 KB dengan merujuk `AGENTS.md`.
+### Added
+- **MCP tool `read_symbol` (AST/symbol-level code slicing):** adds the read-only `read_symbol` tool in the `graph` module for all roles (`orchestrator`: 31/35, `worker`: 18, `reviewer`: 15, unscoped: 36/40) and the `standard`/`full`/`code-intel` profiles, with path boundary and symlink validation, automatic micro-reindex, exact search plus case-insensitive/partial suggestions (`suggestions`), an optional import block (`include_imports`), a `max_lines` limit (default 120) and an `8192 B` UTF-8 limit, and secret scrubbing via `scrubText`.
+- **Smart Test & Build Log Truncator (`truncateVerifyOutput`):** smartly condenses failing `verify_command` output (vitest, jest, tsc, biome, node) by removing ANSI escape codes, passing-test lines (`✓`, `PASS `, `ok `), and internal `node_modules/` / `node:internal/` frames, while keeping error headers, TypeScript diagnostics (`error TS...`), workspace stack frames (default max 15), the summary footer, a 2048 B UTF-8 limit, and `scrubText`; wired into `catenext done` and verification evidence normalization in `LocalWorkflow`.
+- **Structural Symbol Diff Summary (`<300` tokens) on handoff and `context_pack`:** adds `computeStructuralSymbolDiff` / `computeCommitSymbolDiff` and an optional `symbol_diff?: string[]` field (`<= 1200 B`, 100% backward-compatible) on the handoff schema, filled automatically (best-effort) during `complete_handoff` and forwarded to dependent tasks' `context_pack` within the byte budget.
+- **Parallel `inplace` `verify_command` conflict detector:** `claim_task` in parallel `isolation.mode: inplace` now detects shared-resource conflicts (`detectInplaceVerifyConflict`). It rejects hard conflicts (package install / DB migration such as `pnpm install`, `npm ci`, `prisma migrate`, `drizzle-kit push`) and suggests `isolation.mode: epic` or sequential work, and attaches non-blocking `warnings?: string[]` for full test/build commands without a filter or target file.
+- **Visual MCP Tool Picker and `work_style` in `catenext ui`:** the **Settings & Health** tab now separates **Main Settings** from **Advanced Settings (Optional)**, adds plain-language explanations to each field, a `project_context.work_style` control (`lean|balanced|thorough`) with a YAML diff preview, and replaces the `include_tools`/`exclude_tools` text inputs with a **Visual MCP Tool Picker** grouped by module, with search, filters, and live effective-status badges (`listMcpToolCatalogSummary`).
+- **Dual `lean` profile and cross-platform *active-only isolation*:** confirmed persona stubs in Cursor, Codex, OpenCode, VS Code, and Claude Code now support `lean` mode (`work_style: lean`) and print only the active isolation mode (`inplace`/`epic`/`task`); OpenCode `renderOrchestratorAgent` is trimmed from ~3.6 KB to ≤ 1.5 KB by referencing `AGENTS.md`.
 
-### Diubah
-- **Hemat token & performa runtime:** profil `mcp.profile: standard` kini mengecualikan 8 tool administratif jarang dipakai (`interview_setup`, `epic_run`, `upsert_persona`, `remove_persona`, `archive_document`, `restore_document`, `manage_roots`, `save_repo_skill`) agar berbeda dari `full`; `paginateToolsList` dioptimasi dari O(N²) menjadi O(N); duplikasi 3 lapis antara `CATENEXT.md`, `AGENTS.md` (ringkas `docs_index` pada `lean`), dan `SERVER_INSTRUCTIONS` (~208 token) dipangkas; `/api/stream` memakai shared SSE broadcaster (maks 16 klien, HTTP 503 bila penuh); `discoverCustomPrompts` memakai stat/mtime cache; `completion/complete` dibatasi 512 karakter + cache kandidat 1,5 detik; `runDoctor` memakai single-walk file scan untuk `arch.boundaries` & `arch.size`.
-- **Keseragaman permission & frontmatter lintas platform:** Antigravity orchestrator kini default `subagent: false`, `mainAgent: true`, `inheritMcp: true`, dan `tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]` (baik workspace maupun global sync, plus validasi di `verify.ts`), sementara coding persona memaksa `write_file`/`edit_file`/`run_command` dan read/verify menolak `commandExecutionPolicy`; OpenCode read/verify menambah `bash: deny`; Cursor read/verify menambah `readonly: true`; VS Code orchestrator menambah `'agent'` ke `tools` agar bisa delegasi subagent, dan Codex orchestrator dilengkapi `model`/`GRAPH_HINTS`; aturan `scribe`/`docs` diselaraskan dengan batas read-only MCP.
-- **CLI `--help` & deskripsi perintah berbahasa Inggris ringkas:** seluruh `.description()`, `.option()`, `.argument()`, `.addHelpText()`, dan output formatter `explain` di semua perintah CLI kini menggunakan bahasa Inggris yang padat & ramah agen AI (lebih ringkas 112 baris, tanpa mengubah nama perintah, flag, exit code, maupun skema `--json`).
+### Changed
+- **Token savings and runtime performance:** the `mcp.profile: standard` profile now excludes 8 rarely used administrative tools (`interview_setup`, `epic_run`, `upsert_persona`, `remove_persona`, `archive_document`, `restore_document`, `manage_roots`, `save_repo_skill`) so it differs from `full`; `paginateToolsList` is optimized from O(N²) to O(N); three-way duplication between `CATENEXT.md`, `AGENTS.md` (condensed `docs_index` on `lean`), and `SERVER_INSTRUCTIONS` (~208 tokens) is trimmed; `/api/stream` uses a shared SSE broadcaster (max 16 clients, HTTP 503 when full); `discoverCustomPrompts` uses a stat/mtime cache; `completion/complete` is limited to 512 characters plus a 1.5-second candidate cache; `runDoctor` uses a single-walk file scan for `arch.boundaries` and `arch.size`.
+- **Cross-platform permission and frontmatter consistency:** the Antigravity orchestrator now defaults to `subagent: false`, `mainAgent: true`, `inheritMcp: true`, and `tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]` (both workspace and global sync, plus validation in `verify.ts`), while coding personas force `write_file`/`edit_file`/`run_command` and read/verify personas reject `commandExecutionPolicy`; OpenCode read/verify adds `bash: deny`; Cursor read/verify adds `readonly: true`; the VS Code orchestrator adds `'agent'` to `tools` so it can delegate to subagents, and the Codex orchestrator gains `model`/`GRAPH_HINTS`; `scribe`/`docs` rules are aligned with the read-only MCP boundary.
+- **Concise English CLI `--help` and command descriptions:** every `.description()`, `.option()`, `.argument()`, `.addHelpText()`, and the `explain` output formatter across all CLI commands now use dense, AI-agent-friendly English (112 lines shorter, without changing command names, flags, exit codes, or the `--json` schema).
 
-### Diperbaiki
-- **Runtime `mcp:` config & keamanan MCP:** `runMcpServer` kini membaca dan menerapkan `config.mcp` secara dinamis (termasuk multi-root); LRU cache memakai `samePath` dan hanya melakukan eviction setelah `loader` sukses; `parseRootsListResult` menolak kredensial, UNC path, dan hostname `file://` non-lokal; `prompts.ts` menambah `scrubText` pada built-in prompt, validasi integer non-negatif `board-tidy` `keep_recent`, anti-TOCTOU (`O_NOFOLLOW`/`fstat`), dan batas alias YAML (`maxAliasCount: 10`).
-- **Bug & keamanan `catenext ui`:** menghapus referensi basi `options.config` setelah `/api/settings/save`, memperbaiki Quick Presets (terapkan `work_style` & reset override manual lama + jaga komentar YAML), `try/catch` `decodeURIComponent` (HTTP 400), atomic write `config.yaml`, memperketat `Origin` ke port server tepat + `Sec-Fetch-Site: same-origin`, dan menambah header `Content-Security-Policy` dengan script nonce.
-- **CLI DX (`doctor`, `start`, `init`, `context_drift`):** `catenext doctor` / `catenext start` tidak lagi exit 1 hanya karena warning non-kritis (`arch.size`, `approval.chat_mode`); `catenext start` tanpa `--platform` menjaga platform yang sudah terkonfigurasi di `config.yaml`; `init --reconfigure isolation` tidak menimpa `max_parallel`/`epic_branch`/`max_worktrees`; fingerprint `package.json` hanya meng-hash field relevan agar bump versi rutin tidak memicu `context_drift`.
+### Fixed
+- **Runtime `mcp:` config and MCP security:** `runMcpServer` now reads and applies `config.mcp` dynamically (including multi-root); the LRU cache uses `samePath` and evicts only after `loader` succeeds; `parseRootsListResult` rejects credentials, UNC paths, and non-local `file://` hostnames; `prompts.ts` adds `scrubText` to built-in prompts, non-negative integer validation for `board-tidy` `keep_recent`, anti-TOCTOU (`O_NOFOLLOW`/`fstat`), and a YAML alias limit (`maxAliasCount: 10`).
+- **`catenext ui` bugs and security:** removes a stale `options.config` reference after `/api/settings/save`, fixes Quick Presets (applies `work_style`, resets old manual overrides, and keeps YAML comments), adds `try/catch` around `decodeURIComponent` (HTTP 400), writes `config.yaml` atomically, tightens `Origin` to the exact server port plus `Sec-Fetch-Site: same-origin`, and adds a `Content-Security-Policy` header with a script nonce.
+- **CLI DX (`doctor`, `start`, `init`, `context_drift`):** `catenext doctor` / `catenext start` no longer exit 1 just because of non-critical warnings (`arch.size`, `approval.chat_mode`); `catenext start` without `--platform` keeps the platform already configured in `config.yaml`; `init --reconfigure isolation` does not overwrite `max_parallel`/`epic_branch`/`max_worktrees`; the `package.json` fingerprint hashes only relevant fields so routine version bumps do not trigger `context_drift`.
 
 ## [0.26.5] - 2026-12-09
 
-### Ditambahkan
-- **Dynamic MCP `roots/list` & multi-root LRU cache:** server MCP kini membaca kapabilitas `roots` client (`hasRootsCapability` / `hasRootsListChangedCapability`), meminta `roots/list` setelah `initialize` serta memperbarui otomatis saat `notifications/roots/list_changed`, mengganti single cached context di `run.ts` dengan bounded LRU cache (maks 4 root) ber-checkpoint SQLite WAL saat eviction/shutdown, mendukung `--root auto` dengan perilaku fail-closed bila root kosong/ambigu, dan menampilkan `repo_root` serta `repo_name` eksplisit di `session_brief` dan `get_project_context` (tetap backward-compatible dengan `--root <path>` tetap).
-- **Konfigurasi `mcp:` fleksibel & dynamic tool filtering:** menambah skema strict opsional `McpConfigSchema` (`profile`: `minimal|standard|full|code-intel`, `root_strategy`: `fixed|client_roots|auto`, toggle `modules` untuk `graph`/`docs`/`review`/`worktree`/`personas`/`skills`, `include_tools`/`exclude_tools`, dan `compact`: `auto|always|off`) pada `.catenext/config.yaml`, memfilter katalog tool & `cursorScope` sesuai konfigurasi tanpa pernah melonggarkan batas role maupun invariant bahwa MCP tidak bisa approve task.
-- **Custom repo prompts (`.catenext/prompts/*.md`) & `completion/complete`:** `prompts/list` dan `prompts/get` kini menemukan prompt markdown kustom di `.catenext/prompts/*.md` dengan validasi YAML frontmatter + `SlugSchema`, proteksi symlink, batas ukuran 16 KiB/file, secret scrubbing (`scrubText`), dan perlindungan agar built-in prompt tidak bisa ditimpa; server juga mengiklankan kapabilitas `completions` dan melayani `completion/complete` untuk argumen `epic_id`, `task_id`, `personas`/`persona`, dan `slugs`/`slug`.
-- **Beginner presets di `catenext start` & tab Pengaturan/Health di `catenext ui`:** menambah 3 workflow preset (`solo`, `team`, `strict`) via `--preset` pada `catenext start` dan `interview-setup.ts` + mencetak *First Task Prompt* siap-tempel setelah setup; menambah tab **Pengaturan & Health** di `catenext ui` (`GET /api/settings`, `POST /api/settings/preview`, `POST /api/settings/save` dengan CSRF & loopback Origin guard, preview diff YAML sebelum simpan, validasi `CatenextConfigSchema`, dan hint berbahasa sederhana).
+### Added
+- **Dynamic MCP `roots/list` and multi-root LRU cache:** the MCP server now reads the client's `roots` capability (`hasRootsCapability` / `hasRootsListChangedCapability`), requests `roots/list` after `initialize` and refreshes automatically on `notifications/roots/list_changed`, replaces the single cached context in `run.ts` with a bounded LRU cache (max 4 roots) that checkpoints SQLite WAL on eviction/shutdown, supports `--root auto` with fail-closed behavior when the root is empty or ambiguous, and shows explicit `repo_root` and `repo_name` in `session_brief` and `get_project_context` (still backward-compatible with a fixed `--root <path>`).
+- **Flexible `mcp:` configuration and dynamic tool filtering:** adds an optional strict `McpConfigSchema` (`profile`: `minimal|standard|full|code-intel`, `root_strategy`: `fixed|client_roots|auto`, `modules` toggles for `graph`/`docs`/`review`/`worktree`/`personas`/`skills`, `include_tools`/`exclude_tools`, and `compact`: `auto|always|off`) in `.catenext/config.yaml`, filtering the tool catalog and `cursorScope` per configuration without ever loosening role boundaries or the invariant that MCP cannot approve tasks.
+- **Custom repo prompts (`.catenext/prompts/*.md`) and `completion/complete`:** `prompts/list` and `prompts/get` now discover custom Markdown prompts in `.catenext/prompts/*.md` with YAML frontmatter + `SlugSchema` validation, symlink protection, a 16 KiB per-file size limit, secret scrubbing (`scrubText`), and protection so built-in prompts cannot be overridden; the server also advertises the `completions` capability and serves `completion/complete` for the `epic_id`, `task_id`, `personas`/`persona`, and `slugs`/`slug` arguments.
+- **Beginner presets in `catenext start` and a Settings/Health tab in `catenext ui`:** adds 3 workflow presets (`solo`, `team`, `strict`) via `--preset` on `catenext start` and `interview-setup.ts`, and prints a ready-to-paste *First Task Prompt* after setup; adds a **Settings & Health** tab to `catenext ui` (`GET /api/settings`, `POST /api/settings/preview`, `POST /api/settings/save` with CSRF and a loopback Origin guard, YAML diff preview before saving, `CatenextConfigSchema` validation, and plain-language hints).
 
-### Diperbaiki
-- **Frontmatter subagent coding Antigravity:** `buildAntigravityFrontmatter` kini mendeklarasikan secara eksplisit `tools: [read_file, write_file, edit_file, run_command, send_message]`, `inheritMcp: true`, dan `commandExecutionPolicy: auto` untuk persona coding agar tidak jatuh ke mode read-only di Antigravity, sementara persona *read/verify* (`architect`, `reviewer`, `scribe`, `docs`) tetap terkunci dengan `disallowedTools: [write_file, edit_file, run_command]` dan `inheritMcp: true`; parser `global-discovery.ts`, `verify.ts`, dan katalog `explain` (`invalid_config`) ikut diperbarui.
+### Fixed
+- **Antigravity coding subagent frontmatter:** `buildAntigravityFrontmatter` now explicitly declares `tools: [read_file, write_file, edit_file, run_command, send_message]`, `inheritMcp: true`, and `commandExecutionPolicy: auto` for coding personas so they do not fall back to read-only mode in Antigravity, while *read/verify* personas (`architect`, `reviewer`, `scribe`, `docs`) stay locked with `disallowedTools: [write_file, edit_file, run_command]` and `inheritMcp: true`; the `global-discovery.ts` parser, `verify.ts`, and the `explain` catalog (`invalid_config`) are updated too.
 
 ## [0.26.4] - 2026-12-09
 
-### Ditambahkan
-- **Modularisasi platform Antigravity & OpenCode:** seluruh konfigurasi, path, frontmatter, prompt, global sync, dan verify dipisahkan ke `apps/cli/src/platforms/antigravity/` dan `apps/cli/src/platforms/opencode/` (sejajar dengan `platforms/claude-code/`).
-- **Setup global agents & skills Antigravity (opt-in):** `platforms/antigravity/global-sync.ts` + flag CLI `--global`, `--global-agents`, `--global-skills` pada `init`/`sync` (dengan preview `--dry-run` dan langkah persetujuan eksplisit di `interview-setup.ts`) untuk sinkronisasi/pembersihan `~/.gemini/config/agents/*.md` (project-agnostic) dan `~/.gemini/config/skills/<name>/SKILL.md` (native frontmatter) bermarker keamanan `<!-- catenext:global -->`, sementara workspace `.agents/agents/*.md` tetap digenerate sebagai override per-repo.
-- **Dual-profile master prompt & workflow hemat token (Antigravity):** `platforms/antigravity/prompts.ts` menyediakan profil `balanced` (default, hemat ~51% token cold-start: 474 vs 967 token) dan `lean` (ultra-lean, hemat ~66%: 326 token, aktif saat `work_style: lean`), menghilangkan duplikasi 3 lapis, mencetak hanya mode isolasi aktif (`inplace`/`epic`/`task`), tanpa mengubah output platform lain.
-- **`verify` & `doctor` khusus Antigravity:** `platforms/antigravity/verify.ts` mengecek validitas frontmatter & `disallowedTools` read-verify, drift versi/body/legacy `.agents/catenext`, status global sync non-blocking, dan warning jika konfigurasi MCP Antigravity mengarah ke repo root berbeda.
-- **Global-first config & agents discovery + rekomendasi (`use_existing` vs `create_new`):** memindai konfigurasi dan agents/subagents global user lebih dulu untuk **Antigravity/Gemini** (`~/.gemini/config/agents`, `~/.gemini/antigravity/agents`, `~/.gemini/agents`), **Claude Code** (`~/.claude/agents`, `~/.claude/settings.json`), dan **OpenCode** (`~/.config/opencode/{agents,agent}`, `opencode.jsonc|json`); menampilkan daftar agents global yang terdeteksi dan rekomendasi **gunakan yang sudah ada (`use_existing`)** vs **buat baru (`create_new`)** di `init` & `interview-setup`, serta mewariskan konfigurasi model/frontmatter bila persona lokal tidak meng-override.
+### Added
+- **Antigravity and OpenCode platform modularization:** all configuration, paths, frontmatter, prompts, global sync, and verify are split into `apps/cli/src/platforms/antigravity/` and `apps/cli/src/platforms/opencode/` (alongside `platforms/claude-code/`).
+- **Opt-in Antigravity global agents and skills setup:** `platforms/antigravity/global-sync.ts` plus the CLI flags `--global`, `--global-agents`, `--global-skills` on `init`/`sync` (with a `--dry-run` preview and an explicit approval step in `interview-setup.ts`) to sync/clean `~/.gemini/config/agents/*.md` (project-agnostic) and `~/.gemini/config/skills/<name>/SKILL.md` (native frontmatter) carrying the `<!-- catenext:global -->` safety marker, while workspace `.agents/agents/*.md` is still generated as a per-repo override.
+- **Dual-profile master prompt and token-saving workflow (Antigravity):** `platforms/antigravity/prompts.ts` provides a `balanced` profile (default, ~51% cold-start token savings: 474 vs 967 tokens) and `lean` (ultra-lean, ~66% savings: 326 tokens, active when `work_style: lean`), removes three-way duplication, and prints only the active isolation mode (`inplace`/`epic`/`task`), without changing other platforms' output.
+- **Antigravity-specific `verify` and `doctor`:** `platforms/antigravity/verify.ts` checks frontmatter validity and read-verify `disallowedTools`, version/body drift and legacy `.agents/catenext`, non-blocking global sync status, and warns when the Antigravity MCP config points to a different repo root.
+- **Global-first config and agents discovery with a recommendation (`use_existing` vs `create_new`):** scans the user's global configuration and agents/subagents first for **Antigravity/Gemini** (`~/.gemini/config/agents`, `~/.gemini/antigravity/agents`, `~/.gemini/agents`), **Claude Code** (`~/.claude/agents`, `~/.claude/settings.json`), and **OpenCode** (`~/.config/opencode/{agents,agent}`, `opencode.jsonc|json`); shows the detected global agents and a recommendation to **use existing (`use_existing`)** vs **create new (`create_new`)** in `init` and `interview-setup`, and inherits model/frontmatter configuration when a local persona does not override it.
 
 ## [0.26.3] - 2026-12-08
 
-### Ditambahkan
-- **Paralel `inplace` dengan `scope_files` disjoint:** mode `isolation.mode: inplace` kini mendukung lebih dari satu coding task aktif bersamaan hingga `isolation.max_parallel` (rentang `1–8`, default `2`) selama seluruh task aktif berada pada epic yang sama (saat `epic_branch: true`) dan memiliki `scope_files` non-kosong yang tidak saling tumpang tindih (exact match maupun prefix direktori). Task tanpa `scope_files` tetap eksklusif; bentrok ditolak dengan `scope_overlap` atau `repo_busy`, dan pemeriksaan konsistensi SQLite mendukung multi-lease `inplace`.
-- **Branch penampung per-epic otomatis (`isolation.epic_branch`):** secara default (`epic_branch: true`), klaim coding task pertama pada mode `inplace` otomatis membuat dan checkout branch `catenext/epic/<epic_id>/integration` di root (menolak dengan `checkout_dirty` bila working tree kotor saat berpindah branch). Klaim paralel berikutnya pada epic yang sama tetap bekerja di branch tersebut tanpa checkout ulang.
-- **Warning non-blocking saat handoff di luar `scope_files`:** pada mode `inplace`, `complete_handoff` / `catenext done` memeriksa `files_modified`, `git status`, dan commit diff terhadap `scope_files` dan mengembalikan peringatan pada `warnings?: string[]` (ditampilkan di CLI dengan prefix `! `) tanpa menggagalkan handoff.
+### Added
+- **Parallel `inplace` with disjoint `scope_files`:** `isolation.mode: inplace` now supports more than one active coding task at a time, up to `isolation.max_parallel` (range `1–8`, default `2`), as long as all active tasks are in the same epic (when `epic_branch: true`) and have non-empty `scope_files` that do not overlap (exact match or directory prefix). Tasks without `scope_files` stay exclusive; conflicts are rejected with `scope_overlap` or `repo_busy`, and the SQLite consistency check supports multiple `inplace` leases.
+- **Automatic per-epic holding branch (`isolation.epic_branch`):** by default (`epic_branch: true`), the first coding task claim in `inplace` mode automatically creates and checks out the `catenext/epic/<epic_id>/integration` branch at the root (rejecting with `checkout_dirty` if the working tree is dirty when switching branches). Later parallel claims in the same epic keep working on that branch without another checkout.
+- **Non-blocking warning on handoff outside `scope_files`:** in `inplace` mode, `complete_handoff` / `catenext done` check `files_modified`, `git status`, and the commit diff against `scope_files` and return warnings in `warnings?: string[]` (shown in the CLI with a `! ` prefix) without failing the handoff.
 
-### Diubah
-- **Default isolasi init baru:** `catenext init` baru kini menulis `isolation: { mode: inplace, max_parallel: 2, epic_branch: true }` (config lama tanpa blok `isolation` tetap menggunakan `task` dan config lama yang sudah ada tidak diubah).
+### Changed
+- **New init isolation default:** a new `catenext init` now writes `isolation: { mode: inplace, max_parallel: 2, epic_branch: true }` (old configs without an `isolation` block still use `task`, and existing configs are not changed).
 
 ## [0.26.2] - 2026-12-08
 
-### Diperbaiki
-- **Duplikasi indeks `workspace_roots` bersarang:** saat sebuah `workspace_root` berada di dalam `primaryRoot` (atau root terdaftar lain), root induk kini melewati subdirektori milik root anak (`excludeDirs` di `collectRootTargets`, `excludeAbsDirs` di walker). Setiap file diindeks satu kali sebagai `@<label>/...` atau tanpa prefix pada graph indexer, sinkronisasi pencarian kode, `keywordFallback` (rg & fallback Node), pemeriksaan freshness, dan micro-reindex; baris duplikat lama ditandai stale lalu dibersihkan saat reindex.
-- **Baseline `catenext benchmark` untuk path `@<prefix>/...`:** helper baru `resolveIndexedPath` memetakan path ber-prefix ke root yang tepat (dengan pemeriksaan batas root), sehingga baseline membaca file fisik dan tidak lagi jatuh ke `baselineTokens = 1`.
+### Fixed
+- **Duplicate indexing of nested `workspace_roots`:** when a `workspace_root` is inside `primaryRoot` (or another registered root), the parent root now skips subdirectories owned by the child root (`excludeDirs` in `collectRootTargets`, `excludeAbsDirs` in the walker). Each file is indexed once, as `@<label>/...` or without a prefix, in the graph indexer, code search sync, `keywordFallback` (rg and the Node fallback), freshness checks, and micro-reindex; old duplicate rows are marked stale and cleaned up on reindex.
+- **`catenext benchmark` baseline for `@<prefix>/...` paths:** the new `resolveIndexedPath` helper maps prefixed paths to the correct root (with root boundary checks), so the baseline reads the physical file and no longer falls back to `baselineTokens = 1`.
 
-### Diubah
-- **Latensi `graph_impact`:** enumerasi semua jalur lewat CTE rekursif diganti BFS per level (kedalaman ≤ 3) dengan kontrak output dan aturan tie-break yang sama (jarak minimum, `via_path` dengan `in_edges` terbesar lalu path ASC). Pada hub padat 55 file, latensi turun dari ~1 detik menjadi ~5 ms.
-- **Budget token `search_context`:** snippet pencarian lokal dibatasi `LOCAL_SNIPPET_MAX_CHARS = 280` karakter (termasuk elipsis, sebelumnya 800), berpusat di kata kunci pertama yang cocok dan dipotong di batas kata. Payload 8 hasil turun dari ~1.815 menjadi ~767 token; bentuk output tidak berubah.
+### Changed
+- **`graph_impact` latency:** enumerating all paths via a recursive CTE is replaced by a per-level BFS (depth ≤ 3) with the same output contract and tie-break rules (minimum distance, `via_path` with the largest `in_edges`, then path ASC). On a dense 55-file hub, latency drops from ~1 second to ~5 ms.
+- **`search_context` token budget:** local search snippets are limited to `LOCAL_SNIPPET_MAX_CHARS = 280` characters (including the ellipsis; previously 800), centered on the first matching keyword and cut at a word boundary. An 8-result payload drops from ~1,815 to ~767 tokens; the output shape is unchanged.
 
 ## [0.26.1] - 2026-12-05
 
-### Ditambahkan
-- **Lease & isolasi kerja berurutan:** masa lease default menjadi 10 menit dan dapat diatur melalui `lease.ttl_minutes` (`1–120`). `isolation.mode: inplace` menjalankan satu task coding pada checkout branch root tanpa worktree; klaim tetap serial per repo dan penanda worktree ditolak dengan `inplace_no_worktree`.
-- **Force release lease:** `catenext release <task_id> --force` dan `manage_task` `force_release` memungkinkan orkestrator/manusia melepas lease aktif dengan pemeriksaan `expected_lease_expires_at` dan audit event. Worker/reviewer MCP tidak dapat memakai aksi ini.
+### Added
+- **Leases and sequential work isolation:** the default lease duration is now 10 minutes and can be set via `lease.ttl_minutes` (`1–120`). `isolation.mode: inplace` runs one coding task on the root branch checkout without a worktree; claims stay serial per repo and worktree markers are rejected with `inplace_no_worktree`.
+- **Force-release leases:** `catenext release <task_id> --force` and `manage_task` `force_release` let the orchestrator/human release an active lease, with an `expected_lease_expires_at` check and an audit event. Worker/reviewer MCP cannot use this action.
 
 ## [0.26.0] - 2026-12-02
 
-### Ditambahkan
-- **Alur developer harian (`start`, `ui`, `explain`, `board`, `test_scoped`, `auto-reindex`, template & pre-flight):**
-  - `catenext start`: satu perintah aman untuk pemula menjalankan `init`, `sync`, `index`, `doctor`, dan `verify` secara berurutan (`--platform`, `--dry-run`, `-y/--yes`; otomatis dry-run di luar terminal interaktif).
-  - `catenext ui`: dashboard web lokal dengan navigasi menu terpisah (**Rangkuman**, **Board Kanban**, **Persetujuan**, **Dokumen** + pembaca isi Markdown, **Arsip** epic & dokumen, **Tim & Persona**, dan **Log Aktivitas** live SSE) pada alamat loopback (default `http://127.0.0.1:4173`) dengan dukungan **Approve & Revise** terverifikasi `approval_snapshot` dan token CSRF per-sesi (persetujuan lewat chat `1/2/3` & CLI tetap tersedia). Jalankan dengan `catenext ui` atau `catenext ui --open` untuk langsung membuka browser (`--port`, `--host`, `--interval`, `--epic`, `--open`/`--no-open`).
-  - `catenext explain [topic]`: menjelaskan kode error CLI (mis. `snapshot_changed`, `git_missing`, `stale_commit`) dan istilah inti Catenext beserta langkah perbaikan (`-l/--list`, `--json`, `--pretty`, `--no-color`).
-  - **Template `task` & `epic`:** `catenext task templates` dan `catenext task create --template <name>` (`migration`, `crud-endpoint`, `permission`, `page-component`) yang sadar-stack, serta perluasan `catenext epic templates` / `epic create --template <id>` (mis. `fitur-login`, `crud-api`).
-  - **Verifikasi `test_scoped` & bukti handoff:** `catenext review test-scoped <task_id>` (`--sha`, `--base`, `--cmd <argv...>`, `--no-setup`, `--timeout`, `--keep`, `--json`) dan `catenext brief --test-scoped [--no-setup]` menjalankan test terarah di SHA handoff pada worktree bersih sebelum kartu approval dicetak.
-  - **Auto-reindex via git hook & `session_brief`:** `catenext index --install-hooks` / `--uninstall-hooks` memasang hook `post-commit`, `post-checkout`, dan `post-merge` (merantai hook lama tanpa menimpa) serta pemicu micro-reindex inkremental pada `session_brief`.
-  - **UX `board` & pre-flight epic:** `catenext board` menambah warna status (`--no-color`), filter `--status`, `--persona`, `--repo`, `--epic`, `--task`, mode `--watch [--interval <ms>]`, dan baris saran *Langkah berikut*; serta pemeriksaan *pre-flight* pada alur `epic run` dan klaim worktree dengan saran perbaikan.
-  - **Diagnostik `doctor --deep`:** mem-ping server MCP pihak ketiga di `.mcp.json`, memeriksa git hook, dan memverifikasi referensi `AGENTS.md`.
-- **Setup proyek dari nol (`init`, baseline clean code, poly/monorepo, guardrails, roadmap, preset):**
-  - **Interview proyek baru & ADR:** interview kebutuhan proyek baru pada `catenext init` / `interview_setup` dengan persistensi `.catenext/init-answers.yaml` dan replay (`--answers`, `--reconfigure`), rekomendasi stack beserta *trade-off*, resolusi pilihan kustom, dan penulisan ADR lewat `save_document`.
-  - **Pilihan eksplisit `polyrepo` vs `monorepo`:** pemilihan dan validasi `layout` pada `init`, `config`, dan `context verify`.
-  - **Baseline *clean code*, keamanan & persona sadar-stack:** generator scaffold lintas-stack (`biome.json`, `tsconfig.json` strict, `phpstan.neon`, `analysis_options.yaml`, `.gitleaks.toml`, `.env.example`, `commitlint.config.js`, hook `pre-commit`/`commit-msg`, template `CHANGELOG.md`, `.gitignore` keamanan, aturan layer, dan perencana task `DRAFT`), serta pembuatan persona dan aturan yang menyesuaikan stack & layout.
-  - **Preset scaffold Web, Extension & APK:** preset konfigurasi untuk web (Vitest, Playwright smoke), browser extension (lint manifest, unit test, Playwright E2E), dan APK/mobile (EAS, Capacitor, Gradle/Flutter dengan CI workflow dan contoh keystore berbasis secret).
-  - **Guardrail `doctor` & perencana roadmap:** `catenext doctor` memeriksa batas layer arsitektur, ukuran file/kelas (`400`/`200` baris default), dan *drift* kepemilikan `folder_map` terhadap persona; serta perencana roadmap fitur multi-epic yang tersimpan ke `sync-board`.
+### Added
+- **Daily developer flow (`start`, `ui`, `explain`, `board`, `test_scoped`, `auto-reindex`, templates and pre-flight):**
+  - `catenext start`: one beginner-safe command that runs `init`, `sync`, `index`, `doctor`, and `verify` in order (`--platform`, `--dry-run`, `-y/--yes`; automatic dry-run outside an interactive terminal).
+  - `catenext ui`: a local web dashboard with separate menu navigation (**Summary**, **Kanban Board**, **Approvals**, **Documents** with a Markdown reader, **Archive** for epics and documents, **Team & Personas**, and a live SSE **Activity Log**) on a loopback address (default `http://127.0.0.1:4173`), with **Approve & Revise** support verified by `approval_snapshot` and a per-session CSRF token (chat `1/2/3` and CLI approval remain available). Run it with `catenext ui`, or `catenext ui --open` to open the browser directly (`--port`, `--host`, `--interval`, `--epic`, `--open`/`--no-open`).
+  - `catenext explain [topic]`: explains CLI error codes (e.g. `snapshot_changed`, `git_missing`, `stale_commit`) and core Catenext terms with fix steps (`-l/--list`, `--json`, `--pretty`, `--no-color`).
+  - **`task` and `epic` templates:** stack-aware `catenext task templates` and `catenext task create --template <name>` (`migration`, `crud-endpoint`, `permission`, `page-component`), plus extended `catenext epic templates` / `epic create --template <id>` (e.g. `fitur-login`, `crud-api`).
+  - **`test_scoped` verification and handoff evidence:** `catenext review test-scoped <task_id>` (`--sha`, `--base`, `--cmd <argv...>`, `--no-setup`, `--timeout`, `--keep`, `--json`) and `catenext brief --test-scoped [--no-setup]` run targeted tests at the handoff SHA in a clean worktree before the approval card is printed.
+  - **Auto-reindex via git hooks and `session_brief`:** `catenext index --install-hooks` / `--uninstall-hooks` install `post-commit`, `post-checkout`, and `post-merge` hooks (chaining existing hooks without overwriting them), plus an incremental micro-reindex trigger on `session_brief`.
+  - **`board` UX and epic pre-flight:** `catenext board` adds status colors (`--no-color`), filters `--status`, `--persona`, `--repo`, `--epic`, `--task`, a `--watch [--interval <ms>]` mode, and a *Next steps* suggestion line; plus *pre-flight* checks in the `epic run` flow and worktree claims with fix suggestions.
+  - **`doctor --deep` diagnostics:** pings third-party MCP servers in `.mcp.json`, checks git hooks, and verifies `AGENTS.md` references.
+- **Project setup from scratch (`init`, clean-code baseline, poly/monorepo, guardrails, roadmap, presets):**
+  - **New-project interview and ADRs:** a new-project requirements interview in `catenext init` / `interview_setup` persisted to `.catenext/init-answers.yaml` with replay (`--answers`, `--reconfigure`), stack recommendations with *trade-offs*, custom choice resolution, and ADR writing via `save_document`.
+  - **Explicit `polyrepo` vs `monorepo` choice:** `layout` selection and validation in `init`, `config`, and `context verify`.
+  - **Clean-code, security, and stack-aware persona baseline:** a cross-stack scaffold generator (`biome.json`, strict `tsconfig.json`, `phpstan.neon`, `analysis_options.yaml`, `.gitleaks.toml`, `.env.example`, `commitlint.config.js`, `pre-commit`/`commit-msg` hooks, a `CHANGELOG.md` template, a security `.gitignore`, layer rules, and a `DRAFT` task planner), plus persona and rule generation adapted to the stack and layout.
+  - **Web, Extension, and APK scaffold presets:** configuration presets for web (Vitest, Playwright smoke), browser extensions (manifest lint, unit tests, Playwright E2E), and APK/mobile (EAS, Capacitor, Gradle/Flutter with a CI workflow and a secret-based keystore example).
+  - **`doctor` guardrails and roadmap planner:** `catenext doctor` checks architecture layer boundaries, file/class size (`400`/`200` lines by default), and `folder_map` ownership *drift* against personas; plus a multi-epic feature roadmap planner saved to `sync-board`.
 
-### Diubah
-- **Upgrade `schema_version: 2` (`config.yaml` & `init-answers.yaml`):** menaikkan `CONFIG_SCHEMA_VERSION` dan `INIT_ANSWERS_SCHEMA_VERSION` ke `2`. Pengguna yang memperbarui atau menjalankan `catenext sync --fix` / `catenext init` / `catenext start` otomatis ditingkatkan ke `schema_version: 2`, sementara file v1 tetap terbaca dengan aman.
+### Changed
+- **`schema_version: 2` upgrade (`config.yaml` and `init-answers.yaml`):** raises `CONFIG_SCHEMA_VERSION` and `INIT_ANSWERS_SCHEMA_VERSION` to `2`. Users who update or run `catenext sync --fix` / `catenext init` / `catenext start` are upgraded to `schema_version: 2` automatically, while v1 files are still read safely.
 
 ## [0.25.1] - 2026-12-01
 
-### Ditambahkan
-- **Tool MCP graf kode & pencarian terukur (`code_map`, `find_files`, `symbol_references`):**
-  - `code_map`: menggabungkan simbol, edge `imports`/`imported_by`, hitungan dampak, file test terkait, serta cuplikan kode dan dokumen dalam anggaran ukuran JSON (`max_bytes`, default `4096 B`).
-  - `find_files`: mencari file terindeks berdasarkan `prefix`, `pattern` glob, atau `extensions` lengkap dengan jumlah simbol dan penanda `is_test`.
-  - `symbol_references`: menelusuri definisi simbol serta edge referensi lintas file (`imports_symbol` dan `references`). Ketiga tool bersifat read-only dan tersedia di semua role (`orchestrator`: `30` / `34` dengan `--allow-crud`, `worker`: `17`, `reviewer`: `14`, tanpa `--role`: `35` / `39`).
-- **Skema SQLite v16 (`symbols_fts` & edge referensi simbol):** migrasi otomatis ke **skema v16** dengan tabel virtual FTS5 `symbols_fts` bertoken identifier (`camelCase`, `snake_case`, dan pemisahan angka + backfill otomatis), serta ekstraksi edge simbol bernama (`imports_symbol`, `references`) pada indeks dan micro-reindex TS/JS.
-- **Subcommand CLI `catenext graph`, `task brief`, dan filter `search`:**
-  - `catenext graph search|neighbors|impact|summary|map|files` dengan opsi `--compact` dan `--json`.
-  - `catenext task brief <task_id> [--json]` untuk menyusun brief delegasi siap-tempel (goal, scope, cuplikan graf, dan perintah verifikasi).
-  - Flag `--path <prefix>` dan `--compact` pada `catenext search`.
-- **Guardrail pemecahan task (`overrides.max_scope_files`):** opsi `overrides.max_scope_files` (`1–20` atau `null`) di `.catenext/config.yaml` untuk membatasi cakupan `scope_files` per task saat perencanaan, ditambah panduan rotasi sesi per fase/epic di `CATENEXT.md` dan `AGENTS.md`.
+### Added
+- **Bounded code graph and search MCP tools (`code_map`, `find_files`, `symbol_references`):**
+  - `code_map`: combines symbols, `imports`/`imported_by` edges, impact counts, related test files, and code and document snippets within a JSON size budget (`max_bytes`, default `4096 B`).
+  - `find_files`: finds indexed files by `prefix`, glob `pattern`, or `extensions`, with symbol counts and an `is_test` marker.
+  - `symbol_references`: traces symbol definitions and cross-file reference edges (`imports_symbol` and `references`). All three tools are read-only and available to all roles (`orchestrator`: `30` / `34` with `--allow-crud`, `worker`: `17`, `reviewer`: `14`, without `--role`: `35` / `39`).
+- **SQLite schema v16 (`symbols_fts` and symbol reference edges):** automatic migration to **schema v16** with an FTS5 virtual table `symbols_fts` using identifier tokenization (`camelCase`, `snake_case`, and digit splitting, with automatic backfill), plus named symbol edge extraction (`imports_symbol`, `references`) in TS/JS indexing and micro-reindex.
+- **CLI subcommands `catenext graph`, `task brief`, and `search` filters:**
+  - `catenext graph search|neighbors|impact|summary|map|files` with `--compact` and `--json` options.
+  - `catenext task brief <task_id> [--json]` to compose a ready-to-paste delegation brief (goal, scope, graph snippets, and verify command).
+  - `--path <prefix>` and `--compact` flags on `catenext search`.
+- **Task splitting guardrail (`overrides.max_scope_files`):** an `overrides.max_scope_files` option (`1–20` or `null`) in `.catenext/config.yaml` limits `scope_files` per task during planning, plus per-phase/epic session rotation guidance in `CATENEXT.md` and `AGENTS.md`.
 
-### Diubah
-- **Benchmark v0.25.1:** suite dev mengukur skema halaman pertama untuk role `reviewer` (566 estimasi token, bersama `worker` 587, `orchestrator` 701, dan tanpa role 5.752) serta latensi dan ukuran respons `code_map`, `find_files`, dan `symbol_references`. Benchmark repo lokal menghemat 93,8% estimasi token. Evaluasi A/B menghemat 62,25% pada fixture `small` dan 92,01% pada `medium`. Lihat [hasil dan batasan fixture](apps/cli/mirror/docs/BENCHMARKS.md).
-- **Auto-context pada `claim_task` (`include_context` default `true`):** `claim_task` dan `catenext claim` kini otomatis menyertakan `context_pack` (`<= 4,096 B`) berisi `repo_slice`, `epic_summary`, `sync_board_excerpt`, `doc_hints`, `test_files`, dan `graph_slice` dengan pemangkasan berprioritas serta fallback seed saat `scope_files` kosong.
-- **Auto micro-reindex sadar-git & kueri graf terukur:** kueri graf otomatis menjalankan micro-reindex inkremental untuk perubahan file kotor skala kecil, mendukung filter `direction` pada `graph_neighbors`, multi-seed `paths[]` dengan CTE rekursif pada `graph_impact`, dan mode pencocokan `symbol_search` (`exact`, `prefix`, `contains`, `fts`).
-- **Penyelarasan prompt, stub persona, dan izin Claude Code:** memperbarui `CATENEXT.md`, stub subagen ringkas (`<= 400` token), prompt `kickoff-brainstorm`, output `catenext claim`, serta aturan izin Claude Code (`18` allow + `12` ask pada `catenext`, `17` allow pada `catenext-worker`, dan `21` non-read-only tool di `disallowedTools` `.claude/agents/`). Jalankan `catenext sync --platform <id> --fix --yes` setelah upgrade agar penanda stub sinkron.
+### Changed
+- **Benchmark v0.25.1:** the dev suite measures the first-page schema for the `reviewer` role (566 estimated tokens, alongside `worker` 587, `orchestrator` 701, and no role 5,752) plus the latency and response size of `code_map`, `find_files`, and `symbol_references`. The local repo benchmark saves 93.8% of estimated tokens. A/B evaluation saves 62.25% on the `small` fixture and 92.01% on `medium`. See [results and fixture limitations](apps/cli/mirror/docs/BENCHMARKS.md).
+- **Auto-context on `claim_task` (`include_context` default `true`):** `claim_task` and `catenext claim` now automatically include a `context_pack` (`<= 4,096 B`) with `repo_slice`, `epic_summary`, `sync_board_excerpt`, `doc_hints`, `test_files`, and `graph_slice`, with prioritized trimming and a seed fallback when `scope_files` is empty.
+- **Git-aware auto micro-reindex and bounded graph queries:** graph queries automatically run an incremental micro-reindex for small sets of dirty files, support a `direction` filter on `graph_neighbors`, multi-seed `paths[]` with a recursive CTE on `graph_impact`, and `symbol_search` match modes (`exact`, `prefix`, `contains`, `fts`).
+- **Prompt, persona stub, and Claude Code permission alignment:** updates `CATENEXT.md`, the concise subagent stubs (`<= 400` tokens), the `kickoff-brainstorm` prompt, `catenext claim` output, and Claude Code permission rules (`18` allow + `12` ask on `catenext`, `17` allow on `catenext-worker`, and `21` non-read-only tools in `disallowedTools` in `.claude/agents/`). Run `catenext sync --platform <id> --fix --yes` after upgrading so stub markers stay in sync.
 
-### Diperbaiki & Keamanan
-- **Deduplikasi `graph_neighbors` & baseline benchmark:** menghilangkan duplikasi array `files` pada respons `graph_neighbors` satu path, mengekstrak path edge di `extractPaths` pada `catenext benchmark` agar baseline `graph_neighbors` memasukkan file yang ditunjuk edge graf.
-- **Hardening penyensoran output graf & pencegahan path traversal:** menyensor (`scrubText`) nama simbol, path, target referensi, slug/judul dokumen, `repo_slice`, dan cuplikan pada `symbol_search`, `symbol_references`, `find_files`, `code_map`, serta `claim_context`; menolak input traversal (`../` dan path di luar root) pada `find_files` dan `code_map`; serta membatasi kueri raw edge resolver import hanya pada edge level file.
+### Fixed & Security
+- **`graph_neighbors` deduplication and benchmark baseline:** removes duplicate `files` arrays in single-path `graph_neighbors` responses, and extracts edge paths in `extractPaths` in `catenext benchmark` so the `graph_neighbors` baseline includes files pointed to by graph edges.
+- **Graph output redaction hardening and path traversal prevention:** redacts (`scrubText`) symbol names, paths, reference targets, document slugs/titles, `repo_slice`, and snippets in `symbol_search`, `symbol_references`, `find_files`, `code_map`, and `claim_context`; rejects traversal input (`../` and paths outside the root) in `find_files` and `code_map`; and limits raw import resolver edge queries to file-level edges only.
 
 ## [0.25.0] - 2026-12-01
 
-### Ditambahkan
-- **Isolasi worktree per epic (`isolation.mode: "epic"`):**
-  - `catenext init` proyek baru kini default ke `isolation.mode: "epic"` (`max_worktrees: 2`), sementara konfigurasi lama tanpa `isolation` tetap memakai mode `task` (re-init tidak mengubah mode yang ada). Override satu claim dengan `catenext claim --isolation epic|task`.
-  - Checkout epic terkelola (`apps/cli/src/worktrees/epic.ts`) dan penyiapan dependensi berbasis hash lockfile (`apps/cli/src/worktrees/setup.ts`).
-  - Claim task pada mode epic memakai/membuat checkout epic lalu memarkirnya detached setelah `complete_handoff`; `catenext review approve` mengintegrasikan SHA handoff persis ke branch integrasi epic (bukan `main`).
-  - Pembersihan otomatis saat `cleanup.after: integrate` (menjalankan `verify.integrate` bila dikonfigurasi, menahan checkout bila verifikasi gagal, mempertahankan branch integrasi). `worktree status` dan `session_brief` melaporkan `kind` (`epic` / `task`).
-- **Setup berbasis agen, deteksi proyek & konteks repo (`init-answers.yaml`):**
-  - `catenext detect [--json]`: deteksi read-only untuk stack, perintah (array argv), kepemilikan folder (kedalaman `<= 3`), konvensi, dan indeks dokumen tanpa menulis file.
-  - `catenext prompt bootstrap [--lang <code>]`: mencetak prompt bootstrap agar agen bisa membantu setup awal sebelum MCP terpasang.
-  - Skema jawaban `.catenext/init-answers.yaml` (v1), `catenext init --answers <file> [--reconfigure <slice>]`, wizard TTY interaktif untuk konteks repo, dan `catenext context verify [--json]` untuk memverifikasi `project_context` terhadap repo.
-- **Edit & arsip section Markdown berversi (`save_document`):** dukungan parameter `section`, `section_content`, `archive`, dan `archive_section` pada tool MCP `save_document` agar pembaruan parsial dokumen seperti `sync-board` lebih hemat token.
+### Added
+- **Per-epic worktree isolation (`isolation.mode: "epic"`):**
+  - A new project's `catenext init` now defaults to `isolation.mode: "epic"` (`max_worktrees: 2`), while old configs without `isolation` keep `task` mode (re-init does not change an existing mode). Override a single claim with `catenext claim --isolation epic|task`.
+  - Managed epic checkouts (`apps/cli/src/worktrees/epic.ts`) and dependency setup based on the lockfile hash (`apps/cli/src/worktrees/setup.ts`).
+  - Task claims in epic mode use or create the epic checkout, then park it detached after `complete_handoff`; `catenext review approve` integrates the exact handoff SHA into the epic integration branch (not `main`).
+  - Automatic cleanup with `cleanup.after: integrate` (runs `verify.integrate` if configured, holds the checkout if verification fails, keeps the integration branch). `worktree status` and `session_brief` report `kind` (`epic` / `task`).
+- **Agent-driven setup, project detection, and repo context (`init-answers.yaml`):**
+  - `catenext detect [--json]`: read-only detection of stack, commands (argv arrays), folder ownership (depth `<= 3`), conventions, and the document index, without writing files.
+  - `catenext prompt bootstrap [--lang <code>]`: prints a bootstrap prompt so an agent can help with initial setup before MCP is installed.
+  - The `.catenext/init-answers.yaml` answer schema (v1), `catenext init --answers <file> [--reconfigure <slice>]`, an interactive TTY wizard for repo context, and `catenext context verify [--json]` to verify `project_context` against the repo.
+- **Versioned Markdown section edit and archive (`save_document`):** support for the `section`, `section_content`, `archive`, and `archive_section` parameters on the `save_document` MCP tool so partial updates of documents such as `sync-board` use fewer tokens.
 
-### Diubah
-- **Prompt hemat-token (`AGENTS.md` & stub persona):** saat `project_context` terkonfirmasi, L1 `AGENTS.md` menampilkan blok ringkas `Repo context` dan stub persona terkonfirmasi (`implementer` / `reviewer` / `read-verify`) dirender ringkas (`<= 400` token); stub legacy yang belum terkonfirmasi tetap utuh secara byte.
-- **MCP kompak (`tools/list` & `session_brief`):** `tools/list` per role dipaginasi menggunakan cursor sesuai anggaran halaman (`4096 B` orchestrator, `2560 B` worker/reviewer; set `CATENEXT_MCP_COMPACT=0` untuk katalog penuh legacy), dan `session_brief` diringkas ke kartu persetujuan tunggal.
-- **Dokumentasi CLI & mirror npm:** `apps/cli/mirror/README.md`, `apps/cli/mirror/docs/WORKFLOW.md`, `apps/cli/mirror/docs/BENCHMARKS.md`, `apps/cli/mirror/docs/UPGRADE.md`, dan `apps/cli/mirror/docs/REFERENCE.md` disusun dalam bahasa Inggris yang ramah pemula untuk alur `v0.25.0`, bukti benchmark penghematan token/kecepatan, dan panduan upgrade dari versi sebelumnya, serta penyelarasan `README.md` dan bantuan `catenext search --source`.
+### Changed
+- **Token-saving prompts (`AGENTS.md` and persona stubs):** when `project_context` is confirmed, L1 `AGENTS.md` shows a concise `Repo context` block and confirmed persona stubs (`implementer` / `reviewer` / `read-verify`) are rendered concisely (`<= 400` tokens); unconfirmed legacy stubs stay byte-identical.
+- **Compact MCP (`tools/list` and `session_brief`):** per-role `tools/list` is paginated with a cursor according to the page budget (`4096 B` orchestrator, `2560 B` worker/reviewer; set `CATENEXT_MCP_COMPACT=0` for the full legacy catalog), and `session_brief` is condensed to single approval cards.
+- **CLI and npm mirror documentation:** `apps/cli/mirror/README.md`, `apps/cli/mirror/docs/WORKFLOW.md`, `apps/cli/mirror/docs/BENCHMARKS.md`, `apps/cli/mirror/docs/UPGRADE.md`, and `apps/cli/mirror/docs/REFERENCE.md` are written in beginner-friendly English for the `v0.25.0` flow, token/speed benchmark evidence, and upgrade guidance from earlier versions, plus alignment of `README.md` and the `catenext search --source` help.
 
-### Diperbaiki & Keamanan
-- **Hardening isolasi epic (F1–F7):** allowlist env untuk setup dan `verify.integrate` (termasuk `NO_PROXY`, `no_proxy`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, serta penyaringan `GIT_*` case-insensitive dan variabel bertipe secret), pin tip branch integrasi (`integration_moved` / `integration_drift` / `integration_conflict` + recovery hints), menolak merge driver, `core.fsmonitor=false` di helper git, cache hint `session_brief` per-call, peringatan non-fatal `--create-worktree` pada mode epic, serta peringatan stderr bila `files_modified` melebihi 15 entri.
+### Fixed & Security
+- **Epic isolation hardening (F1–F7):** an env allowlist for setup and `verify.integrate` (including `NO_PROXY`, `no_proxy`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, plus case-insensitive `GIT_*` filtering and secret-typed variables), pinning of the integration branch tip (`integration_moved` / `integration_drift` / `integration_conflict` + recovery hints), rejection of merge drivers, `core.fsmonitor=false` in the git helper, a per-call `session_brief` hint cache, a non-fatal `--create-worktree` warning in epic mode, and a stderr warning when `files_modified` exceeds 15 entries.
 
 ## [0.24.1] - 2026-11-30
 
 ### BREAKING
-- **`catenext approve` dihapus** (termasuk `--watch` dan `--bell`, serta tombol antrean a/r/s/v/q). Perintah dari 0.23.0/0.24.0 itu tidak ada lagi; skrip yang memanggilnya harus diganti `catenext task|review approve <id> --if-snapshot <hex>`. (96a93431)
-- **Stub persona dan orkestrator berubah (semua platform):** hash isi stub Claude Code ikut berubah dan `catenext verify` melaporkan drift sampai Anda menjalankan `catenext sync --platform claude-code --fix --yes` (untuk platform lain: `catenext sync --platform <id> --fix --yes`). (9516635e, 5bc1791f)
+- **`catenext approve` is removed** (including `--watch` and `--bell`, and the a/r/s/v/q queue keys). That command from 0.23.0/0.24.0 no longer exists; scripts that call it must switch to `catenext task|review approve <id> --if-snapshot <hex>`. (96a93431)
+- **Persona and orchestrator stubs changed (all platforms):** the Claude Code stub content hash changes too, and `catenext verify` reports drift until you run `catenext sync --platform claude-code --fix --yes` (for other platforms: `catenext sync --platform <id> --fix --yes`). (9516635e, 5bc1791f)
 
-### Diubah
-- **Persetujuan hanya lewat alur chat `1/2/3`** (1 approve / 2 revise / 3 next): orkestrator menjalankan `catenext task|review approve <id> --if-snapshot <hex> --json` hanya pada balasan eksplisit manusia `1`/approve untuk kartu itu; `2` dan `3` tidak pernah menyetujui. Stub, prompt boot, seed skill, instruksi MCP, dan `approval_hint` di `session_brief` memakai kalimat yang sama. (96a93431, 9516635e, 6c3952e)
-- **`catenext task|review approve --if-snapshot` langsung dijalankan tanpa prompt `[y/N]`** (`--yes` hanya no-op); `--if-snapshot` tetap wajib dan snapshot diperiksa ulang di dalam transaksi. Gerbang terminal manusia hanya tersisa untuk `catenext approval mode` dan `catenext unlock`. (96a93431)
-- **Aturan `Bash(catenext task approve *)` dan `Bash(catenext review approve *)` kembali di `permissions.ask`** (lokal dan `.claude/settings.json` bersama). (ea6a93a, 4f00039)
-- **Prompt MCP menoleransi argumen slash-command yang terpecah per spasi** (tidak lagi gagal validasi; catatan pemecahan ditampilkan satu baris). (755d7db, 597e08f)
-- **Titik masuk sesi:** `CATENEXT.md` dibuka dengan MANDATORY FIRST STEP (baca `AGENTS.md` penuh; peran orkestrator, persona subagen dikecualikan); setiap file entri platform menyatakan urutan wajib `CATENEXT.md` lalu `AGENTS.md`, dan `CLAUDE.md` Claude Code menambah impor `@CATENEXT.md` / `@AGENTS.md`. (5bc1791f)
-- README, mirror README, dan STATUS diselaraskan dengan alur ini.
-- **Risiko residual:** persetujuan kini bergantung pada orkestrator yang menaati balasan eksplisit manusia dan pada aturan `ask` host, bukan pada gerbang terminal. Jangan jalankan orkestrator dalam mode izin auto/bypass.
+### Changed
+- **Approval only through the chat `1/2/3` flow** (1 approve / 2 revise / 3 next): the orchestrator runs `catenext task|review approve <id> --if-snapshot <hex> --json` only on an explicit human `1`/approve reply for that card; `2` and `3` never approve. Stubs, boot prompts, seed skills, MCP instructions, and `approval_hint` in `session_brief` use the same wording. (96a93431, 9516635e, 6c3952e)
+- **`catenext task|review approve --if-snapshot` runs immediately without a `[y/N]` prompt** (`--yes` is only a no-op); `--if-snapshot` is still required and the snapshot is rechecked inside the transaction. The human terminal gate remains only for `catenext approval mode` and `catenext unlock`. (96a93431)
+- **The `Bash(catenext task approve *)` and `Bash(catenext review approve *)` rules are back in `permissions.ask`** (local and shared `.claude/settings.json`). (ea6a93a, 4f00039)
+- **MCP prompts tolerate slash-command arguments split on spaces** (no longer fail validation; a one-line splitting note is shown). (755d7db, 597e08f)
+- **Session entry point:** `CATENEXT.md` opens with a MANDATORY FIRST STEP (read `AGENTS.md` in full; orchestrator role, persona subagents excepted); every platform entry file states the mandatory order `CATENEXT.md` then `AGENTS.md`, and Claude Code's `CLAUDE.md` adds `@CATENEXT.md` / `@AGENTS.md` imports. (5bc1791f)
+- README, mirror README, and STATUS are aligned with this flow.
+- **Residual risk:** approval now depends on the orchestrator honoring explicit human replies and on the host's `ask` rules, not on a terminal gate. Do not run the orchestrator in auto/bypass permission mode.
 
-### Diubah
-- **`request_approval`:** hasil `declined`/`cancelled` kini memuat `response_ms`; bila klien menjawab < 1000 ms, `message` statis menandainya mungkin otomatis (bukan keputusan manusia) dan mengarahkan ke balasan `1/2/3` di chat. Hanya petunjuk tambahan; tidak mengubah status atau gerbang.
+### Changed
+- **`request_approval`:** `declined`/`cancelled` results now include `response_ms`; if the client answers in < 1000 ms, a static `message` marks it as possibly automatic (not a human decision) and points to the `1/2/3` reply in chat. This is only an extra hint; it does not change status or the gate.
 
 ## [0.24.0] - 2026-11-30
 
-### Ditambahkan
-- **`manage_task release_stale` + `catenext release <id> --stale [--yes] [--json]`:** orkestrator/manusia melepas lease sesi mati (kedaluwarsa atau worktree hilang) tanpa token; wajib `expected_lease_expires_at`. `session_brief` menandai lease stale (`lease_state`, `lease_expires_at`, `stale_lease_task_ids`).
-- **Peringatan base worktree pada claim:** `claim_task` / `catenext claim` memberi peringatan non-fatal (`warnings` + `warning_details`, kode `worktree_base_behind_default`) bila base worktree tertinggal dari branch default lokal; mode teks mencetaknya ke stderr sekali; claim tidak pernah diblokir.
-- **`catenext worktree status --planned [--json]`** dan MCP `worktree_status {planned}`: deteksi overlap `scope_files` terencana (TODO/REVISION_REQUESTED/IN_PROGRESS, termasuk glob-vs-glob); satu hint baru di `session_brief`.
-- **`catenext board --task <id> --json`** dan `get_project_board` dengan `task_id` menyertakan handoff lengkap (notes, files_modified, branch, commit, verification).
-- **Persetujuan chat opt-in via MCP elicitation (`approval.mode: "chat"`, default `"terminal"`):**
-  - Perintah `catenext approval mode [terminal|chat]` (mengubah mode wajib dari terminal manusia; menolak host agen, non-TTY, dan `tmux`/`screen`/`zellij`) untuk mengatur `approval.mode` di `.catenext/config.yaml`.
-  - Tool MCP `request_approval` khusus `orchestrator` (masuk `permissions.ask`, diblokir di subagen) yang mengirim `elicitation/create` (`mode: "form"`) dengan pilihan `approve` / `revise` / `skip` dan `feedback` opsional, memeriksa ulang `ifSnapshot` di dalam transaksi SQLite, serta mencatat audit `task_events` (`actor: "human"`, `detail.via: "elicitation"`, `client_name`, `client_version`).
-  - Peringatan `approval.chat_mode` pada `catenext doctor` dan `catenext verify` saat `approval.mode: "chat"` aktif, serta pembaruan instruksi orkestrator (`SERVER_INSTRUCTIONS`, `packages/shared/src/orchestrator.ts`, stub platform, dan skill `human-approval-flow`).
-  - Suite uji unit dan E2E stdio MCP (`apps/cli/src/commands/approval-mode.test.ts`, `apps/cli/src/mcp/elicitation.test.ts`, `apps/cli/src/cli/cli-chat-approval-stdio.test.ts`).
-- **`session_brief` mengelompokkan kartu persetujuan per epic:** setiap kartu membawa `epic_id`; field baru `approvals_by_epic` (`epic_id`, `epic_title`, jumlah `draft`/`needs_review`, maks. 10 epic, menghitung semua kartu pending); kartu NEEDS_REVIEW kini memuat `files_modified_count` dan `notes_excerpt` (disensor, maks. 80 karakter). Urutan: per epic, DRAFT sebelum NEEDS_REVIEW; batas tampilan 5+5 tetap.
-- **`catenext task update`:** flag `--scope-files <paths...>`, `--verify <cmd>`, `--doc-refs <refs...>` untuk mengganti, serta `--clear-scope-files`, `--clear-verify`, `--clear-doc-refs` untuk mengosongkan (flag clear + set yang sama ditolak). MCP `update_task` menerima `verify_command: null`.
-### Diubah
-- Claim mode worktree tidak lagi ditolak `repo_busy` oleh lease non-worktree (mis. claim read-only); dua claim non-worktree tetap saling mengunci.
-- Branch yang sudah di-merge ke branch default lokal tidak lagi dihitung sebagai overlap worktree.
-- Stub persona dan blok orkestrator melarang `git stash` (dipakai bersama semua worktree). Jalankan `catenext sync --platform claude-code --fix --yes` setelah upgrade (hash isi stub berubah).
-- Persona read/verify (reviewer, scribe, docs, architect) boleh claim tanpa worktree meski ada reservasi branch, layout monorepo, atau lease worktree aktif milik task lain; dua claim tanpa worktree di repo yang sama tetap ditolak `repo_busy`. Persona penulis tidak berubah.
-### Diperbaiki
-- `review_pull_request` aksi `refresh` membaca handoff walau catatan review belum ada (tidak lagi gagal "Review tidak ditemukan di repo ini."); review sintetis memakai branch default repo via git absolut.
-- Peringatan base worktree pada claim, baris worktree di `session_brief`, dan ask lease stale kini menyensor secret pada nama branch, path, dan alias.
+### Added
+- **`manage_task release_stale` + `catenext release <id> --stale [--yes] [--json]`:** the orchestrator/human releases a dead session's lease (expired or worktree missing) without a token; `expected_lease_expires_at` is required. `session_brief` flags stale leases (`lease_state`, `lease_expires_at`, `stale_lease_task_ids`).
+- **Worktree base warning on claim:** `claim_task` / `catenext claim` give a non-fatal warning (`warnings` + `warning_details`, code `worktree_base_behind_default`) when the worktree base is behind the local default branch; text mode prints it to stderr once; claims are never blocked.
+- **`catenext worktree status --planned [--json]`** and MCP `worktree_status {planned}`: detect overlap in planned `scope_files` (TODO/REVISION_REQUESTED/IN_PROGRESS, including glob-vs-glob); one new hint in `session_brief`.
+- **`catenext board --task <id> --json`** and `get_project_board` with `task_id` include the full handoff (notes, files_modified, branch, commit, verification).
+- **Opt-in chat approval via MCP elicitation (`approval.mode: "chat"`, default `"terminal"`):**
+  - The `catenext approval mode [terminal|chat]` command (changing the mode requires a human terminal; it rejects agent hosts, non-TTY, and `tmux`/`screen`/`zellij`) sets `approval.mode` in `.catenext/config.yaml`.
+  - An `orchestrator`-only MCP tool `request_approval` (in `permissions.ask`, blocked in subagents) that sends `elicitation/create` (`mode: "form"`) with `approve` / `revise` / `skip` choices and optional `feedback`, rechecks `ifSnapshot` inside the SQLite transaction, and records a `task_events` audit (`actor: "human"`, `detail.via: "elicitation"`, `client_name`, `client_version`).
+  - An `approval.chat_mode` warning in `catenext doctor` and `catenext verify` when `approval.mode: "chat"` is active, plus updated orchestrator instructions (`SERVER_INSTRUCTIONS`, `packages/shared/src/orchestrator.ts`, platform stubs, and the `human-approval-flow` skill).
+  - Unit and E2E stdio MCP test suites (`apps/cli/src/commands/approval-mode.test.ts`, `apps/cli/src/mcp/elicitation.test.ts`, `apps/cli/src/cli/cli-chat-approval-stdio.test.ts`).
+- **`session_brief` groups approval cards by epic:** each card carries `epic_id`; a new `approvals_by_epic` field (`epic_id`, `epic_title`, `draft`/`needs_review` counts, max 10 epics, counting all pending cards); NEEDS_REVIEW cards now include `files_modified_count` and `notes_excerpt` (redacted, max 80 characters). Order: by epic, DRAFT before NEEDS_REVIEW; the 5+5 display limit is unchanged.
+- **`catenext task update`:** `--scope-files <paths...>`, `--verify <cmd>`, `--doc-refs <refs...>` flags to replace values, and `--clear-scope-files`, `--clear-verify`, `--clear-doc-refs` to clear them (combining clear and set for the same field is rejected). MCP `update_task` accepts `verify_command: null`.
+### Changed
+- Worktree-mode claims are no longer rejected with `repo_busy` by non-worktree leases (e.g. read-only claims); two non-worktree claims still lock each other.
+- Branches already merged into the local default branch no longer count as worktree overlap.
+- Persona stubs and the orchestrator block forbid `git stash` (shared across all worktrees). Run `catenext sync --platform claude-code --fix --yes` after upgrading (the stub content hash changes).
+- Read/verify personas (reviewer, scribe, docs, architect) may claim without a worktree even with a branch reservation, a monorepo layout, or an active worktree lease held by another task; two worktree-less claims in the same repo are still rejected with `repo_busy`. Writer personas are unchanged.
+### Fixed
+- The `review_pull_request` `refresh` action reads the handoff even when no review note exists yet (it no longer fails with "Review tidak ditemukan di repo ini.", i.e. "Review not found in this repo."); synthetic reviews use the repo's default branch via absolute git.
+- The worktree base warning on claim, the worktree line in `session_brief`, and the stale-lease ask now redact secrets in branch names, paths, and aliases.
 
 ## [0.23.0] - 2026-11-30
 
 ### BREAKING
-- **Node.js minimal 22.16.0** (sebelumnya 22.12.0): `node:sqlite` `DatabaseSync.isTransaction`, yang dipakai migrasi skema dan FTS, baru ada di Node 22.16. Di Node 22.12–22.15 setiap pembukaan state gagal dengan `corrupt_state` (`cannot start a transaction within a transaction`). `engines`, README, dan pointer `CATENEXT.md` diperbarui.
-- **`catenext sync` / `catenext init` butuh konfirmasi:** tanpa `--yes`, terminal (TTY) menampilkan rencana lalu bertanya `[y/N]`; stdin non-TTY (CI, skrip, agen) **tidak menulis apa pun dan keluar dengan kode 1**. Tambahkan `--yes` pada skrip/CI yang memanggil `sync`/`init` tanpa `--dry-run`.
-- **`catenext verify` memeriksa drift stub Claude Code (`stubs.claude.drift`):** stub tanpa penanda versi, dengan versi berbeda dari CLI, hash isi yang tidak cocok (diedit manual), atau `name`/`description`/`model` salah kini membuat verify gagal. Perbaiki dengan `catenext sync --platform claude-code --fix --yes`; setelah setiap upgrade CLI, jalankan ulang `sync --fix`.
-- **Stub orkestrator (semua platform):** teks lama `1) approve 2) revise 3) next` / `approve / revise / next` diganti alur antrean terminal (ringkas kartu read-only, arahkan manusia ke `catenext approve [--watch]`, fallback `catenext task|review approve <uuid> --if-snapshot <hex>` untuk CLI lama). Snapshot beku di `stubs-platforms.test.ts` diperbarui sengaja; hash isi pada penanda versi stub Claude Code ikut berubah.
-- **Alur approval baru (antrean terminal):** orkestrator tidak lagi meminta balasan `1/2/3` di chat; ia hanya memberi tahu dan menunjuk manusia ke `catenext approve` / `approve --watch` di terminal sendiri. Aturan `permissions.ask` `Bash(catenext task approve *)` dan `Bash(catenext review approve *)` dihapus dari `.claude/settings.json` dan `.claude/settings.local.json` yang dihasilkan (dipangkas oleh `catenext sync --platform claude-code --fix`). Diperbarui: blok orkestrator, skill `human-approval-flow`, mirror README, STATUS. Catatan: `catenext approve` tersedia mulai 0.23.0 (tidak ada di 0.22.0); `catenext task|review approve <id> --if-snapshot <hash>` tetap ada dan hanya jalan dari terminal manusia.
-- **Dokumen approve hanya untuk terminal manusia:** orkestrator tidak lagi menjalankan `catenext task|review approve` lewat Bash atau mengandalkan `permissions.ask`. Perintah approve ditampilkan untuk dijalankan manusia di aplikasi terminal sendiri (Terminal.app/iTerm), lalu jawab `y` pada prompt `[y/N]`; agen dan stdin non-TTY ditolak dengan `approval_requires_human`. Diperbarui: blok orkestrator, instruksi MCP, skill `human-approval-flow`, matriks izin default, mirror README, dan STATUS. Entri 0.22.0 tentang jalur non-TTY digantikan kebijakan ini. Batasan: setelan `~/.claude` dan mode bypass saat sesi dimulai tidak terdeteksi; di Windows gerbang juga membaca process table (CIM `Win32_Process`) dan menolak (fail-closed) bila tabel tak terbaca.
-- **Gerbang approve juga menolak tmux/screen/zellij dan panel desktop Claude:** `$TMUX`, `$STY`, `$ZELLIJ`, atau proses induk tmux/screen/zellij (juga setelah `env -u TMUX`) ditolak dengan `approval_requires_human`, karena proses lain milik user yang sama bisa mengetik ke pane atau membaca kartunya.
-- **`--mcp-command` diambil apa adanya + `--mcp-arg` baru:** `catenext init --mcp-command` kini satu program yang dipakai verbatim (spasi di path dipertahankan, tidak ada pemecahan whitespace, tanpa shell). Argumen diberikan lewat flag `--mcp-arg` yang bisa diulang. String lama bergaya `"prog arg"` ditolak dengan contoh, kecuali seluruh nilainya adalah file yang ada. Migrasi: `--mcp-command "node path/to/x.js"` menjadi `--mcp-command node --mcp-arg path/to/x.js`.
-- **Root UNC/device ditolak:** `manage_roots` menolak root `\\?\`, `\\.\`, `\\host\share`, `\\wsl$` dan WebDAV sebelum memanggil fs apa pun, di semua OS; di POSIX root yang diawali `//` atau `/??/` juga ditolak. Di Windows nama device DOS reserved (NUL/CON/COMn/LPTn) ditolak. Batasan: drive letter terpetakan ke share SMB dan root lama yang sudah tersimpan di DB tidak divalidasi ulang.
-- **Launcher MCP `.cmd`/`.bat` ditolak:** launcher MCP berekstensi `.cmd`/`.bat` (dan, di Windows, shim `npx`/`npm`/`pnpm`/`yarn`/`catenext` polos) ditolak dengan `McpConfigError`; pakai `--mcp-command node --mcp-arg <script>`.
-- **Hash isi stub berubah lagi (bagian `## Tool hygiene`):** setelah upgrade jalankan `catenext sync --platform claude-code --fix --yes` (menggabung langkah `sync --fix` di atas; satu kali cukup).
+- **Node.js 22.16.0 minimum** (previously 22.12.0): `node:sqlite` `DatabaseSync.isTransaction`, used by schema and FTS migrations, only exists in Node 22.16. On Node 22.12–22.15 every state open fails with `corrupt_state` (`cannot start a transaction within a transaction`). `engines`, README, and the `CATENEXT.md` pointer are updated.
+- **`catenext sync` / `catenext init` require confirmation:** without `--yes`, a terminal (TTY) shows the plan and then asks `[y/N]`; non-TTY stdin (CI, scripts, agents) **writes nothing and exits with code 1**. Add `--yes` to scripts/CI that call `sync`/`init` without `--dry-run`.
+- **`catenext verify` checks Claude Code stub drift (`stubs.claude.drift`):** stubs without a version marker, with a version different from the CLI, with a mismatched content hash (hand-edited), or with a wrong `name`/`description`/`model` now fail verify. Fix with `catenext sync --platform claude-code --fix --yes`; after every CLI upgrade, rerun `sync --fix`.
+- **Orchestrator stub (all platforms):** the old text `1) approve 2) revise 3) next` / `approve / revise / next` is replaced by the terminal queue flow (summarize the card read-only, point the human to `catenext approve [--watch]`, fall back to `catenext task|review approve <uuid> --if-snapshot <hex>` for older CLIs). The frozen snapshot in `stubs-platforms.test.ts` is intentionally updated; the content hash in the Claude Code stub version marker changes too.
+- **New approval flow (terminal queue):** the orchestrator no longer asks for a `1/2/3` reply in chat; it only notifies and points the human to `catenext approve` / `approve --watch` in their own terminal. The `permissions.ask` rules `Bash(catenext task approve *)` and `Bash(catenext review approve *)` are removed from the generated `.claude/settings.json` and `.claude/settings.local.json` (pruned by `catenext sync --platform claude-code --fix`). Updated: the orchestrator block, the `human-approval-flow` skill, the mirror README, STATUS. Note: `catenext approve` is available from 0.23.0 (it does not exist in 0.22.0); `catenext task|review approve <id> --if-snapshot <hash>` still exists and only runs from a human terminal.
+- **Approve documented as human-terminal only:** the orchestrator no longer runs `catenext task|review approve` through Bash or relies on `permissions.ask`. The approve command is shown for the human to run in their own terminal app (Terminal.app/iTerm), then answer `y` at the `[y/N]` prompt; agents and non-TTY stdin are rejected with `approval_requires_human`. Updated: the orchestrator block, MCP instructions, the `human-approval-flow` skill, the default permission matrix, the mirror README, and STATUS. The 0.22.0 entry about the non-TTY path is superseded by this policy. Limitations: `~/.claude` settings and bypass mode at session start are not detected; on Windows the gate also reads the process table (CIM `Win32_Process`) and refuses (fail-closed) when the table cannot be read.
+- **The approve gate also rejects tmux/screen/zellij and the Claude desktop panel:** `$TMUX`, `$STY`, `$ZELLIJ`, or a tmux/screen/zellij parent process (also after `env -u TMUX`) are rejected with `approval_requires_human`, because other processes owned by the same user could type into the pane or read its cards.
+- **`--mcp-command` is taken as-is + new `--mcp-arg`:** `catenext init --mcp-command` is now a single program used verbatim (spaces in the path are kept, no whitespace splitting, no shell). Arguments are passed with the repeatable `--mcp-arg` flag. Old `"prog arg"`-style strings are rejected with an example, unless the whole value is an existing file. Migration: `--mcp-command "node path/to/x.js"` becomes `--mcp-command node --mcp-arg path/to/x.js`.
+- **UNC/device roots rejected:** `manage_roots` rejects `\\?\`, `\\.\`, `\\host\share`, `\\wsl$` and WebDAV roots before any fs call, on all OSes; on POSIX, roots starting with `//` or `/??/` are also rejected. On Windows, reserved DOS device names (NUL/CON/COMn/LPTn) are rejected. Limitations: drive letters mapped to SMB shares and old roots already stored in the DB are not revalidated.
+- **`.cmd`/`.bat` MCP launchers rejected:** MCP launchers with a `.cmd`/`.bat` extension (and, on Windows, bare `npx`/`npm`/`pnpm`/`yarn`/`catenext` shims) are rejected with `McpConfigError`; use `--mcp-command node --mcp-arg <script>`.
+- **Stub content hash changes again (`## Tool hygiene` section):** after upgrading, run `catenext sync --platform claude-code --fix --yes` (this combines with the `sync --fix` step above; once is enough).
 
-### Ditambahkan
-- **`catenext approve`:** antrean interaktif semua kartu yang menunggu (DRAFT dan NEEDS_REVIEW) dengan tombol `a` approve, `r` revise, `s` skip, `v` lihat detail, `q` keluar; kartu di-render ulang bila snapshot berubah. **`catenext approve --watch`** memperbarui antrean secara live (polling) dan keluar dengan `q`/Ctrl-C. Hanya dari terminal manusia.
-- **`session_brief`:** field `pending_approvals_total` (jumlah tanpa batas) dan `approval_hint`; kartu approval kini hanya informasi.
-- **Rencana drift setup (`apps/cli/src/init/drift.ts`):** `sync --dry-run` dan `init --dry-run` menampilkan daftar per file (`+` tambah, `~` ubah, `-` pensiun, `!` milik user, tidak disentuh) beserta diff lengkap untuk setiap file; perubahan yang butuh `--fix` ditampilkan terpisah. Header "Setup lama terdeteksi" muncul bila stub membawa penanda versi lama.
-- **`--json` untuk `sync` dan `init`:** satu laporan dengan `ok`, `applied`, `dry_run`, `files` (path POSIX di semua OS), `findings`, `skipped`, `next_steps`.
-- **Penanda versi stub Claude Code:** stub persona membawa `<!-- catenext:version X body:<sha256-12> -->` (orkestrator hanya versi); frontmatter selalu menulis `model:` (`inherit` bila kosong).
-- **`claim_task` dengan `create_worktree`:** membuat worktree terkelola dan mengembalikan path-nya.
-- **Windows: `catenext unlock`:** perintah (hanya dari terminal manusia) untuk menghapus lock state milik proses yang sudah tidak berjalan; tidak pernah menghapus lock milik pemilik hidup yang terverifikasi.
-- **`state_busy` lebih informatif:** menampilkan pemilik lock (PID, umur, identitas); `doctor` melaporkan detail lock dan diagnostik win32.
-- **CI/docs Windows:** job Windows di `windows-latest` (`check` dan `macOS` di self-hosted), runbook `docs/windows-runner.md`, dan catatan Windows di README.
+### Added
+- **`catenext approve`:** an interactive queue of all pending cards (DRAFT and NEEDS_REVIEW) with keys `a` approve, `r` revise, `s` skip, `v` view details, `q` quit; cards are re-rendered when the snapshot changes. **`catenext approve --watch`** updates the queue live (polling) and exits with `q`/Ctrl-C. Human terminal only.
+- **`session_brief`:** a `pending_approvals_total` field (uncapped count) and `approval_hint`; approval cards are now informational only.
+- **Setup drift plan (`apps/cli/src/init/drift.ts`):** `sync --dry-run` and `init --dry-run` show a per-file list (`+` add, `~` change, `-` retire, `!` user-owned, untouched) with a full diff for each file; changes that need `--fix` are shown separately. An "Old setup detected" header ("Setup lama terdeteksi") appears when a stub carries an old version marker.
+- **`--json` for `sync` and `init`:** one report with `ok`, `applied`, `dry_run`, `files` (POSIX paths on all OSes), `findings`, `skipped`, `next_steps`.
+- **Claude Code stub version marker:** persona stubs carry `<!-- catenext:version X body:<sha256-12> -->` (the orchestrator only the version); frontmatter always writes `model:` (`inherit` when empty).
+- **`claim_task` with `create_worktree`:** creates a managed worktree and returns its path.
+- **Windows: `catenext unlock`:** a command (human terminal only) to remove a state lock owned by a process that is no longer running; it never removes a lock owned by a verified live owner.
+- **More informative `state_busy`:** shows the lock owner (PID, age, identity); `doctor` reports lock details and win32 diagnostics.
+- **Windows CI/docs:** a Windows job on `windows-latest` (`check` and `macOS` on self-hosted), the `docs/windows-runner.md` runbook, and Windows notes in the README.
 
-### Diubah
-- **Apply setup atomic:** `sync` menerapkan MCP, settings, gitignore, stub, dan pointer dalam satu transaksi; file disiapkan di file sementara lalu di-rename, dan file yang sudah terganti dikembalikan bila langkah berikutnya gagal. Pada `init`, stub agent masih ditulis di transaksi kedua setelah seed DB.
-- **`sync --fix` menambahkan `--platform <id>`** yang hilang pada entry MCP `catenext`/`catenext-worker` (arg lain dan server milik user tidak disentuh); `verify` memberi peringatan (exit 0) untuk entry tanpa `--platform`.
-- **Stub persona (semua platform): bagian `## Tool hygiene`:** subagen diminta mencari kode dengan tool pencarian host jika tersedia, jika tidak memakai grep/rg lewat shell (tidak mengasumsikan tool yang tak ada di daftarnya), dan di worktree terisolasi menjalankan git sebagai perintah tunggal polos dari root worktree (tanpa `cd`, `-C`, atau rantai perintah) agar tidak ditolak guardrail host. Snapshot beku `stubs-platforms.test.ts` diperbarui sengaja; hash isi pada penanda versi stub Claude Code berubah.
-- **Keamanan: git/rg dipanggil via path absolut:** semua spawn git/rg (epic-run, diff review, merge dry-run, fallback CLI, revisi skill, doctor) memakai binary absolut dari PATH (tidak pernah cwd/repo, tanpa `.cmd`/`.bat` di Windows); `doctor` menampilkan path git/rg yang dipakai. Scrubber kini juga menyamarkan Azure AccountKey/SharedAccessKey, SAS `sig=`, `cmdkey /pass:`, dan password `net use`.
-- **Keamanan (Windows): state file owner-only:** file state (DB SQLite, backup, staging restore) yang dibuat catenext mendapat ACL owner-only; `verify`/`doctor` memberi peringatan bila file/direktori state memberi akses melebihi user/SYSTEM/Administrators dan mencetak perbaikan `icacls`.
-- **Keamanan (Windows): gerbang approve:** host agen dideteksi lewat process table (CIM `Win32_Process`) dengan fail-closed bila tabel tak terbaca.
-- **Windows: retry terbatas untuk rename/rm/unlink** saat file terkunci (EPERM/EBUSY/EACCES/ENOTEMPTY); kegagalan rollback repo-files kini muncul sebagai `RollbackError` yang menyebut file terkait.
-- **Windows: lock DB** mencatat waktu pembuatan proses pemilik sehingga PID yang dipakai ulang tidak menahan lock basi; bila proses tak bisa diperiksa, lock dipertahankan.
-- **Windows: `approve --watch`** berjalan di konsol Windows (CR sebagai Enter, tanpa raw mode); glyph ASCII di konsol lama, override `CATENEXT_ASCII=1/0`.
-- **Windows: `worktree list`** memakai porcelain `-z`.
-- **Model path bersama (`core/paths.ts`):** perbandingan path aman terhadap case dan nama 8.3 di Windows; deteksi overlap scope di brief tidak peka huruf besar-kecil di Windows (POSIX tetap peka).
+### Changed
+- **Atomic setup apply:** `sync` applies MCP, settings, gitignore, stubs, and pointers in one transaction; files are staged in temporary files and then renamed, and already-replaced files are restored if a later step fails. In `init`, agent stubs are still written in a second transaction after the DB seed.
+- **`sync --fix` adds a missing `--platform <id>`** to `catenext`/`catenext-worker` MCP entries (other args and user-owned servers are untouched); `verify` warns (exit 0) for entries without `--platform`.
+- **Persona stubs (all platforms): `## Tool hygiene` section:** subagents are asked to search code with the host's search tool when available, otherwise with grep/rg through the shell (not assuming tools missing from their list), and in an isolated worktree to run git as a single plain command from the worktree root (no `cd`, `-C`, or command chains) so host guardrails do not reject it. The frozen snapshot in `stubs-platforms.test.ts` is intentionally updated; the content hash in the Claude Code stub version marker changes.
+- **Security: git/rg are invoked via absolute paths:** every git/rg spawn (epic-run, review diff, merge dry-run, CLI fallback, skill revisions, doctor) uses the absolute binary from PATH (never cwd/repo, no `.cmd`/`.bat` on Windows); `doctor` shows the git/rg paths used. The scrubber now also masks Azure AccountKey/SharedAccessKey, SAS `sig=`, `cmdkey /pass:`, and `net use` passwords.
+- **Security (Windows): owner-only state files:** state files (SQLite DB, backups, restore staging) created by catenext get an owner-only ACL; `verify`/`doctor` warn when a state file/directory grants access beyond user/SYSTEM/Administrators and print an `icacls` fix.
+- **Security (Windows): approve gate:** agent hosts are detected via the process table (CIM `Win32_Process`), fail-closed when the table cannot be read.
+- **Windows: bounded retries for rename/rm/unlink** when a file is locked (EPERM/EBUSY/EACCES/ENOTEMPTY); repo-files rollback failures now surface as a `RollbackError` naming the affected file.
+- **Windows: the DB lock** records the owning process's creation time so a reused PID does not hold a stale lock; if the process cannot be inspected, the lock is kept.
+- **Windows: `approve --watch`** runs in the Windows console (CR as Enter, no raw mode); ASCII glyphs on legacy consoles, override with `CATENEXT_ASCII=1/0`.
+- **Windows: `worktree list`** uses porcelain `-z`.
+- **Shared path model (`core/paths.ts`):** path comparison is safe against case and 8.3 names on Windows; scope overlap detection in briefs is case-insensitive on Windows (POSIX stays case-sensitive).
 
-### Diperbaiki
-- **Windows:** path di laporan `sync`/`init --json` kini memakai `/` (sebelumnya `.claude\agents\be.md`).
-- **Test:** `scripts-smoke.test.ts` memakai direktori temp sendiri sehingga folder `catenext-bench-*` milik test lain tidak terhitung sebagai kebocoran (flaky di run penuh).
-- **Windows (CRLF):** parse penanda/hash stub toleran CRLF dan rencana sync tidak membedakan EOL, sehingga `autocrlf` tidak lagi melaporkan drift stub palsu.
-- **Windows (Wave 7–9):** entry MCP `catenext` polos yang sudah ada tidak lagi crash saat `sync` (`doctor` memberi warning, dan warning `win32.degraded` yang usang dihapus); probe lock Windows hanya memeriksa satu PID dan retry error NTFS sementara (`EPERM`/`EBUSY`/`EACCES`); parser/cek ACL mendukung principal berspasi/service account/SID tanpa spawn `icacls` saat reopen DB; timeout `merge-dry-run` di Windows dinaikkan.
-- **Internal (test-only):** suite test lebih cepat dan andal di Windows (`rmTemp`, fixture git-template, timeout win32, `maxWorkers` win32, probe ACL deterministik).
+### Fixed
+- **Windows:** paths in `sync`/`init --json` reports now use `/` (previously `.claude\agents\be.md`).
+- **Test:** `scripts-smoke.test.ts` uses its own temp directory so `catenext-bench-*` folders from other tests are not counted as leaks (flaky in full runs).
+- **Windows (CRLF):** stub marker/hash parsing tolerates CRLF and the sync plan ignores EOL differences, so `autocrlf` no longer reports false stub drift.
+- **Windows (Wave 7–9):** an existing bare `catenext` MCP entry no longer crashes `sync` (`doctor` warns, and the obsolete `win32.degraded` warning is removed); the Windows lock probe checks only one PID and retries transient NTFS errors (`EPERM`/`EBUSY`/`EACCES`); the ACL parser/check supports principals with spaces, service accounts, and SIDs without spawning `icacls` on DB reopen; the `merge-dry-run` timeout on Windows is raised.
+- **Internal (test-only):** the test suite is faster and more reliable on Windows (`rmTemp`, git-template fixture, win32 timeouts, win32 `maxWorkers`, deterministic ACL probe).
 
 ## [0.22.0] - 2026-11-29
 
 ### BREAKING
-- **Persetujuan hanya dari terminal manusia (`apps/cli/src/commands/approval-host.ts`, `commands/shared.ts`):** `catenext task approve` / `catenext review approve` kini menolak dengan `approval_requires_human` bila dijalankan di bawah host agen (env `CLAUDECODE`/`CLAUDE_CODE_*`/`AI_AGENT` atau proses induk `claude`), apa pun cara pemanggilannya (`catenext`, `npx`, `pnpm exec`, `node dist/index.js`), dan selalu bila stdin bukan TTY. Jalankan perintah approve di aplikasi terminal Anda sendiri lalu ketik `y`. Batasan: setelan pengguna `~/.claude` dan mode bypass saat sesi dimulai tidak terdeteksi; di Windows hanya penanda env yang dicek.
+- **Approval only from a human terminal (`apps/cli/src/commands/approval-host.ts`, `commands/shared.ts`):** `catenext task approve` / `catenext review approve` now reject with `approval_requires_human` when run under an agent host (env `CLAUDECODE`/`CLAUDE_CODE_*`/`AI_AGENT` or a `claude` parent process), however they are invoked (`catenext`, `npx`, `pnpm exec`, `node dist/index.js`), and always when stdin is not a TTY. Run the approve command in your own terminal app and type `y`. Limitations: user `~/.claude` settings and bypass mode at session start are not detected; on Windows only env markers are checked.
 
-### Ditambahkan
-- **Nama panggilan persona per platform:** field `Persona.platform_display_names` (skema **v15**), flag `catenext persona set <alias> --platform claude-code --display-name <nama>` (`""`/`inherit` menghapus). Stub Claude Code menampilkan nama panggilan di `description` (mis. `"be" (Sairi, role backend) … Use when asked "Sairi"`); `persona list`/`matrix` menampilkan kolom nama.
-- **`catenext worktree prune --merged [--delete-branch]`:** worktree bersih yang branch-nya sudah ter-merge ke branch default kini layak dipangkas; alasan skip per path (`skip_reasons`) dan hint di `worktree list` serta `session_brief`.
-- **`catenext gc`:** field `estimated_reclaimed_bytes` (estimasi pada `--dry-run`); output dry-run kini berbunyi "GC preview — would …".
-- **CI:** gerbang ukuran bundle (entry `dist/index.js` < 1.000.000 B).
+### Added
+- **Per-platform persona display names:** the `Persona.platform_display_names` field (schema **v15**), and the flag `catenext persona set <alias> --platform claude-code --display-name <name>` (`""`/`inherit` clears it). Claude Code stubs show the display name in `description` (e.g. `"be" (Sairi, role backend) … Use when asked "Sairi"`); `persona list`/`matrix` show a name column.
+- **`catenext worktree prune --merged [--delete-branch]`:** clean worktrees whose branch is already merged into the default branch are now eligible for pruning; per-path skip reasons (`skip_reasons`) and hints in `worktree list` and `session_brief`.
+- **`catenext gc`:** an `estimated_reclaimed_bytes` field (estimate on `--dry-run`); dry-run output now reads "GC preview — would …".
+- **CI:** a bundle size gate (entry `dist/index.js` < 1,000,000 B).
 
-### Diubah
-- **Bundle CLI dipecah (esbuild splitting):** `dist/index.js` turun dari ~993 KB ke ~170 KB; modul jarang dipakai dimuat lazy dari `dist/chunks/`. Paket npm kini berisi banyak file di `dist/`.
-- **Indeks graph (skema v14):** indeks pada `symbols(project_id, file_id)` dan kolom FK `edges`; reindex/hapus file tidak lagi full-scan. Dua indeks duplikat dihapus.
-- **`manage_roots add`** menolak `/`, `$HOME` dan induknya, folder kredensial/sistem (`~/.ssh`, `~/.aws`, `~/.config`, `/etc`, `/usr`, …), dan folder tanpa `.git`.
-- **Workflow rilis:** `release-cli.yml` dipecah menjadi job `validate` (tanpa secret) dan `push` (tanpa kode dependensi, hook git dimatikan, token hanya di satu step); mirror `publish.yml` memasang npm `11.21.2` untuk npm Trusted Publishing (OIDC) dan `npm publish --ignore-scripts` (token npm lama sementara jadi cadangan).
-- **Test:** asersi waktu (p50/lock/micro-reindex) hanya berjalan dengan `CATENEXT_PERF=1`; test protokol menunggu respons berdasarkan id JSON-RPC.
+### Changed
+- **CLI bundle split (esbuild splitting):** `dist/index.js` drops from ~993 KB to ~170 KB; rarely used modules load lazily from `dist/chunks/`. The npm package now contains many files in `dist/`.
+- **Graph indexes (schema v14):** indexes on `symbols(project_id, file_id)` and the `edges` FK columns; reindexing/deleting files no longer does a full scan. Two duplicate indexes are removed.
+- **`manage_roots add`** rejects `/`, `$HOME` and its parents, credential/system folders (`~/.ssh`, `~/.aws`, `~/.config`, `/etc`, `/usr`, …), and folders without `.git`.
+- **Release workflow:** `release-cli.yml` is split into a `validate` job (no secrets) and a `push` job (no dependency code, git hooks disabled, token in only one step); the mirror `publish.yml` installs npm `11.21.2` for npm Trusted Publishing (OIDC) and `npm publish --ignore-scripts` (the old npm token is temporarily a fallback).
+- **Test:** timing assertions (p50/lock/micro-reindex) only run with `CATENEXT_PERF=1`; protocol tests wait for responses by JSON-RPC id.
 
-### Diperbaiki
-- **Laporan ukuran `catenext gc` (`apps/cli/src/retention/gc.ts`):** WAL di-checkpoint sebelum mengukur `before_bytes`/`after_bytes` (sebelumnya `after_bytes` menghitung dobel dan `reclaimed_bytes` selalu 0); jumlah compact/hapus diambil dari `.changes` di dalam satu transaksi.
-- **`worktree list/prune`:** file yang di-gitignore (`node_modules/`, `dist/`) tidak lagi membuat worktree dianggap kotor.
-- **Lease kedaluwarsa** di task lain dalam repo yang sama dikembalikan otomatis (event `lease_expired`) alih-alih memblokir semua claim dengan `repo_busy`.
-- **Pembacaan tanpa lock** kini satu snapshot (`BEGIN DEFERRED`), mencegah `corrupt_state` palsu saat ada commit bersamaan.
-- **Lock file:** lock milik proses hidup tidak lagi direbut setelah 30 detik; identitas pemilik = PID + waktu mulai proses (+ hash command di macOS), sehingga PID yang dipakai ulang dikenali. Penulisan embedding dan FTS memakai lock per batch singkat; penelusuran file di luar lock.
-- **Scrubber:** kredensial di URL (`user:token@host`) kini disamarkan juga pada field yang biasanya dikecualikan (`url`, `path`, `branch`, `ref`).
-- **`persona set --no-sync`** kini benar-benar melewati regenerasi stub.
+### Fixed
+- **`catenext gc` size report (`apps/cli/src/retention/gc.ts`):** the WAL is checkpointed before measuring `before_bytes`/`after_bytes` (previously `after_bytes` double-counted and `reclaimed_bytes` was always 0); compact/delete counts are taken from `.changes` within one transaction.
+- **`worktree list/prune`:** gitignored files (`node_modules/`, `dist/`) no longer make a worktree count as dirty.
+- **Expired leases** on other tasks in the same repo are returned automatically (event `lease_expired`) instead of blocking all claims with `repo_busy`.
+- **Lock-free reads** are now a single snapshot (`BEGIN DEFERRED`), preventing false `corrupt_state` during concurrent commits.
+- **Lock file:** a lock owned by a live process is no longer taken over after 30 seconds; owner identity = PID + process start time (+ command hash on macOS), so reused PIDs are recognized. Embedding and FTS writes use short per-batch locks; file walking happens outside the lock.
+- **Scrubber:** credentials in URLs (`user:token@host`) are now masked even in fields that are normally excluded (`url`, `path`, `branch`, `ref`).
+- **`persona set --no-sync`** now actually skips stub regeneration.
 
 ## [0.21.1] - 2026-11-29
 
-### Diperbaiki
-- **Kompatibilitas client MCP (`apps/cli/src/mcp/handlers/tools.ts`):** mengembalikan JSON ringkas di `content[0].text` bersama `structuredContent` pada pemanggilan tool kompak (tidak lagi mengganti `content[0].text` dengan `"ok"`), sehingga client MCP yang hanya membaca `content` (termasuk Antigravity) tetap menerima payload lengkap.
+### Fixed
+- **MCP client compatibility (`apps/cli/src/mcp/handlers/tools.ts`):** returns compact JSON in `content[0].text` alongside `structuredContent` on compact tool calls (no longer replaces `content[0].text` with `"ok"`), so MCP clients that only read `content` (including Antigravity) still receive the full payload.
 
 ## [0.21.0] - 2026-11-29
 
 ### BREAKING
-- **Gerbang approve (`catenext task approve` / `catenext review approve`):**
-  - `--if-snapshot <sha256>` (64 hex huruf kecil) kini wajib pada semua jalur (`--yes` dan override env dihapus).
-  - Kode error ketidakcocokan snapshot berubah dari `stale_approval` menjadi `snapshot_changed` (beserta `already_archived`, `invalid_transition`, dan `approval_declined`).
-  - Terminal interaktif (`isTTY`) meminta konfirmasi `[y/N]` di stderr; pemanggilan non-TTY melewati prompt `[y/N]` namun tetap memvalidasi `--if-snapshot` di dalam transaksi SQLite agar dialog `permissions.ask` Claude Code (**Allow**) berfungsi sebagai gerbang manusia.
-  - Orchestrator tidak lagi menjalankan `approve` tanpa snapshot/konfirmasi; di platform tanpa prompt izin Bash host, manusia menjalankan `catenext task|review approve <id> --if-snapshot <approval_snapshot>` di terminal sendiri.
+- **Approve gate (`catenext task approve` / `catenext review approve`):**
+  - `--if-snapshot <sha256>` (64 lowercase hex) is now required on every path (`--yes` and the env override are removed).
+  - The snapshot mismatch error code changes from `stale_approval` to `snapshot_changed` (along with `already_archived`, `invalid_transition`, and `approval_declined`).
+  - An interactive terminal (`isTTY`) asks for `[y/N]` confirmation on stderr; non-TTY calls skip the `[y/N]` prompt but still validate `--if-snapshot` inside the SQLite transaction, so the Claude Code `permissions.ask` dialog (**Allow**) works as the human gate.
+  - The orchestrator no longer runs `approve` without a snapshot/confirmation; on platforms without a host Bash permission prompt, the human runs `catenext task|review approve <id> --if-snapshot <approval_snapshot>` in their own terminal.
 
-### Ditambahkan
-- **Prompt slash MCP ramah pemula & skill bawaan baru (`apps/cli/src/mcp/handlers/prompts.ts`, `apps/cli/src/seed-skills.ts`, `apps/cli/mirror/README.md`):**
-  - Menambahkan 5 prompt MCP baru (`quick-start`, `status`, `plan-epic`, `impact-check`, `board-tidy`) melengkapi 3 prompt sebelumnya (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) menjadi 8 prompt siap pakai lintas IDE/CLI.
-  - Menambahkan 4 skill bawaan baru (`quick-start`, `safe-edit-impact`, `human-approval-flow`, `board-tidy`) yang otomatis di-seed oleh `catenext init` / `sync` bersama `cross-agent-sync` dan `docs-hygiene`.
-  - Menyusun ulang `apps/cli/mirror/README.md` agar ramah pemula di bagian atas (penjelasan 30 detik, 3 langkah mulai cepat, tabel 8 prompt MCP & kompatibilitas IDE/CLI, cheat sheet approval, 6 skill bawaan, dan ringkasan *Kalau Macet*) serta memindahkan referensi CLI/konfigurasi lanjutan ke bawah.
-- **Retensi DB dua tingkat, recall `epic_summary_fts`, & pemangkasan token CLI/MCP (schema v13):**
-  - **SQLite Schema v13 (`apps/cli/src/db/schema.ts`, `migrate.ts`):** menambahkan 5 composite index (`idx_epics_project_archived`, `idx_tasks_project_epic_archived`, `idx_tasks_project_archived_status`, `idx_task_deps_project_task`, `idx_embedding_chunks_project_model`) serta tabel virtual FTS5 `epic_summary_fts` dengan backfill otomatis dan sinkronisasi write-through.
-  - **Recall konteks tanpa kehilangan riwayat (`packages/shared/src/search.ts`):** `search_context` kini menyertakan `"epic_summary"` pada `sources` default (`["document", "skill", "task", "epic_summary"]`) dan mencari lewat `epic_summary_fts` (dengan fallback `summary_json`), sehingga keputusan dan hasil epic yang telah diarsipkan/dikompaksi tetap dapat ditemukan.
-  - **Retensi dua tingkat (`apps/cli/src/retention/`, `packages/shared/src/config.ts`, `commands/epic.ts`, `commands/ops.ts`):**
-    - *Tier 1 (soft-archive):* menambahkan `retention` (`keep_recent_done_epics`, `auto_archive_done`) pada `.catenext/config.yaml` dan `catenext epic archive --done [--keep <n>] [--dry-run] [--json] [--pretty]`.
-    - *Tier 2 (kompaksi fisik):* menambahkan `catenext gc [--dry-run] [--compact-history] [--json] [--pretty]` untuk membersihkan blob `instruction`/`handoff_json`/`review_json`/`feedback`/`scope_files_json` dan `task_events` non-milestone pada task `DONE` terarsip (sambil menjaga `epics.summary_json`, `epic_summary_fts`, `documents`, dan `integrated_commit_json`), menghapus `embedding_chunks` yatim, serta menjalankan `VACUUM`.
-  - **Default kompak CLI & MCP (`commands/inspect.ts`, `apps/cli/src/cli/`, `mcp/handlers/tools.ts`, `packages/shared/src/{mcp-tools,brief}.ts`):** `catenext board` kini menyembunyikan epic 100%-`DONE` secara default (`--all` untuk menampilkan semua, `--verbose` untuk payload penuh), `board --json` dan `brief --json` mencetak JSON satu baris (`--pretty` untuk indentasi), serta `get_project_board`, `session_brief`, `get_project_context`, `claim_task`, dan `search_context` memakai default kompak tanpa duplikasi payload `content[0].text` saat `structuredContent` aktif.
-- **Suite benchmark & evaluasi efektivitas MCP (`catenext benchmark` & `pnpm bench`, `docs/benchmark.md`):**
-  - Menambahkan hook telemetry opt-in tanpa bloat `onToolMetric` di `apps/cli/src/mcp/` serta perintah `catenext benchmark` (`--iterations`, `--json`, `--pretty`, `--save`, `--root`) untuk mengukur latency `p50`/`p95` dan penghematan token pada repo aktif sambil menjaga `dist/index.js < 1 MB`.
-  - Menambahkan `scripts/benchmark/` (`pnpm bench`) untuk fixture generator skala `small`/`medium`/`large`, cold-start `StdioClientTransport`, breakdown token skema per role, serta evaluasi A/B deterministik (`% Token Saved`, `Recall@5`, `Precision@5`, `MRR`, `Turns Saved`, `Drift Catch Rate`).
-- **Dua server MCP & writer pengaturan terkelola untuk Claude Code (PR #93, PR #96, ADR v3):**
-  - `.mcp.json` kini mengelola `catenext` (`--role orchestrator`) dan `catenext-worker` (`--role worker`), keduanya dengan `--root` absolut.
-  - Menambahkan `.claude/settings.local.json` (masuk `.gitignore`) untuk `enabledMcpjsonServers`, `permissions.allow`, dan `permissions.ask` (termasuk `Bash(catenext task approve *)` dan `Bash(catenext review approve *)`) serta `.claude/settings.json` untuk `permissions.deny` bersama (`Bash(catenext epic run start *)`, aturan `Edit(...)` pada `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, dan `Read(**/.env.*)` yang juga memblokir `.env.example`).
-  - Menambahkan pemeriksaan `verify` / `doctor` khusus Claude Code (`mcp.claude.worker`, `settings.claude.local`, `settings.claude.shared`, `settings.claude.conflicts`, `settings.claude.trust`, `stubs.claude.tools`) dengan perbaikan otomatis via `catenext sync --platform claude-code --fix` serta pratinjau stub pada `sync --dry-run`.
+### Added
+- **Beginner-friendly MCP slash prompts and new built-in skills (`apps/cli/src/mcp/handlers/prompts.ts`, `apps/cli/src/seed-skills.ts`, `apps/cli/mirror/README.md`):**
+  - Adds 5 new MCP prompts (`quick-start`, `status`, `plan-epic`, `impact-check`, `board-tidy`) alongside the 3 existing prompts (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) for 8 ready-to-use prompts across IDEs/CLIs.
+  - Adds 4 new built-in skills (`quick-start`, `safe-edit-impact`, `human-approval-flow`, `board-tidy`), seeded automatically by `catenext init` / `sync` together with `cross-agent-sync` and `docs-hygiene`.
+  - Restructures `apps/cli/mirror/README.md` to be beginner-friendly at the top (a 30-second explanation, 3 quick-start steps, a table of 8 MCP prompts and IDE/CLI compatibility, an approval cheat sheet, 6 built-in skills, and a *When Stuck* summary) and moves advanced CLI/configuration reference to the bottom.
+- **Two-tier DB retention, `epic_summary_fts` recall, and CLI/MCP token trimming (schema v13):**
+  - **SQLite Schema v13 (`apps/cli/src/db/schema.ts`, `migrate.ts`):** adds 5 composite indexes (`idx_epics_project_archived`, `idx_tasks_project_epic_archived`, `idx_tasks_project_archived_status`, `idx_task_deps_project_task`, `idx_embedding_chunks_project_model`) and an FTS5 virtual table `epic_summary_fts` with automatic backfill and write-through sync.
+  - **Context recall without losing history (`packages/shared/src/search.ts`):** `search_context` now includes `"epic_summary"` in the default `sources` (`["document", "skill", "task", "epic_summary"]`) and searches via `epic_summary_fts` (falling back to `summary_json`), so decisions and outcomes of archived/compacted epics stay findable.
+  - **Two-tier retention (`apps/cli/src/retention/`, `packages/shared/src/config.ts`, `commands/epic.ts`, `commands/ops.ts`):**
+    - *Tier 1 (soft-archive):* adds `retention` (`keep_recent_done_epics`, `auto_archive_done`) to `.catenext/config.yaml` and `catenext epic archive --done [--keep <n>] [--dry-run] [--json] [--pretty]`.
+    - *Tier 2 (physical compaction):* adds `catenext gc [--dry-run] [--compact-history] [--json] [--pretty]` to clear `instruction`/`handoff_json`/`review_json`/`feedback`/`scope_files_json` blobs and non-milestone `task_events` on archived `DONE` tasks (while keeping `epics.summary_json`, `epic_summary_fts`, `documents`, and `integrated_commit_json`), delete orphaned `embedding_chunks`, and run `VACUUM`.
+  - **Compact CLI and MCP defaults (`commands/inspect.ts`, `apps/cli/src/cli/`, `mcp/handlers/tools.ts`, `packages/shared/src/{mcp-tools,brief}.ts`):** `catenext board` now hides 100%-`DONE` epics by default (`--all` to show all, `--verbose` for the full payload), `board --json` and `brief --json` print one-line JSON (`--pretty` for indentation), and `get_project_board`, `session_brief`, `get_project_context`, `claim_task`, and `search_context` use compact defaults without duplicating the `content[0].text` payload when `structuredContent` is active.
+- **MCP effectiveness benchmark and evaluation suite (`catenext benchmark` and `pnpm bench`, `docs/benchmark.md`):**
+  - Adds a bloat-free opt-in telemetry hook `onToolMetric` in `apps/cli/src/mcp/` and the `catenext benchmark` command (`--iterations`, `--json`, `--pretty`, `--save`, `--root`) to measure `p50`/`p95` latency and token savings on the active repo while keeping `dist/index.js < 1 MB`.
+  - Adds `scripts/benchmark/` (`pnpm bench`) for a `small`/`medium`/`large` fixture generator, `StdioClientTransport` cold start, per-role schema token breakdown, and deterministic A/B evaluation (`% Token Saved`, `Recall@5`, `Precision@5`, `MRR`, `Turns Saved`, `Drift Catch Rate`).
+- **Two MCP servers and a managed settings writer for Claude Code (PR #93, PR #96, ADR v3):**
+  - `.mcp.json` now manages `catenext` (`--role orchestrator`) and `catenext-worker` (`--role worker`), both with an absolute `--root`.
+  - Adds `.claude/settings.local.json` (in `.gitignore`) for `enabledMcpjsonServers`, `permissions.allow`, and `permissions.ask` (including `Bash(catenext task approve *)` and `Bash(catenext review approve *)`), and `.claude/settings.json` for shared `permissions.deny` (`Bash(catenext epic run start *)`, `Edit(...)` rules on `.mcp.json`/`.claude/`/`.catenext/`, `Read(**/.env)`, and `Read(**/.env.*)`, which also blocks `.env.example`).
+  - Adds Claude Code-specific `verify` / `doctor` checks (`mcp.claude.worker`, `settings.claude.local`, `settings.claude.shared`, `settings.claude.conflicts`, `settings.claude.trust`, `stubs.claude.tools`) with automatic fixes via `catenext sync --platform claude-code --fix` and stub previews in `sync --dry-run`.
 
-### Diubah
-- **Stub `disallowedTools` persona Claude Code (PR #95):** setiap stub persona memblokir 20 tool `mcp__catenext__*` non-read-only; persona read-only (`architect`, `reviewer`, `scribe`) memblokir `Edit`, `Write`, `NotebookEdit` (menghapus `MultiEdit` usang; penulisan `Bash` menjadi *soft boundary* terdokumentasi), sementara stub orchestrator memblokir mutator `catenext-worker`.
+### Changed
+- **Claude Code persona `disallowedTools` stubs (PR #95):** every persona stub blocks 20 non-read-only `mcp__catenext__*` tools; read-only personas (`architect`, `reviewer`, `scribe`) block `Edit`, `Write`, `NotebookEdit` (removing the deprecated `MultiEdit`; `Bash` writes become a documented *soft boundary*), while the orchestrator stub blocks `catenext-worker` mutators.
 
-### Diperbaiki
-- **Path `--root` absolut pada `.mcp.json` Claude Code (PR #92):** `catenext init` / `sync` selalu menulis `--root` absolut pada entri MCP Claude Code.
+### Fixed
+- **Absolute `--root` path in Claude Code `.mcp.json` (PR #92):** `catenext init` / `sync` always write an absolute `--root` in Claude Code MCP entries.
 
 ## [0.20.2] - 2026-11-28
 
-### Ditambahkan
-- **UI CLI zero-dep, banner logo & flow setup ergonomis (`apps/cli/src/ui/`):**
-  - Menambahkan primitif UI berbasis `node:util` `styleText`/`stripVTControlCharacters` (`color.ts`, `table.ts`, `badges.ts`, `banner.ts`) yang menghormati `NO_COLOR`, `FORCE_COLOR=0`, `TERM=dumb`, `--json`, dan `!process.stdout.isTTY`.
-  - Menambahkan `renderCatenextBanner` (logo chain-link Unicode + wordmark `catenext`), flow interview bernomor `[1/3]`–`[3/3]` dengan `[default: ...]` (`apps/cli/src/interview.ts`), section visual di `formatInitDryRunPreview` (`apps/cli/src/init/preview.ts`), serta blok `Next Steps` pasca-`catenext init` (`apps/cli/src/commands/init.ts`).
-- **Parity konteks CLI `claim`/`done` & test E2E (`apps/cli/src/fallback.ts`):**
-  - `taskClaim` & `claimNewWorktree` mengirim `compact: true` dan `include_context: true`, serta `renderClaim` menampilkan `scope_files`, `verify_command`, `doc_refs`, dan `context_pack` ringkas (tanpa mengubah `--json`).
-  - `taskDone` menambahkan fallback `resolveDoneGitCwd` ke `worktree_path` milik lease aktif saat dijalankan dari root utama.
-  - Menambahkan test E2E multi-agent `--create-worktree` paralel (`apps/cli/src/cli-stdio.test.ts`), regresi `NO_COLOR`/non-TTY/`--json`, serta test overflow `boundClaimContextPack` (`apps/cli/src/mcp/context-benchmark.test.ts`).
+### Added
+- **Zero-dep CLI UI, logo banner, and ergonomic setup flow (`apps/cli/src/ui/`):**
+  - Adds UI primitives based on `node:util` `styleText`/`stripVTControlCharacters` (`color.ts`, `table.ts`, `badges.ts`, `banner.ts`) that respect `NO_COLOR`, `FORCE_COLOR=0`, `TERM=dumb`, `--json`, and `!process.stdout.isTTY`.
+  - Adds `renderCatenextBanner` (Unicode chain-link logo + `catenext` wordmark), a numbered `[1/3]`–`[3/3]` interview flow with `[default: ...]` (`apps/cli/src/interview.ts`), visual sections in `formatInitDryRunPreview` (`apps/cli/src/init/preview.ts`), and a `Next Steps` block after `catenext init` (`apps/cli/src/commands/init.ts`).
+- **CLI `claim`/`done` context parity and E2E tests (`apps/cli/src/fallback.ts`):**
+  - `taskClaim` and `claimNewWorktree` send `compact: true` and `include_context: true`, and `renderClaim` shows `scope_files`, `verify_command`, `doc_refs`, and a condensed `context_pack` (without changing `--json`).
+  - `taskDone` adds a `resolveDoneGitCwd` fallback to the active lease's `worktree_path` when run from the main root.
+  - Adds a parallel multi-agent `--create-worktree` E2E test (`apps/cli/src/cli-stdio.test.ts`), `NO_COLOR`/non-TTY/`--json` regressions, and a `boundClaimContextPack` overflow test (`apps/cli/src/mcp/context-benchmark.test.ts`).
 
-### Diubah
-- **Upgrade tampilan dashboard & status CLI:** memperbarui `boardShow` (`planning.ts`), `formatWatchSnapshot` (`watch.ts`), `formatWorktreeStatus` (`worktree-status.ts`), `formatDoctorReport` (`doctor.ts`), `formatChecks` (`verify.ts`), `taskLog`/`renderPermissions` (`fallback.ts`), dan `epic run` non-`--json` (`commands/epic.ts`) memakai `renderTable`, `statusBadge`, `checkBadge`, dan `formatRelativeTime`.
-- **Kebijakan kapabilitas persona terpadu (`@catenext/shared`):** memusatkan `isReadVerifyPersona` dan `getPersonaPermission` di `packages/shared/src/persona.ts`, mengklasifikasikan `architect` sebagai `read/verify` bersama `reviewer`, `scribe`, dan `docs`.
-- **Pemangkasan token delegasi subagent:** `claimResponse` (`apps/cli/src/local-claim-response.ts`) mengosongkan duplikasi `persona.rules` saat `compact: true`; `renderSubagentBody` (`apps/cli/src/subagents.ts`) dan `renderMasterPrompt` (`apps/cli/src/agents/entry-pointers.ts`) memangkas boilerplate berulang, memperbaiki contoh CLI (`--create-worktree`, `cd <worktree_path>`, `--verify`), memisahkan alur `read/verify` non-reviewer, dan menambahkan checklist `diff_meta.scope_drift` & `task_verify_command` untuk `reviewer`.
-- **Konsolidasi migrasi retensi SQLite (schema v12):** menggabungkan `ensureRetentionColumns` ke dalam `SCHEMA_MIGRATIONS` v9 dan v12 (`SCHEMA_VERSION = 12` di `apps/cli/src/db/schema.ts` dan `apps/cli/src/db/migrate.ts`).
+### Changed
+- **CLI dashboard and status display upgrade:** updates `boardShow` (`planning.ts`), `formatWatchSnapshot` (`watch.ts`), `formatWorktreeStatus` (`worktree-status.ts`), `formatDoctorReport` (`doctor.ts`), `formatChecks` (`verify.ts`), `taskLog`/`renderPermissions` (`fallback.ts`), and non-`--json` `epic run` (`commands/epic.ts`) to use `renderTable`, `statusBadge`, `checkBadge`, and `formatRelativeTime`.
+- **Unified persona capability policy (`@catenext/shared`):** centralizes `isReadVerifyPersona` and `getPersonaPermission` in `packages/shared/src/persona.ts`, classifying `architect` as `read/verify` together with `reviewer`, `scribe`, and `docs`.
+- **Subagent delegation token trimming:** `claimResponse` (`apps/cli/src/local-claim-response.ts`) empties duplicated `persona.rules` when `compact: true`; `renderSubagentBody` (`apps/cli/src/subagents.ts`) and `renderMasterPrompt` (`apps/cli/src/agents/entry-pointers.ts`) trim repeated boilerplate, fix CLI examples (`--create-worktree`, `cd <worktree_path>`, `--verify`), separate the non-reviewer `read/verify` flow, and add a `diff_meta.scope_drift` and `task_verify_command` checklist for `reviewer`.
+- **SQLite retention migration consolidation (schema v12):** merges `ensureRetentionColumns` into `SCHEMA_MIGRATIONS` v9 and v12 (`SCHEMA_VERSION = 12` in `apps/cli/src/db/schema.ts` and `apps/cli/src/db/migrate.ts`).
 
-### Diperbaiki
-- **Hardening `PersonaModelNameSchema` & frontmatter YAML/TOML:** memperketat validasi nama model persona (`packages/shared/src/mcp-tools.ts`) serta menambahkan `yamlScalar` quoting dan `tomlQuote` sadar-karakter-kontrol pada `apps/cli/src/subagents.ts`.
-- **Frontmatter `orchestrator.md` Antigravity, sanitasi `clientInfo`, & skema `EpicRunOutput`:** menghilangkan `subagent: true` / `mainAgent: false` pada `renderOrchestratorStub` untuk Antigravity (`apps/cli/src/subagents.ts`), menyaring karakter kontrol pada `clientInfo` MCP (`apps/cli/src/mcp/server.ts`), dan memperketat skema `EpicRunOutput` (`z.strictObject`).
+### Fixed
+- **`PersonaModelNameSchema` and YAML/TOML frontmatter hardening:** tightens persona model name validation (`packages/shared/src/mcp-tools.ts`) and adds control-character-aware `yamlScalar` quoting and `tomlQuote` in `apps/cli/src/subagents.ts`.
+- **Antigravity `orchestrator.md` frontmatter, `clientInfo` sanitization, and the `EpicRunOutput` schema:** removes `subagent: true` / `mainAgent: false` from `renderOrchestratorStub` for Antigravity (`apps/cli/src/subagents.ts`), filters control characters from MCP `clientInfo` (`apps/cli/src/mcp/server.ts`), and tightens the `EpicRunOutput` schema (`z.strictObject`).
 
 ## [0.20.1] - 2026-11-28
 
-### Ditambahkan
-- **Orchestrator sadar-platform & model persona per platform (PR #90):**
-  - **Deteksi `runtime.platform`:** menambahkan `--platform <id>` pada konfigurasi MCP (`mcp-config.ts`) dengan fallback `clientInfo` dari MCP `initialize` (`mcp/server.ts`), serta mengekspos `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) pada `session_brief` dan `get_project_context`.
-  - **Model persona per platform & `persona matrix` (SQLite schema v11):** menambahkan `personas.platform_models_json`, `PersonaSchema.platform_models` (default `"inherit"`), opsi `catenext persona set <alias> --platform <id> --model <model>` / `upsert_persona`, serta perintah `catenext persona matrix`.
-  - **Render stub subagent per platform:** `apps/cli/src/subagents.ts` merender `platform_models[platform]` ke stub native lintas platform dan menyelaraskan hint orchestrator dengan `runtime.platform`.
+### Added
+- **Platform-aware orchestrator and per-platform persona models (PR #90):**
+  - **`runtime.platform` detection:** adds `--platform <id>` to the MCP configuration (`mcp-config.ts`) with a `clientInfo` fallback from MCP `initialize` (`mcp/server.ts`), and exposes `runtime` (`platform`, `client_name`, `client_version`, `subagent_dir`) in `session_brief` and `get_project_context`.
+  - **Per-platform persona models and `persona matrix` (SQLite schema v11):** adds `personas.platform_models_json`, `PersonaSchema.platform_models` (default `"inherit"`), the `catenext persona set <alias> --platform <id> --model <model>` / `upsert_persona` option, and the `catenext persona matrix` command.
+  - **Per-platform subagent stub rendering:** `apps/cli/src/subagents.ts` renders `platform_models[platform]` into native stubs across platforms and aligns the orchestrator hint with `runtime.platform`.
 
-### Diubah
-- **Frontmatter izin & tool native lintas platform (`apps/cli/src/subagents.ts`):** menyelaraskan frontmatter izin/tool pada stub subagent untuk `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` untuk `read`/`verify`), `vscode` (daftar `tools` untuk `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), dan `antigravity` (dipertahankan).
+### Changed
+- **Cross-platform native permission and tool frontmatter (`apps/cli/src/subagents.ts`):** aligns permission/tool frontmatter in subagent stubs for `opencode` (`mode: subagent` + `permission.edit`), `claude-code` (`disallowedTools` for `read`/`verify`), `vscode` (a `tools` list for `read`/`verify` vs `implementer`), `codex` (`sandbox_mode` `read-only` vs `workspace-write`), and `antigravity` (kept as-is).
 
 ## [0.20.0] - 2026-11-28
 
-### Ditambahkan
+### Added
 - **Opt-in Hybrid Progressive Semantic Embeddings (PR #87, `0751b1b`):**
-  - Menambahkan konfigurasi opsional `embeddings` (`ollama` | `gemini` | `openai`, API key hanya dari env var `GEMINI_API_KEY`/`OPENAI_API_KEY`, validasi endpoint) pada `Packages/shared` & `apps/cli/src/config.ts`.
-  - Menambahkan tabel SQLite **schema v10** `embedding_chunks` (`sha256`, `model`, `dims`, `vector` BLOB) beserta client `fetch` zero-dependency di `apps/cli/src/embeddings.ts`.
-  - Menambahkan `catenext index --embeddings` (incremental `sha256` chunk caching), ranking hybrid Vector Cosine + FTS5 BM25 via *Reciprocal Rank Fusion* (`RRF_K = 60`) di `search_context` dengan fallback otomatis ke FTS5, serta reranking opsional `context_pack` dalam batas `4,096 B`.
-- **Unit test `@catenext/shared` (PR #86, `6cba49d`):** menambahkan `brief.test.ts` (`findScopeFileOverlaps`, `briefText`) dan `review.test.ts` (`PullRequestUrlSchema`).
+  - Adds optional `embeddings` configuration (`ollama` | `gemini` | `openai`, API keys only from the `GEMINI_API_KEY`/`OPENAI_API_KEY` env vars, endpoint validation) in `Packages/shared` and `apps/cli/src/config.ts`.
+  - Adds the SQLite **schema v10** `embedding_chunks` table (`sha256`, `model`, `dims`, `vector` BLOB) with a zero-dependency `fetch` client in `apps/cli/src/embeddings.ts`.
+  - Adds `catenext index --embeddings` (incremental `sha256` chunk caching), hybrid Vector Cosine + FTS5 BM25 ranking via *Reciprocal Rank Fusion* (`RRF_K = 60`) in `search_context` with automatic fallback to FTS5, and optional `context_pack` reranking within the `4,096 B` limit.
+- **`@catenext/shared` unit tests (PR #86, `6cba49d`):** adds `brief.test.ts` (`findScopeFileOverlaps`, `briefText`) and `review.test.ts` (`PullRequestUrlSchema`).
 
-### Diubah
-- **Lock-free reads & efisiensi SQLite (PR #86, `6cba49d`):** merutekan panggilan MCP read-only tanpa `lease_id` melalui `store.read` bebas lock, caching `tableColumnNames` per handle `DatabaseSync` (`WeakMap`), menambahkan `LocalStore.taskTransaction` (`loadTask`/`saveTask`), dan membatasi `checkGraphFreshness` dengan TTL 5 detik + signature `mtime` `.git/index`/`.git/HEAD`.
-- **Modularisasi CLI & default `--role orchestrator` (PR #85, `294fad4`):** memindahkan subcommand dari `apps/cli/src/index.ts` (1.905 → 51 baris) ke `apps/cli/src/commands/*`, default `--role orchestrator` & `stableScriptPath` di konfigurasi MCP, serta fallback interaktif `prompts/get` (`kickoff-brainstorm`, `rc-review`).
-- **Stub `reviewer` & kecepatan tes CI (PR #86, `6cba49d`):** membedakan alur stub `reviewer` (`review_pull_request` / `catenext review`), menambahkan `disallowedTools: [write_file, edit_file]` pada stub read/verify Antigravity, dan memindahkan matriks tes CRUD/index ke in-process (`server.test.ts`, `graph-index.test.ts`).
+### Changed
+- **Lock-free reads and SQLite efficiency (PR #86, `6cba49d`):** routes read-only MCP calls without `lease_id` through lock-free `store.read`, caches `tableColumnNames` per `DatabaseSync` handle (`WeakMap`), adds `LocalStore.taskTransaction` (`loadTask`/`saveTask`), and bounds `checkGraphFreshness` with a 5-second TTL + an `mtime` signature of `.git/index`/`.git/HEAD`.
+- **CLI modularization and `--role orchestrator` default (PR #85, `294fad4`):** moves subcommands from `apps/cli/src/index.ts` (1,905 → 51 lines) to `apps/cli/src/commands/*`, defaults to `--role orchestrator` and `stableScriptPath` in the MCP configuration, and adds an interactive `prompts/get` fallback (`kickoff-brainstorm`, `rc-review`).
+- **`reviewer` stub and CI test speed (PR #86, `6cba49d`):** distinguishes the `reviewer` stub flow (`review_pull_request` / `catenext review`), adds `disallowedTools: [write_file, edit_file]` to Antigravity read/verify stubs, and moves the CRUD/index test matrix in-process (`server.test.ts`, `graph-index.test.ts`).
 
-### Diperbaiki
-- **Hardening scrubber, lock & review CLI (PR #86, `6cba49d` & PR #87):** menyaring input tool MCP tak terdaftar (`DEFAULT_SCRUB_SKIP_KEYS`), output tool MCP & `resources/read`, pesan `network_error` embeddings, serta secret multi-kata berkutip; melayani `catenext://handoffs/{task_id}` via `loadTask`; menegakkan `0o600` di `withWriteLock` & menolak lock file hardlink (`st.nlink !== 1`); menyelaraskan `detail_pointers.git_diff_command` dengan `diffMeta.base_ref` dan menambahkan `.choices(["approve", "request_changes"])` pada `--decision`.
+### Fixed
+- **Scrubber, lock, and CLI review hardening (PR #86, `6cba49d` and PR #87):** filters unregistered MCP tool input (`DEFAULT_SCRUB_SKIP_KEYS`), MCP tool output and `resources/read`, embeddings `network_error` messages, and quoted multi-word secrets; serves `catenext://handoffs/{task_id}` via `loadTask`; enforces `0o600` in `withWriteLock` and rejects hardlinked lock files (`st.nlink !== 1`); aligns `detail_pointers.git_diff_command` with `diffMeta.base_ref` and adds `.choices(["approve", "request_changes"])` to `--decision`.
 
 ## [0.19.0] - 2026-11-28
 
-### Ditambahkan
+### Added
 - **MCP vNext (`apps/cli/src/mcp/`):**
-  - Menambahkan `--role reviewer` (**11** tool read-only/review) pada `catenext mcp`.
-  - Menambahkan tool MCP `worktree_status` (inspeksi dirty/ahead/overlap worktree & lease secara read-only, plus dry-run konflik `git merge-tree --write-tree`) dan `epic_run` berbatas (`preview`, `resume`, `pause`, `close`; `start` wajib lewat CLI).
-  - Menambahkan `resources/subscribe` dengan notifikasi `notifications/resources/updated`, serta `logging/setLevel` dengan notifikasi `notifications/message`.
-  - Menambahkan fallback interaktif pada `prompts/get` (`apps/cli/src/mcp/handlers/prompts.ts`) saat `goal` atau `task_id` tidak diisi (PR #85, `294fad4`).
-- **Peringatan overlap di `session_brief`:** mendeteksi tabrakan `scope_files` dan worktree secara lock-free di `hints`.
-- **Micro-reindex graf & pemetaan test scope:** menambahkan `microReindexModifiedFiles` (`<= 10` berkas) untuk `--summary`/`--impact` dan `mapScopeFilesToTests` untuk mengisi `ClaimContextPack.test_files` dalam batas `4096 B`.
-- **Gate regresi & benchmark CI (`apps/cli/src/mcp/context-benchmark.test.ts`):** menegaskan anggaran latensi warm-cache `< 15 ms` p50, lock-free `enrichReviewResult`, micro-reindex, batas byte `ClaimContextPack`, dan batas ukuran bundle CLI (`< 1 MB`, `876.5kb`).
+  - Adds `--role reviewer` (**11** read-only/review tools) to `catenext mcp`.
+  - Adds the MCP tools `worktree_status` (read-only inspection of worktree and lease dirty/ahead/overlap state, plus a `git merge-tree --write-tree` conflict dry-run) and a bounded `epic_run` (`preview`, `resume`, `pause`, `close`; `start` must go through the CLI).
+  - Adds `resources/subscribe` with `notifications/resources/updated` notifications, and `logging/setLevel` with `notifications/message` notifications.
+  - Adds an interactive fallback to `prompts/get` (`apps/cli/src/mcp/handlers/prompts.ts`) when `goal` or `task_id` is not provided (PR #85, `294fad4`).
+- **Overlap warnings in `session_brief`:** detects `scope_files` and worktree collisions lock-free in `hints`.
+- **Graph micro-reindex and test scope mapping:** adds `microReindexModifiedFiles` (`<= 10` files) for `--summary`/`--impact` and `mapScopeFilesToTests` to fill `ClaimContextPack.test_files` within the `4096 B` limit.
+- **Regression and benchmark CI gate (`apps/cli/src/mcp/context-benchmark.test.ts`):** asserts a warm-cache latency budget of `< 15 ms` p50, lock-free `enrichReviewResult`, micro-reindex, `ClaimContextPack` byte limits, and the CLI bundle size limit (`< 1 MB`, `876.5kb`).
 
-### Diubah
-- **RBAC & katalog MCP:** memperketat `--role worker` menjadi **14** tool (tanpa `save_repo_skill`); total katalog kini **31** tool default (**35** dengan `--allow-crud`).
-- **Default `--role orchestrator`, `stableScriptPath` & modularisasi CLI (PR #85, `294fad4`):** konfigurasi MCP yang dihasilkan kini default ke `--role orchestrator` dengan `stableScriptPath` (`apps/cli/src/init/mcp-config.ts`, `mcp-entry.ts`, `node-command.ts`), dan `apps/cli/src/index.ts` dimodularisasi ke `apps/cli/src/commands/*`.
-- **`get_project_board` kompak:** mendukung mode ringkas dan terfilter untuk menghemat token respons.
-- **`buildReviewContextPack` bebas kunci writer SQLite + cache LRU:** memindahkan pengambilan diff git & pengayaan pack (`enrichReviewResult`) ke luar transaksi writer SQLite dengan cache LRU 64 entri berbasis `(task_id, head_sha)` (p50 klaim review `3.31 ms` dari baseline `118.99 ms`).
+### Changed
+- **MCP RBAC and catalog:** tightens `--role worker` to **14** tools (without `save_repo_skill`); the total catalog is now **31** default tools (**35** with `--allow-crud`).
+- **`--role orchestrator` default, `stableScriptPath`, and CLI modularization (PR #85, `294fad4`):** generated MCP configuration now defaults to `--role orchestrator` with `stableScriptPath` (`apps/cli/src/init/mcp-config.ts`, `mcp-entry.ts`, `node-command.ts`), and `apps/cli/src/index.ts` is modularized into `apps/cli/src/commands/*`.
+- **Compact `get_project_board`:** supports a condensed, filtered mode to save response tokens.
+- **`buildReviewContextPack` free of the SQLite writer lock + LRU cache:** moves git diff retrieval and pack enrichment (`enrichReviewResult`) outside the SQLite writer transaction, with a 64-entry LRU cache keyed by `(task_id, head_sha)` (review claim p50 `3.31 ms` from a `118.99 ms` baseline).
 
-### Diperbaiki
-- **Hardening subprocess git, batas `realRoot`, dan scrubber:** membersihkan seluruh env `GIT_*`, menerapkan `--end-of-options` / `--` / `--no-ext-diff` / `--no-textconv`, menyaring path `handoffFiles` tidak aman pada fallback `handoff_only`, dan memperluas `scrubText` ke output diff, worktree, overlap, dan review.
-- **Guard lint `epic run` (PR #85, `294fad4`):** mengganti non-null assertion pada `handleEpicRun` dengan guard runtime `requireEpicRunField`.
-- **Stabilitas tes LRU `review-context.test.ts`:** memparalelkan pengisian cache per batch agar tidak timeout 5000 ms saat eksekusi paralel penuh.
+### Fixed
+- **Git subprocess, `realRoot` boundary, and scrubber hardening:** clears all `GIT_*` env vars, applies `--end-of-options` / `--` / `--no-ext-diff` / `--no-textconv`, filters unsafe `handoffFiles` paths in the `handoff_only` fallback, and extends `scrubText` to diff, worktree, overlap, and review output.
+- **`epic run` lint guard (PR #85, `294fad4`):** replaces a non-null assertion in `handleEpicRun` with a runtime `requireEpicRunField` guard.
+- **`review-context.test.ts` LRU test stability:** parallelizes cache filling per batch so it does not hit the 5000 ms timeout during full parallel runs.
 
 ## [0.18.0] - 2026-11-28
 
-### Ditambahkan
+### Added
 - **MCP Protocol v2 (`apps/cli/src/mcp/`):**
-  - Menambahkan `resources/list`, `resources/read`, dan `resources/templates/list` (`catenext://documents/{slug}`, `catenext://handoffs/{task_id}`) serta emisi `resource_link` tergerbang protokol (`>= 2025-06-18`) untuk payload besar.
-  - Menambahkan `prompts/list` dan `prompts/get` (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) dengan validasi parameter `-32602`.
-  - Menambahkan `annotations` MCP standar (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) pada seluruh 33 tool di `catalog.ts`.
-  - Menambahkan `structuredContent` pada `tools/call` dan `outputSchema` kompak pada `tools/list` untuk klien `>= 2025-06-18` dengan kompatibilitas penuh untuk klien `< 2025-06-18`.
-- **Deklarasi tool stub Antigravity:** `apps/cli/src/subagents.ts` kini mendeklarasikan frontmatter `tools` sesuai peran pekerja (`read, search, write, edit, terminal`) vs `reviewer`/`scribe` (`read, search, verify`).
-- **Benchmark terukur MCP & bundle:** menambahkan benchmark context-pack, compact handoff, dan ukuran bundle CLI di `apps/cli/src/mcp/context-benchmark.test.ts` dan `docs/benchmarks/`.
+  - Adds `resources/list`, `resources/read`, and `resources/templates/list` (`catenext://documents/{slug}`, `catenext://handoffs/{task_id}`), plus protocol-gated (`>= 2025-06-18`) `resource_link` emission for large payloads.
+  - Adds `prompts/list` and `prompts/get` (`kickoff-brainstorm`, `rc-review`, `docs-hygiene`) with `-32602` parameter validation.
+  - Adds standard MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) to all 33 tools in `catalog.ts`.
+  - Adds `structuredContent` to `tools/call` and a compact `outputSchema` to `tools/list` for `>= 2025-06-18` clients, with full compatibility for `< 2025-06-18` clients.
+- **Antigravity stub tool declarations:** `apps/cli/src/subagents.ts` now declares `tools` frontmatter by role: workers (`read, search, write, edit, terminal`) vs `reviewer`/`scribe` (`read, search, verify`).
+- **Measured MCP and bundle benchmarks:** adds context-pack, compact handoff, and CLI bundle size benchmarks in `apps/cli/src/mcp/context-benchmark.test.ts` and `docs/benchmarks/`.
 
-### Diubah
-- Memecah `apps/cli/src/mcp/server.ts` menjadi router JSON-RPC tipis dan domain handler (`handlers/types.ts`, `handlers/protocol.ts`, `handlers/resources.ts`, `handlers/tools.ts`, `handlers/prompts.ts`).
-- Memecah `LocalService` menjadi `local-claim-response.ts` dan `local-review-workflow.ts`, serta memecah `graph-index.ts` menjadi `graph-parser.ts` dan `graph-import-resolver.ts`.
-- Memangkas 63 modul locale Zod yang tidak terpakai pada `apps/cli/build.mjs` (`zodEnOnlyLocalesPlugin`) sehingga ukuran `dist/index.js` turun ke ~849.9 KB.
-- Mengoptimalkan latensi `buildReviewContextPack` dengan menggabungkan `git diff`/`diff-tree --raw --numstat -z -M` dan menghapus panggilan `git` redundan (~73% lebih cepat pada p50).
-- Memindahkan `discoverSkillCatalog` ke luar transaksi writer SQLite pada `claim_task`, memprioritaskan baris/heading task-ID pada excerpt `sync-board`, serta mengizinkan spasi pada `git_paths` handoff sambil tetap menolak karakter kontrol dan deklarasi kode.
+### Changed
+- Splits `apps/cli/src/mcp/server.ts` into a thin JSON-RPC router and domain handlers (`handlers/types.ts`, `handlers/protocol.ts`, `handlers/resources.ts`, `handlers/tools.ts`, `handlers/prompts.ts`).
+- Splits `LocalService` into `local-claim-response.ts` and `local-review-workflow.ts`, and splits `graph-index.ts` into `graph-parser.ts` and `graph-import-resolver.ts`.
+- Strips 63 unused Zod locale modules in `apps/cli/build.mjs` (`zodEnOnlyLocalesPlugin`) so `dist/index.js` drops to ~849.9 KB.
+- Optimizes `buildReviewContextPack` latency by combining `git diff`/`diff-tree --raw --numstat -z -M` and removing redundant `git` calls (~73% faster at p50).
+- Moves `discoverSkillCatalog` outside the SQLite writer transaction in `claim_task`, prioritizes task-ID lines/headings in the `sync-board` excerpt, and allows spaces in handoff `git_paths` while still rejecting control characters and code declarations.
 
-### Diperbaiki
-- Mereset `supportsStructuredContent = false` saat reconnect transport di `apps/cli/src/mcp/server.ts`.
-- Menghilangkan 11 warning Biome `noNonNullAssertion` dan menaikkan timeout `context-benchmark.test.ts` ke `60_000` ms untuk stabilitas Windows CI.
+### Fixed
+- Resets `supportsStructuredContent = false` on transport reconnect in `apps/cli/src/mcp/server.ts`.
+- Removes 11 Biome `noNonNullAssertion` warnings and raises the `context-benchmark.test.ts` timeout to `60_000` ms for Windows CI stability.
 
 ## [0.17.0] - 2026-11-28
 
-### Ditambahkan
-- **Epic run lokal berbatas:** perintah `catenext epic run` (preview/start/resume/pause/close/review/verify) dengan tabel SQLite `epic_runs` (**schema v8**, dipertahankan di **v9**) yang mengikat checkout worktree ke satu epic terbuka per repo.
-- **Katalog skill terpadu ber-provenance:** `discoverSkillCatalog` menyatukan skill proyek (`.catenext/skills` + native) dan, bila diizinkan, skill user-installed global tanpa menyalin, mengubah, atau mengeksekusi file sumber.
-- **Context pack reviewer kompak:** `review_context_pack` pada claim/refresh reviewer (terikat `head_sha`, batas byte UTF-8 JSON) agar delegasi review hemat-token tanpa memuat board penuh.
-- **Ringkasan epic berversi + arsip lokal dapat dibalik:** kolom `epics.summary_json` serta `archived_at` pada epic/task (**schema v9**) dengan alur archive/restore lokal yang dapat dibalik.
+### Added
+- **Bounded local epic run:** the `catenext epic run` command (preview/start/resume/pause/close/review/verify) with an `epic_runs` SQLite table (**schema v8**, kept in **v9**) that binds a worktree checkout to one open epic per repo.
+- **Unified skill catalog with provenance:** `discoverSkillCatalog` unifies project skills (`.catenext/skills` + native) and, when allowed, global user-installed skills, without copying, modifying, or executing source files.
+- **Compact reviewer context pack:** `review_context_pack` on reviewer claim/refresh (bound to `head_sha`, with a UTF-8 JSON byte limit) so review delegation saves tokens without loading the full board.
+- **Versioned epic summary + reversible local archive:** an `epics.summary_json` column and `archived_at` on epics/tasks (**schema v9**) with a reversible local archive/restore flow.
 
-### Diperbaiki
-- Windows `assertRunCheckout`: menyamakan path worktree lewat `git rev-parse --show-toplevel` dan mengeraskan kunci porcelain/path (termasuk bentuk `\\?\`, slash, serta short vs long) agar claim epic run tidak gagal false-negative di Git-for-Windows.
+### Fixed
+- Windows `assertRunCheckout`: normalizes worktree paths via `git rev-parse --show-toplevel` and hardens porcelain/path keys (including `\\?\` forms, slashes, and short vs long names) so epic run claims do not fail with false negatives on Git-for-Windows.
 
 ## [0.16.0] - 2026-11-27
 
-### Ditambahkan
-- **Delegasi subagent hemat-token (1-shot claim):**
-  - Pada MCP `claim_task`, kirim `task_id`, `agent_alias` untuk task berpersona, dan `worktree` (`session_id`, `branch`) bila diwajibkan, misalnya di monorepo. Tambahkan `include_context: true` untuk meminta `context_pack` opsional (`epic_summary`, `sync_board_excerpt`, `skills_hint`, `graph_slice`); `compact: true` meringkas handoff dependensi. Batas 4.096 byte JSON UTF-8 hanya berlaku untuk `context_pack`; konteks opsional yang dipangkas demi batas ini ditandai `truncated: true`.
-  - `graph_slice` dapat menyertakan `symbol_locations` (maks 3 nomor baris awal berbasis 1 per file) bila indeks dan metadata file mendukung serta masih muat dalam batas konteks. Lokasi ini tidak dikembalikan oleh `graph_neighbors`.
-  - `create_tasks` dan `update_task` menerima metadata lingkup terstruktur (`scope_files`, `verify_command`, `doc_refs`); `claim_task` mengembalikannya pada objek `task` bila tersimpan. Migrasi idempoten **SQLite schema v7** menambahkan `scope_files_json`, `verify_command`, dan `doc_refs_json` pada tabel `tasks`.
-  - `session_brief.hints` (maks 6 hint ringkas) yang memberi peringatan saat indeks graf kode stale atau terdeteksi overlap file antar-worktree.
+### Added
+- **Token-saving subagent delegation (1-shot claim):**
+  - On MCP `claim_task`, send `task_id`, `agent_alias` for persona-owned tasks, and `worktree` (`session_id`, `branch`) when required, for example in a monorepo. Add `include_context: true` to request an optional `context_pack` (`epic_summary`, `sync_board_excerpt`, `skills_hint`, `graph_slice`); `compact: true` condenses dependency handoffs. The 4,096-byte UTF-8 JSON limit applies only to `context_pack`; optional context trimmed to fit this limit is marked `truncated: true`.
+  - `graph_slice` can include `symbol_locations` (max 3 1-based starting line numbers per file) when the index and file metadata support it and it still fits within the context limit. These locations are not returned by `graph_neighbors`.
+  - `create_tasks` and `update_task` accept structured scope metadata (`scope_files`, `verify_command`, `doc_refs`); `claim_task` returns them on the `task` object when stored. An idempotent **SQLite schema v7** migration adds `scope_files_json`, `verify_command`, and `doc_refs_json` to the `tasks` table.
+  - `session_brief.hints` (max 6 short hints) warn when the code graph index is stale or file overlap between worktrees is detected.
 - **Code Graph v2:**
-  - Peningkatan ke parser graf v2 memperbarui indeks proyek, termasuk label simbol `* (<spec>)` dan deduplikasi `reexport` untuk barrel wildcard `export * from "<spec>"`.
-  - Resolusi `tsconfig.json` `references[]` (kedalaman maks 8, maks 64 config, tetap dalam batas `realRoot`).
-  - Filter `prefix` pada `graph_summary` (dan catatan scope `prefix=` di `renderArchitectureMarkdown`).
-  - Batching `graph_neighbors` melalui `paths[]` (1–5 file sekaligus) dan opsi `include_symbols` (`files[]` dengan hingga 12 simbol per file).
-  - Fast-path `catenext index --summary` / `--impact` melewati re-index saat indeks masih fresh (`--force` untuk memaksa rebuild), serta validasi eksplisit menolak `--impact --depth > 3`.
-- **Higiene worktree:** `catenext worktree status [--json]` (`apps/cli/src/worktree-status.ts`) mendeteksi file commit-ahead terhadap base branch (`ahead_count`, `ahead_files` maks 50) dan menggabungkannya dengan file kotor dalam perhitungan `overlaps` lintas worktree.
+  - Upgrading to the v2 graph parser refreshes the project index, including `* (<spec>)` symbol labels and `reexport` deduplication for wildcard barrels `export * from "<spec>"`.
+  - Resolution of `tsconfig.json` `references[]` (max depth 8, max 64 configs, staying within the `realRoot` boundary).
+  - A `prefix` filter on `graph_summary` (and a `prefix=` scope note in `renderArchitectureMarkdown`).
+  - Batching for `graph_neighbors` via `paths[]` (1–5 files at once) and an `include_symbols` option (`files[]` with up to 12 symbols per file).
+  - A fast path for `catenext index --summary` / `--impact` that skips re-indexing when the index is still fresh (`--force` to force a rebuild), plus explicit validation that rejects `--impact --depth > 3`.
+- **Worktree hygiene:** `catenext worktree status [--json]` (`apps/cli/src/worktree-status.ts`) detects commit-ahead files relative to the base branch (`ahead_count`, `ahead_files` max 50) and combines them with dirty files when computing `overlaps` across worktrees.
 
-### Diubah
-- Stub worker (`apps/cli/src/subagents.ts`) memakai alur direct-claim saat `TASK_ID` tersedia di brief (`compact: true`, `include_context: true`), dan template brief orchestrator diringkas menjadi `TASK_ID` / `WORKTREE` / `GOAL` / `FILES` / `CONTRACTS` / `VERIFY` / `CONSTRAINTS` / `DONE WHEN`.
-- Deskripsi katalog MCP (`apps/cli/src/mcp/catalog.ts`) untuk `claim_task`, `graph_neighbors`, dan `graph_summary` diselaraskan dengan fitur baru.
+### Changed
+- The worker stub (`apps/cli/src/subagents.ts`) uses the direct-claim flow when `TASK_ID` is present in the brief (`compact: true`, `include_context: true`), and the orchestrator brief template is condensed to `TASK_ID` / `WORKTREE` / `GOAL` / `FILES` / `CONTRACTS` / `VERIFY` / `CONSTRAINTS` / `DONE WHEN`.
+- MCP catalog descriptions (`apps/cli/src/mcp/catalog.ts`) for `claim_task`, `graph_neighbors`, and `graph_summary` are aligned with the new features.
 
 ## [0.15.0] - 2026-11-27
 
-### Ditambahkan
-- Resolusi import monorepo & `tsconfig.json` pada `apps/cli/src/db/graph-index.ts`: membaca `pnpm-workspace.yaml`, `package.json` (`workspaces`, `exports`, `main`, `module`, `types` termasuk pemetaan `dist/`/`build/`/`out/`/`lib/` dan `.d.ts` ke `src/`), serta `tsconfig.json` (`baseUrl`, `paths`, `extends` dengan stripping komentar JSONC aman) dalam batas ketat `realRoot` + guard symlink.
-- Ekstraksi barrel re-export (`export * from`, `export type * from`, `export * as <ns> from`, `export { ... } from`) sebagai simbol dan edge `reexport` sehingga file barrel `index.ts` tidak lagi melaporkan `0` simbol atau putus edge dependensi.
-- Pemeriksa kesegaran indeks berbatas `checkGraphFreshness` (maks 100 file via `lstat`/`realpath`/`mtime_ms` tanpa membaca isi file; 64 direktori / 256 entri saat belum terindeks) yang menambahkan hint opsional `stale` dan `stale_reason` (`not_indexed`, `missing_files`, `modified_files`) di `graph_summary`, `graph_impact`, `graph_neighbors`, dan `symbol_search`.
-- Tool MCP read-only `graph_impact` (`depth` 1–3 default `2`, `limit` 1–40 default `20`, `include_tests` default `false`) untuk menelusuri dependent transitif balik sebelum refactor (katalog kini **29** tool default; **33** dengan `--allow-crud`) beserta CLI `catenext index --impact <path> [--depth <n>] [--limit <n>] [--include-tests] [--json]`.
-- Perintah read-only `catenext worktree status [--json]` (`apps/cli/src/worktree-status.ts`) untuk memeriksa branch, jumlah file kotor (`dirty_count`), daftar `modified_files` (maks 50), enrichment lease SQLite aktif, dan peringatan `OVERLAP` file yang diubah bersamaan di beberapa worktree.
+### Added
+- Monorepo and `tsconfig.json` import resolution in `apps/cli/src/db/graph-index.ts`: reads `pnpm-workspace.yaml`, `package.json` (`workspaces`, `exports`, `main`, `module`, `types`, including mapping `dist/`/`build/`/`out/`/`lib/` and `.d.ts` back to `src/`), and `tsconfig.json` (`baseUrl`, `paths`, `extends` with safe JSONC comment stripping) within a strict `realRoot` boundary + symlink guard.
+- Barrel re-export extraction (`export * from`, `export type * from`, `export * as <ns> from`, `export { ... } from`) as symbols and `reexport` edges, so barrel `index.ts` files no longer report `0` symbols or break dependency edges.
+- A bounded index freshness checker `checkGraphFreshness` (max 100 files via `lstat`/`realpath`/`mtime_ms` without reading file contents; 64 directories / 256 entries when not yet indexed) that adds optional `stale` and `stale_reason` hints (`not_indexed`, `missing_files`, `modified_files`) to `graph_summary`, `graph_impact`, `graph_neighbors`, and `symbol_search`.
+- The read-only MCP tool `graph_impact` (`depth` 1–3, default `2`; `limit` 1–40, default `20`; `include_tests` default `false`) to trace transitive reverse dependents before a refactor (the catalog is now **29** default tools; **33** with `--allow-crud`), with the CLI `catenext index --impact <path> [--depth <n>] [--limit <n>] [--include-tests] [--json]`.
+- The read-only command `catenext worktree status [--json]` (`apps/cli/src/worktree-status.ts`) to inspect the branch, dirty file count (`dirty_count`), the `modified_files` list (max 50), active SQLite lease enrichment, and `OVERLAP` warnings for files changed concurrently in several worktrees.
 
-### Diubah
-- Optimasi token `graph_summary` (`packages/shared/src/brief.ts`, `apps/cli/src/db/graph-summary.ts`): menaikkan batas `depth` dari `3` ke `5` (default `2`) untuk pengelompokan monorepo lebih granular serta menyaring file test (`include_tests: false` default) agar tidak menggelembungkan hub produksi dan diagram Mermaid; CLI `catenext index --summary` mendukung `--include-tests`.
-- Penyelarasan dokumentasi `README.md`, `apps/cli/README.md`, `apps/cli/mirror/README.md`, `docs/blueprint.md`, dan `docs/STATUS.md`.
+### Changed
+- `graph_summary` token optimization (`packages/shared/src/brief.ts`, `apps/cli/src/db/graph-summary.ts`): raises the `depth` limit from `3` to `5` (default `2`) for finer monorepo grouping and filters test files (`include_tests: false` by default) so they do not inflate production hubs and Mermaid diagrams; the `catenext index --summary` CLI supports `--include-tests`.
+- Documentation alignment of `README.md`, `apps/cli/README.md`, `apps/cli/mirror/README.md`, `docs/blueprint.md`, and `docs/STATUS.md`.
 
-### Diperbaiki
-- Merakit fixture uji `google_api_key` di `apps/cli/src/scrubber.test.ts` secara dinamis agar tetap menguji sensor tanpa memicu false-positive GitHub Secret Scanning / Push Protection.
-- Normalisasi path worktree yang hilang/prunable di `apps/cli/src/worktree-status.ts` pada Windows dan penambahan timeout `20_000` ms pada uji multi-proses `apps/cli/src/local-service.test.ts`.
-- Menambahkan `paths-ignore` untuk perubahan dokumentasi/lisensi pada `.github/workflows/ci.yml` dan `apps/cli/mirror/.github/workflows/ci.yml`.
+### Fixed
+- Builds the `google_api_key` test fixture in `apps/cli/src/scrubber.test.ts` dynamically so it still tests redaction without triggering GitHub Secret Scanning / Push Protection false positives.
+- Normalizes missing/prunable worktree paths in `apps/cli/src/worktree-status.ts` on Windows and adds a `20_000` ms timeout to the multi-process test in `apps/cli/src/local-service.test.ts`.
+- Adds `paths-ignore` for documentation/license changes in `.github/workflows/ci.yml` and `apps/cli/mirror/.github/workflows/ci.yml`.
 
 ## [0.14.1] - 2026-11-27
 
-### Diperbaiki
-- Mengganti regex tag `<script>` di `extractSfcScriptBlocks` (`apps/cli/src/db/graph-index.ts`) dengan linear character/index scanner (`findTagClose`, `isAllowedScriptType`) untuk menutup alert CodeQL `js/bad-tag-filter`, menangani variasi penutup (`</script >`, `</SCRIPT ...>`), quoted `>` pada atribut, dan batas nama tag (`<scripture>`).
+### Fixed
+- Replaces the `<script>` tag regex in `extractSfcScriptBlocks` (`apps/cli/src/db/graph-index.ts`) with a linear character/index scanner (`findTagClose`, `isAllowedScriptType`) to close the CodeQL `js/bad-tag-filter` alert, handling closing-tag variants (`</script >`, `</SCRIPT ...>`), quoted `>` in attributes, and tag name boundaries (`<scripture>`).
 
 ## [0.14.0] - 2026-11-27
 
-### Ditambahkan
-- Polyglot code graph & FTS5 search: dukungan `.php` (resolusi `use` via `composer.json` PSR-4 `autoload`/`autoload-dev` dalam batas `realRoot`), `.vue`/`.svelte` (ekstraksi blok `<script>` dengan offset baris), ekstraksi simbol `.java`/`.kt`, serta resolusi import lokal untuk Go (`go.mod`), Rust (`mod`, `crate::`, `super::`, `self::`), dan Python lokal/relatif tanpa membuat edge palsu ke stdlib/dependensi eksternal.
-- Ekstensi FTS5 `TEXT_EXT` di `code-search.ts`: `.php`, `.vue`, `.svelte`, `.astro`, `.graphql`, dan `.proto`.
-- Peta arsitektur hemat-token: tool MCP read-only `graph_summary` (`depth`, `max_hubs`, `include_mermaid`) pada katalog `orchestrator` & `worker` (total 28 tool default; 32 dengan `--allow-crud`), serta flag `catenext index --summary`, `--write-doc [slug]` (default `architecture`, `kind: "architecture"`), `--depth <n>`, `--max-hubs <n>`, dan `--json`.
-- Smoke check bundle terisolasi (`--version`, `init`, dan `mcp` JSON-RPC `initialize`) pada `apps/cli/mirror/.github/workflows/ci.yml`.
+### Added
+- Polyglot code graph and FTS5 search: support for `.php` (`use` resolution via `composer.json` PSR-4 `autoload`/`autoload-dev` within the `realRoot` boundary), `.vue`/`.svelte` (`<script>` block extraction with line offsets), `.java`/`.kt` symbol extraction, and local import resolution for Go (`go.mod`), Rust (`mod`, `crate::`, `super::`, `self::`), and local/relative Python, without creating false edges to the stdlib or external dependencies.
+- FTS5 `TEXT_EXT` extensions in `code-search.ts`: `.php`, `.vue`, `.svelte`, `.astro`, `.graphql`, and `.proto`.
+- Token-saving architecture map: the read-only MCP tool `graph_summary` (`depth`, `max_hubs`, `include_mermaid`) in the `orchestrator` and `worker` catalogs (28 default tools in total; 32 with `--allow-crud`), plus the `catenext index --summary`, `--write-doc [slug]` (default `architecture`, `kind: "architecture"`), `--depth <n>`, `--max-hubs <n>`, and `--json` flags.
+- An isolated bundle smoke check (`--version`, `init`, and `mcp` JSON-RPC `initialize`) in `apps/cli/mirror/.github/workflows/ci.yml`.
 
-### Diubah
-- Penutupan handle SQLite mandiri di `code-search.ts`, `graph-index.ts`, dan `graph-summary.ts` memakai `checkpointWalAndClose` untuk mencegah file `-wal`/`-shm` tertinggal, serta sanitasi cell tabel Markdown (`|`, backtick, CR/LF) di `renderArchitectureMarkdown`.
-- Penyelarasan dokumentasi `README.md`, `apps/cli/README.md`, `apps/cli/mirror/README.md`, `docs/blueprint.md`, dan `docs/STATUS.md`.
+### Changed
+- Standalone SQLite handles in `code-search.ts`, `graph-index.ts`, and `graph-summary.ts` close via `checkpointWalAndClose` to prevent leftover `-wal`/`-shm` files, and Markdown table cells (`|`, backtick, CR/LF) are sanitized in `renderArchitectureMarkdown`.
+- Documentation alignment of `README.md`, `apps/cli/README.md`, `apps/cli/mirror/README.md`, `docs/blueprint.md`, and `docs/STATUS.md`.
 
 ## [0.13.0] - 2026-11-27
 
-### Ditambahkan
-- SQLite schema v6 (`code_search_files` + `code_search_fts` FTS5 `unicode61` dengan fallback `LIKE` via `SAVEPOINT`) menggantikan cache JSON `.catenext/cache/*.json` (pruning aman dengan mempertahankan `cli-session-id`).
-- Shared `.gitignore`-aware `workspace-walk` untuk graph indexing & code search (root + nested `.gitignore`, extra skip dir, batas 256 KiB per file, serta guard `lstat`/`realpath` terhadap symlink loop).
-- `catenext backup <out>` (`VACUUM INTO`, rename atomik, izin `0o600`, guard `--force`) dan `catenext restore <file>` (validasi file reguler non-symlink, header SQLite, `integrity_check`, verifikasi tabel Catenext, serta salinan cadangan sebelum swap `--force`).
-- CI lintas-platform (`Linux ARM64`, `macOS`, `Windows`) dan smoke check bundle CLI (`.github/scripts/smoke-cli-bundle.mjs` + `.gitattributes` LF).
+### Added
+- SQLite schema v6 (`code_search_files` + `code_search_fts` FTS5 `unicode61` with a `LIKE` fallback via `SAVEPOINT`) replaces the `.catenext/cache/*.json` JSON cache (safe pruning that keeps `cli-session-id`).
+- A shared `.gitignore`-aware `workspace-walk` for graph indexing and code search (root + nested `.gitignore`, extra skip dirs, a 256 KiB per-file limit, and `lstat`/`realpath` guards against symlink loops).
+- `catenext backup <out>` (`VACUUM INTO`, atomic rename, `0o600` permissions, `--force` guard) and `catenext restore <file>` (regular non-symlink file validation, SQLite header, `integrity_check`, Catenext table verification, and a backup copy before the `--force` swap).
+- Cross-platform CI (`Linux ARM64`, `macOS`, `Windows`) and a CLI bundle smoke check (`.github/scripts/smoke-cli-bundle.mjs` + LF `.gitattributes`).
 
-### Diubah
-- Lifecycle SQLite WAL: `PRAGMA wal_checkpoint(TRUNCATE)` pada `postAction` CLI (kecuali `doctor`/`watch`/`mcp`/`config`/`verify`) dan shutdown MCP (`beforeExit`/`SIGINT`/`SIGTERM`).
-- Keamanan & stdio MCP: perluasan pola sensor `scrubber.ts` (`url_password` + token provider sambil menjaga link PR, SHA commit, UUID), batas frame stdio 1 MiB (`STDIO_DEFAULT_MAX_LINE_SIZE`) dengan `StdioBufferError` + pemulihan JSON-RPC `-32600`, serta penghapusan `apps/cli/AGENTS.md` yang usang.
-- Upgrade **Master Prompt** di `apps/cli/mirror/README.md` serta penyelarasan `README.md` dan `apps/cli/README.md`.
+### Changed
+- SQLite WAL lifecycle: `PRAGMA wal_checkpoint(TRUNCATE)` in the CLI `postAction` (except `doctor`/`watch`/`mcp`/`config`/`verify`) and on MCP shutdown (`beforeExit`/`SIGINT`/`SIGTERM`).
+- Security and MCP stdio: extended `scrubber.ts` redaction patterns (`url_password` + provider tokens while preserving PR links, commit SHAs, UUIDs), a 1 MiB stdio frame limit (`STDIO_DEFAULT_MAX_LINE_SIZE`) with `StdioBufferError` + JSON-RPC `-32600` recovery, and removal of the obsolete `apps/cli/AGENTS.md`.
+- **Master Prompt** upgrade in `apps/cli/mirror/README.md` plus alignment of `README.md` and `apps/cli/README.md`.
 
 ## [0.12.0] - 2026-11-27
 
-Rilis tunggal Epic A (DX onboarding) + Epic B (siklus dokumen) + Epic C (CRUD persona/skill).
+Single release of Epic A (DX onboarding) + Epic B (document lifecycle) + Epic C (persona/skill CRUD).
 
-### Ditambahkan
-- `catenext init --dry-run`: pratinjau seed persona SQLite dan rencana stub agen lewat helper yang sama dengan apply, tanpa menulis config, state, atau file stub.
-- `catenext doctor` dan `catenext verify`: inventori read-only artefak onboarding (`CATENEXT.md`, blok `AGENTS.md`, entry pointer platform, stub agen) plus tips perbaikan bernomor (`sync --force`, `verify`, …); juga melaporkan skill tidak valid dan stub persona hilang.
-- Dukungan VS Code kelas pertama: `.vscode/CATENEXT.md`, stub `.github/agents` (Copilot-native), baris **Mulai cepat** di README; `init`/`sync` tidak lagi memperlakukan `vscode` sebagai MCP-only.
-- SQLite schema v5: kolom `documents.archived_at` untuk soft-archive dokumen proyek (migrasi idempoten; baris lama tetap aktif).
-- MCP `archive_document` / `restore_document`; filter opsional `include_archived` pada `get_project_context` dan `search_context` (default menyembunyikan terarsip).
-- CLI `catenext doc archive|restore`, `doc list --include-archived`, serta `doc get --outline` / `--section` terhubung ke pembacaan MCP yang sama.
-- Skill repo `docs-hygiene`: arsip/restore nyata, audit lewat `get_project_context` + `include_archived`, dan panduan memecah dokumen panjang.
-- `catenext persona remove` (CLI + MCP) dengan guard lease aktif / pemilik workspace root; regenerasi stub IDE setelah `persona set|remove` (`--no-sync` / `--platform`).
-- CLI `catenext skill list|create|set|remove` (+ `load`) untuk skill Markdown di `.catenext/skills/`.
+### Added
+- `catenext init --dry-run`: previews the SQLite persona seed and the agent stub plan through the same helper as apply, without writing config, state, or stub files.
+- `catenext doctor` and `catenext verify`: a read-only inventory of onboarding artifacts (`CATENEXT.md`, the `AGENTS.md` block, platform entry pointers, agent stubs) plus numbered fix tips (`sync --force`, `verify`, …); also reports invalid skills and missing persona stubs.
+- First-class VS Code support: `.vscode/CATENEXT.md`, `.github/agents` stubs (Copilot-native), a **Quick start** row in the README; `init`/`sync` no longer treat `vscode` as MCP-only.
+- SQLite schema v5: a `documents.archived_at` column for soft-archiving project documents (idempotent migration; old rows stay active).
+- MCP `archive_document` / `restore_document`; an optional `include_archived` filter on `get_project_context` and `search_context` (archived items hidden by default).
+- CLI `catenext doc archive|restore`, `doc list --include-archived`, and `doc get --outline` / `--section`, wired to the same MCP reads.
+- The `docs-hygiene` repo skill: real archive/restore, audits via `get_project_context` + `include_archived`, and guidance for splitting long documents.
+- `catenext persona remove` (CLI + MCP) with an active-lease / workspace-root-owner guard; IDE stub regeneration after `persona set|remove` (`--no-sync` / `--platform`).
+- CLI `catenext skill list|create|set|remove` (+ `load`) for Markdown skills in `.catenext/skills/`.
 
-### Diubah
-- Interview `init`: rekomendasi platform mengikuti platform terdeteksi; default seed persona **`matched`**; entry pointer platform hanya direncanakan lewat `planInit` (satu jalur perencanaan).
-- Dokumentasi: paste master prompt pendek selaras `renderMasterPrompt` / `CATENEXT.md`; tips locale (`session_prefs.locale`) di README mirror serta baris platform VS Code di panduan platform.
-- Indeks dokumen default (`doc list`, konteks MCP, pencarian) mengecualikan slug terarsip; `save_document` mempertahankan `archived_at`.
-- README mirror: baris **Mulai cepat** dan bagian **Dokumen dan skill** menjelaskan outline, section, arsip/restore, CRUD persona/skill, filter import template, serta pemetaan perintah CLI ↔ tool MCP.
+### Changed
+- `init` interview: platform recommendations follow the detected platform; the persona seed defaults to **`matched`**; platform entry pointers are planned only through `planInit` (a single planning path).
+- Documentation: the short master prompt paste is aligned with `renderMasterPrompt` / `CATENEXT.md`; locale tips (`session_prefs.locale`) in the mirror README and a VS Code platform row in the platform guide.
+- The default document index (`doc list`, MCP context, search) excludes archived slugs; `save_document` preserves `archived_at`.
+- Mirror README: the **Quick start** row and the **Documents and skills** section explain outlines, sections, archive/restore, persona/skill CRUD, template import filters, and the CLI ↔ MCP tool command mapping.
 
 ## [0.11.1] - 2026-11-27
 
-### Diubah
-- Dokumentasi publik (README mirror): **Mulai cepat**, panduan starter prompt untuk manusia, diagram alur agen, serta dokumentasi `template export|import` dan `catenext watch`.
-- README CLI internal: contoh `catenext watch`.
+### Changed
+- Public documentation (mirror README): **Quick start**, a starter prompt guide for humans, an agent flow diagram, and documentation for `template export|import` and `catenext watch`.
+- Internal CLI README: a `catenext watch` example.
 
 ## [0.11.0] - 2026-11-27
 
-### Ditambahkan
-- `catenext template export` / `catenext template import` untuk bundle personas + skill repo (JSON `catenext.persona-skills` v1) dengan scrubbing secret; opsi `--dry-run`, `--personas-only`, `--skills-only`.
-- Stub agen IDE lebih native: Cursor (`model: inherit`), Antigravity (`.agents/agents` + flag subagent), Codex (`.codex/agents/*.toml`), serta entry pointer Claude Code yang diperkaya.
-- `catenext watch` (`--interval`, `--once`, `--epic`, `--json`): ringkasan terminal board, lease/worktree aktif, pending approval, dan `task_events` terbaru lewat polling SQLite read-only tanpa mengunci writer.
+### Added
+- `catenext template export` / `catenext template import` for persona + repo skill bundles (JSON `catenext.persona-skills` v1) with secret scrubbing; `--dry-run`, `--personas-only`, `--skills-only` options.
+- More native IDE agent stubs: Cursor (`model: inherit`), Antigravity (`.agents/agents` + subagent flag), Codex (`.codex/agents/*.toml`), and an enriched Claude Code entry pointer.
+- `catenext watch` (`--interval`, `--once`, `--epic`, `--json`): a terminal summary of the board, active leases/worktrees, pending approvals, and recent `task_events` via read-only SQLite polling without locking the writer.
 
 ## [0.10.0] - 2026-11-27
 
-### Ditambahkan
-- Managed worktrees: `claim --create-worktree` / `--worktree`, `worktree list`, dan `worktree prune` (preview default; `--apply` hanya menghapus checkout managed yang eligible — bukan primary/active/dirty/unmanaged, dan tidak menghapus branch).
-- `catenext doctor` (read-only; `--fix` hanya perbaikan aman mode/izin file state; tidak pernah prune worktree).
-- Stable Node launcher: `init`/`sync` memilih ServBay/nvm `current` atau `node` di PATH daripada `process.execPath` yang berversi; override dengan `--mcp-command`.
-- MCP planning CRUD (`update_task`, `update_epic`, `set_dependencies`, `cancel_task`) tersembunyi/ditolak kecuali proses diluncurkan dengan `--allow-crud` eksplisit (role worker tetap ditolak); approval tetap CLI-human-only.
-- SQLite schema v4: persistensi `position` task serta resolusi persona ID namespace proyek.
+### Added
+- Managed worktrees: `claim --create-worktree` / `--worktree`, `worktree list`, and `worktree prune` (preview by default; `--apply` only removes eligible managed checkouts — not primary/active/dirty/unmanaged ones — and does not delete branches).
+- `catenext doctor` (read-only; `--fix` only applies safe state file mode/permission fixes; never prunes worktrees).
+- Stable Node launcher: `init`/`sync` pick ServBay/nvm `current` or `node` on PATH instead of the versioned `process.execPath`; override with `--mcp-command`.
+- MCP planning CRUD (`update_task`, `update_epic`, `set_dependencies`, `cancel_task`) is hidden/rejected unless the process is launched with an explicit `--allow-crud` (the worker role is still rejected); approval stays CLI-human-only.
+- SQLite schema v4: task `position` persistence and project-namespaced persona ID resolution.
 
-### Diubah
-- Doctor memakai inventori registrasi Git worktree (bukan lifecycle inventory penuh) agar tetap read-only dan independen dari ketersediaan SQLite.
+### Changed
+- Doctor uses the Git worktree registration inventory (not the full lifecycle inventory) so it stays read-only and independent of SQLite availability.
 
 ## [0.9.0] - 2026-11-27
 
-### Ditambahkan
-- Filter katalog MCP opsional lewat `catenext mcp --role <orchestrator|worker>`; tanpa flag, semua tool tetap tersedia.
-- `get_document` dapat mengembalikan outline heading Markdown (`outline_only`) atau satu bagian (`section`). `claim_task` dengan `compact: true` mengembalikan ringkasan handoff dependensi; handoff lengkap tetap menjadi default dan bisa dibaca lewat `get_project_context` dengan lease aktif.
-- `catenext log` mendukung filter `--event`, `--actor`, dan `--since`, serta keluaran `--format table|json|csv`. Opsi `--json` tetap tersedia.
+### Added
+- Optional MCP catalog filtering via `catenext mcp --role <orchestrator|worker>`; without the flag, all tools remain available.
+- `get_document` can return a Markdown heading outline (`outline_only`) or a single section (`section`). `claim_task` with `compact: true` returns a summary of dependency handoffs; full handoffs remain the default and can be read through `get_project_context` with an active lease.
+- `catenext log` supports `--event`, `--actor`, and `--since` filters, and `--format table|json|csv` output. The `--json` option is still available.
 
-### Diubah
-- Katalog `tools/list` MCP lebih ringkas: deskripsi dipendekkan dan metadata JSON Schema yang berulang dikurangi, tanpa melonggarkan validasi input.
-- Server MCP memakai implementasi stdio internal yang ringan. Paket CLI dibundel tanpa dependensi npm runtime.
-- Kebijakan MCP konsisten menolak `approve_plan` dan `approve`, serta mengarahkan pengguna ke `catenext task approve` dan `catenext review approve` di CLI.
-- Validasi skill repo diperketat: indeks melaporkan nama duplikat atau skill tidak valid, dan pembacaan serta penulisan memeriksa path, isi skill, dan indikasi secret.
+### Changed
+- A more compact MCP `tools/list` catalog: shorter descriptions and less repeated JSON Schema metadata, without loosening input validation.
+- The MCP server uses a lightweight internal stdio implementation. The CLI package is bundled with no runtime npm dependencies.
+- MCP policy consistently rejects `approve_plan` and `approve`, and directs users to `catenext task approve` and `catenext review approve` in the CLI.
+- Stricter repo skill validation: the index reports duplicate names or invalid skills, and reads and writes check paths, skill content, and signs of secrets.
 
 ## [0.8.0] - 2026-11-27
 
-### Ditambahkan
-- Task & Epic CRUD lokal: `catenext epic update`, `catenext task update` (`--title`, `--prompt`, `--persona`, `--role`, `--repo`, `--clear-stale`), `catenext task cancel`, dan `catenext task deps` dengan validasi dependensi dan deteksi siklus DAG serta audit event `task_events`.
-- Template epic siap pakai (`EPIC_TEMPLATES`: `fitur-login`, `crud-api`) lewat `catenext epic templates` dan `catenext epic create --template <id>`, serta pembuatan task inline via flag pada `catenext task create` (`--title`, `--prompt`, `--persona`, `--role`, `--repo`, `--depends-on`, `--requires-approval`).
-- Paparan opsional `session_prefs.locale` pada respons MCP `session_brief` dan `get_project_context`.
-- Flag `--force` pada `catenext sync` untuk memaksa pembaruan entri MCP, blok `AGENTS.md`, `CATENEXT.md`, pointer platform, dan stub agen.
-- Rangkaian unit test dedicated untuk `verify.ts`, `interview.ts`, `planning.ts`, dan `agents/entry-pointers.ts`, plus cakupan test baru untuk CRUD, `sync --force`, `planRemove`, `SUBAGENT_DIRS`, dan validasi URL PR multi-Git.
+### Added
+- Local Task & Epic CRUD: `catenext epic update`, `catenext task update` (`--title`, `--prompt`, `--persona`, `--role`, `--repo`, `--clear-stale`), `catenext task cancel`, and `catenext task deps`, with dependency validation, DAG cycle detection, and `task_events` audit events.
+- Ready-made epic templates (`EPIC_TEMPLATES`: `fitur-login`, `crud-api`) via `catenext epic templates` and `catenext epic create --template <id>`, plus inline task creation via flags on `catenext task create` (`--title`, `--prompt`, `--persona`, `--role`, `--repo`, `--depends-on`, `--requires-approval`).
+- Optional exposure of `session_prefs.locale` in the MCP `session_brief` and `get_project_context` responses.
+- A `--force` flag on `catenext sync` to force updates of the MCP entry, the `AGENTS.md` block, `CATENEXT.md`, platform pointers, and agent stubs.
+- Dedicated unit test suites for `verify.ts`, `interview.ts`, `planning.ts`, and `agents/entry-pointers.ts`, plus new test coverage for CRUD, `sync --force`, `planRemove`, `SUBAGENT_DIRS`, and multi-Git PR URL validation.
 
-### Diubah
-- `planRemove` kini membersihkan stub di semua platform terpilih beserta `CATENEXT.md` dan `PLATFORM_ENTRY_FILES`; `planSync` memakai perbandingan `Set` untuk perubahan platform; dan `SUBAGENT_DIRS` untuk `codex`/`vscode` tidak lagi jatuh ke `.claude/agents`.
-- `PullRequestUrlSchema` digeneralisasi untuk GitHub, GitLab (`/merge_requests/`, `/-/merge_requests/`), Bitbucket (`/pull-requests/`), dan Gitea (`/pulls/`), serta `PullRequestRefSchema.url` menjadi opsional untuk mendukung review lokal tanpa URL PR.
+### Changed
+- `planRemove` now cleans stubs on all selected platforms along with `CATENEXT.md` and `PLATFORM_ENTRY_FILES`; `planSync` uses a `Set` comparison for platform changes; and `SUBAGENT_DIRS` for `codex`/`vscode` no longer falls back to `.claude/agents`.
+- `PullRequestUrlSchema` is generalized for GitHub, GitLab (`/merge_requests/`, `/-/merge_requests/`), Bitbucket (`/pull-requests/`), and Gitea (`/pulls/`), and `PullRequestRefSchema.url` becomes optional to support local reviews without a PR URL.
 
 ## [0.7.0] - 2026-11-27
 
-### Ditambahkan
-- MCP tool `search_code` dengan cuplikan kode kontekstual (`context_lines`), plus dukungan `workspace_roots` pada `catenext index` dan fallback Node.js saat `rg` tidak tersedia.
-- Metadata worktree pada lease (`worktree.session`, `worktree.branch`, `worktree.base_branch`, `integrated_commit`), pembersihan otomatis lease kedaluwarsa, serta peringatan dirty tree saat handoff.
-- SQLite `WAL` mode, `busy_timeout = 5000`, `foreign_keys = ON`, permission file `0o600` (`.sqlite`, `-wal`, `-shm`), recovery lock stale berbasis PID + timestamp + symlink/hardlink check, path baca read-only tanpa `.lock`, partial diff write (`saveProjectDiff`), serta migrasi skema idempoten (`v1 -> v2 -> v3`).
-- Tabel audit `task_events` di SQLite untuk mencatat `claim`, `release`, `block`, `handoff`, `manage_task`, `review_pull_request`, dan `lease_expired`, beserta perintah CLI `catenext log [task_id] [-n/--limit] [--json]`.
-- Subcommand CLI `catenext permission` (`list`, `set`, `grant`, `revoke`) untuk mengelola matriks permission lokal, serta pemeriksaan mode `0o600` file SQLite pada `catenext verify` di POSIX.
+### Added
+- The MCP tool `search_code` with contextual code snippets (`context_lines`), plus `workspace_roots` support in `catenext index` and a Node.js fallback when `rg` is unavailable.
+- Worktree metadata on leases (`worktree.session`, `worktree.branch`, `worktree.base_branch`, `integrated_commit`), automatic cleanup of expired leases, and a dirty tree warning on handoff.
+- SQLite `WAL` mode, `busy_timeout = 5000`, `foreign_keys = ON`, `0o600` file permissions (`.sqlite`, `-wal`, `-shm`), stale lock recovery based on PID + timestamp + symlink/hardlink checks, a read-only read path without `.lock`, partial diff writes (`saveProjectDiff`), and idempotent schema migrations (`v1 -> v2 -> v3`).
+- A `task_events` audit table in SQLite recording `claim`, `release`, `block`, `handoff`, `manage_task`, `review_pull_request`, and `lease_expired`, with the CLI command `catenext log [task_id] [-n/--limit] [--json]`.
+- The CLI subcommand `catenext permission` (`list`, `set`, `grant`, `revoke`) to manage the local permission matrix, plus a `0o600` SQLite file mode check in `catenext verify` on POSIX.
 
-### Diubah
-- Perbaikan code graph: resolusi ekstensi `.js`/`.ts`/`.tsx`/`.jsx` dan `index.*`, `graph_neighbors` depth=2 yang akurat, incremental re-index berdasarkan mtime/hash, dan ekstraksi simbol multi-bahasa (TS/JS, Python, Go, Rust).
-- `scrubber.ts`: sensor nilai secret pada key JSON/objek terpetik (`"api_key": "..."`, `'token': '...'`) tanpa merusak JSON valid atau melakukan redaksi ganda; penyatuan `SCRUB_TOOL_FIELDS` dan `DEFAULT_SCRUB_SKIP_KEYS` (termasuk `path` dan `query`) di MCP server dan `LocalService`.
-- Penegakan matriks permission pada `upsert_persona` dan pengaturan via agent, serta validasi `manage_roots add` agar hanya menerima direktori nyata non-symlink.
+### Changed
+- Code graph fixes: `.js`/`.ts`/`.tsx`/`.jsx` and `index.*` extension resolution, accurate `graph_neighbors` depth=2, incremental re-indexing based on mtime/hash, and multi-language symbol extraction (TS/JS, Python, Go, Rust).
+- `scrubber.ts`: redacts secret values in quoted JSON/object keys (`"api_key": "..."`, `'token': '...'`) without breaking valid JSON or double-redacting; unifies `SCRUB_TOOL_FIELDS` and `DEFAULT_SCRUB_SKIP_KEYS` (including `path` and `query`) across the MCP server and `LocalService`.
+- Permission matrix enforcement on `upsert_persona` and agent-driven settings, plus `manage_roots add` validation so it only accepts real non-symlink directories.
 
 ## [0.6.2] - 2026-11-27
 
-### Ditambahkan
-- README: bagian **Memperbarui Catenext** (upgrade CLI + `sync --force` + restart IDE).
+### Added
+- README: an **Updating Catenext** section (CLI upgrade + `sync --force` + IDE restart).
 
-### Diubah
-- README mirror publik: logo/wordmark Catenext + badge npm di header.
-- Master prompt / aturan orchestrator: jika research, fetch, browser, atau akses lain
-  tidak tersedia, minta izin/bantuan user (`ACCESS NEEDED`) — jangan mengarang hasil.
-- Aturan eksplisit: **jangan pernah mempublikasikan** kredensial atau secret krusial
-  (handoff, docs, git, PR, issues) — cukup path; scrubber tetap best-effort.
-- Cheat sheet master prompt: baris upgrade CLI.
+### Changed
+- Public mirror README: Catenext logo/wordmark + npm badge in the header.
+- Master prompt / orchestrator rules: if research, fetch, browser, or other access
+  is unavailable, ask the user for permission/help (`ACCESS NEEDED`) — do not invent results.
+- Explicit rule: **never publish** credentials or critical secrets
+  (handoffs, docs, git, PRs, issues) — a path is enough; the scrubber remains best-effort.
+- Master prompt cheat sheet: a CLI upgrade line.
 
 ## [0.6.1] - 2026-11-27
 
-### Diubah
-- Seed persona default **`matched`**: hanya subagent yang cocok dengan stack/repo
-  (mis. React → `fe`+`reviewer`; API Go → `be`+`reviewer`). Role lain (`tester`,
-  `security`, `scribe`, …) ditambah nanti lewat `catenext persona set` + `sync`.
-- Interview `init` / `interview_setup`: opsi `matched` (rekomendasi), `minimal`, `all`, `none`.
-- Deteksi stack Android (`build.gradle`, `AndroidManifest.xml`, …).
+### Changed
+- Default persona seed **`matched`**: only subagents that match the stack/repo
+  (e.g. React → `fe`+`reviewer`; Go API → `be`+`reviewer`). Other roles (`tester`,
+  `security`, `scribe`, …) are added later via `catenext persona set` + `sync`.
+- `init` / `interview_setup` interview: options `matched` (recommended), `minimal`, `all`, `none`.
+- Android stack detection (`build.gradle`, `AndroidManifest.xml`, …).
 
 ## [0.6.0] - 2026-11-27
 
-### Ditambahkan
-- SQLite state default `.catenext/catenext.sqlite` (migrasi sekali dari `state.json` → `*.bak`).
-- `catenext init` interview (TTY) + `--yes`; seed persona `be`/`fe`/`tester`/`android`/`security`/`reviewer`/`scribe`.
+### Added
+- Default SQLite state `.catenext/catenext.sqlite` (one-time migration from `state.json` → `*.bak`).
+- `catenext init` interview (TTY) + `--yes`; persona seed `be`/`fe`/`tester`/`android`/`security`/`reviewer`/`scribe`.
 - MCP/CLI: `interview_setup`, `session_brief` / `catenext brief`, `manage_roots` / `catenext root`, `graph_neighbors`, `symbol_search`, `catenext index`.
-- Agent stubs English multi-platform (Claude/Cursor/Antigravity/OpenCode) + orchestrator stubs; stack in agent context.
-- Root `CATENEXT.md` master prompt for new sessions; platform entry files (`CLAUDE.md`, `.cursor/CATENEXT.md`, …) redirect there, then `AGENTS.md`.
+- English multi-platform agent stubs (Claude/Cursor/Antigravity/OpenCode) + orchestrator stubs; stack in agent context.
+- Root `CATENEXT.md` master prompt for new sessions; platform entry files (`CLAUDE.md`, `.cursor/CATENEXT.md`, …) redirect there, then to `AGENTS.md`.
 - `session_brief.pending_approvals` with approve/revise/next options for human chat gates.
-- README Master Prompt awal untuk cold-start chat (salin-tempel), termasuk **Bootstrap (install/init)**.
-- Parallel subagents wajib worktree terpisah; orchestrator memantau semua worktree, mengintegrasikan, lalu bertanya manusia: PR | merge | revise | next.
-- Kickoff brainstorm + `sync-board` / skill `cross-agent-sync`; persona `scribe` + skill `docs-hygiene` untuk merapikan dokumen.
+- An initial README Master Prompt for cold-start chats (copy-paste), including **Bootstrap (install/init)**.
+- Parallel subagents require separate worktrees; the orchestrator monitors all worktrees, integrates, then asks the human: PR | merge | revise | next.
+- Kickoff brainstorm + `sync-board` / `cross-agent-sync` skill; a `scribe` persona + `docs-hygiene` skill for tidying documents.
 
 ### Changed
 - CLI and stdio MCP share local task, handoff, persona, and document state in SQLite.
 - Compact MCP JSON (no pretty-print); board titles/blockers truncated unless `verbose`.
 - `init`, `sync`, `verify`, and `remove` accept `--platform` for MCP setup.
-- `approve` / `approve_plan` hanya lewat CLI manusia; jalur MCP agen ditolak.
-- Token lease task/review di-hash (`sha256.…`) di state; pemanggil tetap memakai token plaintext.
-- README mirror publik (`catenext-cli`): panduan lokal SQLite, master prompt `CATENEXT.md`,
-  worktree paralel, approval manusia; hilangkan alur Cloud/login/dashboard.
-- Master prompt (`renderMasterPrompt` / README): bagian Bootstrap agar agen bisa `npm install -g catenext`
-  + `init`/`verify` dari chat sebelum orkestrasi.
+- `approve` / `approve_plan` only through the human CLI; the agent MCP path is rejected.
+- Task/review lease tokens are hashed (`sha256.…`) in state; callers still use the plaintext token.
+- Public mirror README (`catenext-cli`): local SQLite guide, the `CATENEXT.md` master prompt,
+  parallel worktrees, human approval; removes the Cloud/login/dashboard flow.
+- Master prompt (`renderMasterPrompt` / README): a Bootstrap section so agents can `npm install -g catenext`
+  + `init`/`verify` from chat before orchestration.
 
 ### Removed
 - Web dashboard, Cloud API, browser login, premium quotas, and deployment configuration.
 - Existing cloud data is not migrated automatically.
-- Default JSON `state.json` as canonical store (legacy migrate only).
+- Default JSON `state.json` as the canonical store (legacy migration only).
 
 ## [0.5.0] - 2026-11-26
 
-### Ditambahkan
-- Semantic search: embedding cache (`embedding_cache`) + indeks proyek
-  (`embedding_index`), tool MCP `search_context`, `POST /api/v1/agent/search`, Web **Cari**,
-  CLI `catenext search`, indeks kode lokal di `.catenext/cache/code-embeddings/`.
-- Rerank opsional (`CATENEXT_RERANK_API_KEY`); tanpa key → degraded (cosine saja).
-- Kuota `search_queries_per_day` dan `indexed_chars`.
-- Docs `/docs/search`. Migrasi API `0009_embedding_search.sql`.
+### Added
+- Semantic search: an embedding cache (`embedding_cache`) + project index
+  (`embedding_index`), the MCP tool `search_context`, `POST /api/v1/agent/search`, a Web **Search** page,
+  CLI `catenext search`, and a local code index in `.catenext/cache/code-embeddings/`.
+- Optional rerank (`CATENEXT_RERANK_API_KEY`); without a key → degraded (cosine only).
+- `search_queries_per_day` and `indexed_chars` quotas.
+- Docs `/docs/search`. API migration `0009_embedding_search.sql`.
 
 ## [0.4.0] - 2026-11-26
 
-### Ditambahkan
-- Proyek: `layout` `monorepo` | `polyrepo` (default). Monorepo: `claim_task` / `catenext claim`
-  wajib worktree (`worktree_required`). Polyrepo: worktree tetap opsional. Diset di Web
-  (pengaturan proyek), bukan autodetect.
-- `complete_handoff` / `catenext done` wajib `pull_request` (`--pr` + `--base`); status selalu
-  `NEEDS_REVIEW` sampai manusia approve/merge PR. Tanpa status ship tambahan sebelum commit.
-- Web: tombol **Salin prompt orchestrator** per task (prompt delegasi ke subagent, termasuk
-  worktree/PR bila monorepo).
-- Web: halaman dokumentasi produk `/docs` (konsep, mulai cepat, orchestrator & subagent, multi-repo,
-  revisi, dokumen proyek, review PR, daftar perintah, data, kuota, dan pemecahan masalah), ditautkan
-  dari header dan footer landing. Header/footer/font halaman publik dipindah ke
+### Added
+- Projects: `layout` `monorepo` | `polyrepo` (default). Monorepo: `claim_task` / `catenext claim`
+  require a worktree (`worktree_required`). Polyrepo: worktrees stay optional. Set in the Web app
+  (project settings), not autodetected.
+- `complete_handoff` / `catenext done` require `pull_request` (`--pr` + `--base`); status stays
+  `NEEDS_REVIEW` until a human approves/merges the PR. No extra ship status before commit.
+- Web: a **Copy orchestrator prompt** button per task (a delegation prompt for the subagent, including
+  worktree/PR for monorepos).
+- Web: a product documentation page `/docs` (concepts, quick start, orchestrator and subagents, multi-repo,
+  revisions, project documents, PR review, command list, data, quotas, and troubleshooting), linked
+  from the landing header and footer. The public page header/footer/fonts moved to
   `components/site/chrome.tsx`.
-- Migrasi API `0008_project_layout.sql`.
+- API migration `0008_project_layout.sql`.
 
-### Diubah
-- CLI: `catenext doc save` memakai `--expected-version` (bukan `--version`, bentrok flag versi CLI).
-- Kanban: kolom **Menunggu review PR**; DONE dari NEEDS_REVIEW lewat panel PR, bukan drag Approve.
-- MCP/CLI/subagent: instruksi claim/handoff selaras (commit di branch OK; serahkan lewat PR).
-- README mirror publik `catenext-cli`: alur master prompt, orchestrator dan persona, multi-repo,
-  revisi, dokumen proyek, tabel perintah CLI ↔ MCP, data yang dikirim, dan pemecahan masalah.
+### Changed
+- CLI: `catenext doc save` uses `--expected-version` (not `--version`, which clashes with the CLI version flag).
+- Kanban: an **Awaiting PR review** column; DONE from NEEDS_REVIEW goes through the PR panel, not an Approve drag.
+- MCP/CLI/subagent: aligned claim/handoff instructions (committing on the branch is fine; hand off via PR).
+- Public mirror README `catenext-cli`: master prompt flow, orchestrator and personas, multi-repo,
+  revisions, project documents, CLI ↔ MCP command table, data sent, and troubleshooting.
 
 ## [0.3.0] - 2026-11-25
 
-### Ditambahkan
-- Orchestrator: agen utama sesi menjadi orchestrator, persona menjadi subagent. `catenext init`
-  menulis aturan orchestrator di blok `AGENTS.md`; Web menampilkan **master prompt** yang sama
-  setelah proyek dibuat (tombol *Master prompt* di halaman proyek).
-- MCP `manage_task` (CLI `catenext revise`, `catenext assign`): revisi memindahkan task
-  NEEDS_REVIEW/DONE ke kolom Revisi tanpa membuat task baru, opsional mengganti persona;
-  `assign` menetapkan persona/role task yang belum dikerjakan.
-- Multi-repo: persona proyek memegang repo (`repos`, CLI `catenext persona set --repo be`); task
-  tanpa `target_repo` diarahkan ke repo persona; claim dari checkout repo lain ditolak
-  (`persona_repo_mismatch`). MCP `get_project_board` (CLI `catenext board`) menampilkan papan
-  lintas repo untuk orchestrator.
-- Dokumen proyek di Cloud (blueprint, ERD, arsitektur, kontrak API, keputusan): MCP
-  `get_document`/`save_document` (CLI `catenext doc list|get|save`) dengan `expected_version`
-  agar sesi lain tidak tertimpa; tab *Dokumen* di Web. `get_project_context` membawa
-  `project_repos` dan indeks dokumen.
-- Kuota Free per fitur: 2 dokumen (maks. 5.000 karakter), 2 repo per proyek, 5 revisi per bulan,
-  1 task dikerjakan bersamaan. Pro/Team longgar.
+### Added
+- Orchestrator: the session's main agent becomes the orchestrator, and personas become subagents. `catenext init`
+  writes orchestrator rules into the `AGENTS.md` block; the Web app shows the same **master prompt**
+  after a project is created (the *Master prompt* button on the project page).
+- MCP `manage_task` (CLI `catenext revise`, `catenext assign`): revision moves a
+  NEEDS_REVIEW/DONE task to the Revision column without creating a new task, optionally changing the persona;
+  `assign` sets the persona/role of a task that has not been started.
+- Multi-repo: project personas own repos (`repos`, CLI `catenext persona set --repo be`); tasks
+  without a `target_repo` are routed to the persona's repo; claims from another repo's checkout are rejected
+  (`persona_repo_mismatch`). MCP `get_project_board` (CLI `catenext board`) shows a cross-repo board
+  for the orchestrator.
+- Project documents in the Cloud (blueprint, ERD, architecture, API contracts, decisions): MCP
+  `get_document`/`save_document` (CLI `catenext doc list|get|save`) with `expected_version`
+  so other sessions do not overwrite them; a *Documents* tab in the Web app. `get_project_context` carries
+  `project_repos` and the document index.
+- Per-feature Free quotas: 2 documents (max 5,000 characters), 2 repos per project, 5 revisions per month,
+  1 task in progress at a time. Pro/Team are relaxed.
 
-### Diubah
-- `upsert_persona` / `catenext persona set` tanpa aturan kini mempertahankan aturan lama; persona
-  proyek baru mewarisi aturan persona master (workspace) beralias sama. Kirim `rules: []` untuk
-  mengosongkan.
-- Subagent Claude Code (`catenext sync`) memuat repo yang dipegang dan batas subagent.
-- Web: landing `/` menegaskan value prop literal (orkestrasi task antar-agen AI coding), brand
-  Catenext di hero, bagian masalah→solusi, fitur dirapikan, tipografi Bricolage/Figtree hanya di
-  landing (dashboard tetap system stack), dan metadata SEO diselaraskan.
+### Changed
+- `upsert_persona` / `catenext persona set` without rules now keeps the existing rules; new project
+  personas inherit the rules of the master (workspace) persona with the same alias. Send `rules: []` to
+  clear them.
+- Claude Code subagents (`catenext sync`) include the repos they own and the subagent boundaries.
+- Web: the `/` landing page states the literal value proposition (task orchestration across AI coding agents), the
+  Catenext brand in the hero, a problem→solution section, tidied features, Bricolage/Figtree typography only on the
+  landing page (the dashboard keeps the system stack), and aligned SEO metadata.
 
 ## [0.2.0] - 2026-11-25
 
-### Ditambahkan
-- CLI dan MCP: antrean, klaim, keputusan, dan pengecekan merge PR GitHub. Handoff lewat PR menahan
-  task hilir sampai merge terverifikasi dan persetujuan pada SHA yang tepat terpenuhi.
-- `catenext claim --worktree` memakai lease sesi dan reservasi branch sehingga task independen
-  dapat berjalan paralel dalam satu repo. `catenext release` melepas lease untuk sesi lain.
-- `catenext skill load --revision <sha>` dan MCP `load_skill` membaca versi skill yang sama dari Git.
-  Indeks bersama diterbitkan lewat `sync` dari default branch origin yang sudah diperbarui.
-- Dashboard: tab Pull request, progres implementasi hingga merge, dan persetujuan per commit.
-- Persona penanggung jawab per task (`persona_id`). Role task mengikuti persona; bila hanya satu
-  persona yang cocok dengan role, persona itu dipasang otomatis. Dipilih di form task baru dan drawer
-  task, tampil sebagai badge di kartu.
-- Agen: `get_ready_tasks`/`claim_task` dengan `agent_alias` hanya mengambil task milik persona itu
-  (claim task milik persona lain ditolak 403); `claim_task` mengembalikan aturan persona; `create_tasks`
-  menerima `persona` (alias). CLI: `catenext next --as <alias>` dan `catenext claim <id> --as <alias>`.
-- `catenext sync` membuat subagent Claude Code per persona di `.claude/agents/<alias>.md`, sehingga
-  orchestrator cukup memanggil persona (mis. "adel, kerjakan"). `catenext remove` ikut membersihkannya.
-- Web: landing page publik di `/` (sebelumnya redirect ke `/projects`): hero, cara kerja, fitur,
-  mulai cepat dengan perintah CLI, harga dari `PLAN_LIMITS`, dan footer ke mirror CLI + npm.
-  Header menampilkan "Buka dashboard" bila sudah login. Dashboard tetap di `/projects`.
-- Web: metadata SEO untuk landing (title, description, OpenGraph, Twitter) dengan `metadataBase`
-  dari `PUBLIC_URL`; `app/robots.ts` dan `app/sitemap.ts` (izinkan `/`, `/login`, `/signup`;
-  blokir dashboard dan `/api`).
-- Dashboard: ubah nama proyek (ikon pensil di samping judul), serta edit dan hapus epic dari kartu
-  epic. Hapus epic meminta konfirmasi dan menyebut jumlah task yang ikut terhapus.
-- API: `DELETE /epics/:id` menolak (409 `epic_in_progress`) bila ada task di epic itu yang sedang
-  dikerjakan agen, sama seperti hapus task.
+### Added
+- CLI and MCP: queueing, claiming, decisions, and GitHub PR merge checks. A handoff through a PR holds
+  downstream tasks until the merge is verified and approval at the exact SHA is met.
+- `catenext claim --worktree` uses session leases and branch reservations so independent tasks
+  can run in parallel in one repo. `catenext release` releases a lease for another session.
+- `catenext skill load --revision <sha>` and MCP `load_skill` read the same skill version from Git.
+  The shared index is published via `sync` from the updated origin default branch.
+- Dashboard: a Pull request tab, implementation progress up to merge, and per-commit approval.
+- A responsible persona per task (`persona_id`). The task role follows the persona; when only one
+  persona matches the role, it is assigned automatically. Chosen in the new task form and the task
+  drawer, shown as a badge on the card.
+- Agents: `get_ready_tasks`/`claim_task` with `agent_alias` only take tasks owned by that persona
+  (claiming another persona's task is rejected with 403); `claim_task` returns the persona rules; `create_tasks`
+  accepts `persona` (alias). CLI: `catenext next --as <alias>` and `catenext claim <id> --as <alias>`.
+- `catenext sync` creates a Claude Code subagent per persona in `.claude/agents/<alias>.md`, so
+  the orchestrator only needs to call the persona (e.g. "adel, kerjakan", i.e. "adel, work on it"). `catenext remove` cleans them up too.
+- Web: a public landing page at `/` (previously a redirect to `/projects`): hero, how it works, features,
+  quick start with CLI commands, pricing from `PLAN_LIMITS`, and a footer linking to the CLI mirror + npm.
+  The header shows "Open dashboard" when logged in. The dashboard stays at `/projects`.
+- Web: SEO metadata for the landing page (title, description, OpenGraph, Twitter) with `metadataBase`
+  from `PUBLIC_URL`; `app/robots.ts` and `app/sitemap.ts` (allow `/`, `/login`, `/signup`;
+  block the dashboard and `/api`).
+- Dashboard: rename a project (pencil icon next to the title), and edit and delete epics from the epic
+  card. Deleting an epic asks for confirmation and states how many tasks will be deleted with it.
+- API: `DELETE /epics/:id` refuses (409 `epic_in_progress`) when a task in that epic is being
+  worked on by an agent, the same as deleting a task.
 
-### Diperbaiki
-- API: `PATCH /projects/:id` dan `PATCH /personas/:id` tidak lagi mengosongkan `detected_stack` /
-  `rules` yang tidak dikirim (skema update dari `.partial()` Zod 4 tetap mengisi nilai default).
-- Workflow Release CLI: typecheck/test lewat turbo sehingga `@catenext/shared` di-build lebih dulu;
-  root monorepo diganti nama `catenext-monorepo` agar `--filter catenext` tidak ikut menjalankan root.
-- `scripts/build-cli-mirror.mjs` menyalin file dengan baca/tulis biasa, bukan `fs.cpSync`, yang gagal
-  EACCES di workspace runner self-hosted.
-- CI dan Release CLI memakai `shell: bash` (di container, default `sh` gagal "Bad substitution"
-  pada `${GITHUB_SHA::7}` saat push ke mirror).
+### Fixed
+- API: `PATCH /projects/:id` and `PATCH /personas/:id` no longer clear `detected_stack` /
+  `rules` that were not sent (the update schema from Zod 4 `.partial()` still filled default values).
+- Release CLI workflow: typecheck/test run through turbo so `@catenext/shared` is built first;
+  the monorepo root is renamed `catenext-monorepo` so `--filter catenext` does not also run the root.
+- `scripts/build-cli-mirror.mjs` copies files with plain read/write instead of `fs.cpSync`, which failed
+  with EACCES in the self-hosted runner workspace.
+- CI and Release CLI use `shell: bash` (in the container, the default `sh` failed with "Bad substitution"
+  on `${GITHUB_SHA::7}` when pushing to the mirror).
 
-### Diubah
-- Web: halaman Paket & kuota (`/upgrade`) kini menampilkan retensi handoff untuk setiap paket;
-  label harga & fitur paket dipindah ke `apps/web/lib/plans.ts` dan dipakai bersama landing page.
-- CI dan Release CLI di repo `catenext` berjalan di runner self-hosted (`docs/runner.md`);
-  job berjalan di container `node:22-bookworm` (Postgres lewat nama service, store pnpm di volume Docker lokal tanpa cache GitHub). Publish npm tetap di runner GitHub demi provenance.
+### Changed
+- Web: the Plans & quotas page (`/upgrade`) now shows handoff retention for each plan;
+  plan pricing and feature labels moved to `apps/web/lib/plans.ts` and are shared with the landing page.
+- CI and Release CLI in the `catenext` repo run on a self-hosted runner (`docs/runner.md`);
+  jobs run in a `node:22-bookworm` container (Postgres via the service name, the pnpm store in a local Docker volume without the GitHub cache). npm publishing stays on a GitHub runner for provenance.
 
 ## [0.1.2] - 2026-11-25
 
-### Diperbaiki
-- `npx catenext init` kini menulis entri MCP `npx -y catenext mcp`. Di 0.1.1 entri menunjuk ke
-  skrip di cache `~/.npm/_npx/...` yang bisa terhapus kapan saja, sehingga server MCP berhenti
-  jalan. Pasang ulang dengan `npx -y catenext@latest sync --fix` atau `init` ulang.
+### Fixed
+- `npx catenext init` now writes the MCP entry `npx -y catenext mcp`. In 0.1.1 the entry pointed to
+  a script in the `~/.npm/_npx/...` cache that could be deleted at any time, stopping the MCP server.
+  Reinstall with `npx -y catenext@latest sync --fix` or rerun `init`.
 
-### Diubah
-- README CLI: alur pemasangan per repo tanpa instalasi global.
+### Changed
+- CLI README: per-repo installation flow without a global install.
 
 ## [0.1.1] - 2026-11-25
 
-### Diperbaiki
-- CLI kini terhubung ke server resmi `https://catenext.mapan.digital` secara default. Di 0.1.0
-  default-nya `http://localhost:8787`, sehingga `catenext login` perlu `--api-url`.
-  Server lokal tetap bisa dipakai lewat `--api-url http://localhost:8787` atau `CATENEXT_API_URL`.
+### Fixed
+- The CLI now connects to the official server `https://catenext.mapan.digital` by default. In 0.1.0
+  the default was `http://localhost:8787`, so `catenext login` needed `--api-url`.
+  A local server can still be used via `--api-url http://localhost:8787` or `CATENEXT_API_URL`.
 
-### Ditambahkan
-- `CHANGELOG.md` dan `docs/STATUS.md`; rilis CLI gagal bila versinya belum dicatat di changelog.
-- Paket npm menyertakan `CHANGELOG.md`.
+### Added
+- `CHANGELOG.md` and `docs/STATUS.md`; a CLI release fails if its version is not recorded in the changelog.
+- The npm package includes `CHANGELOG.md`.
 
 ## [0.1.0] - 2026-11-25
 
-Rilis publik pertama. Web + API live di https://catenext.mapan.digital (paket Free; Pro/Team
-sudah dibangun tetapi terkunci, "Segera hadir").
+First public release. Web + API live at https://catenext.mapan.digital (Free plan; Pro/Team
+are built but locked, "Coming soon").
 
-### Ditambahkan
-- **CLI `catenext`**: `login` lewat browser (device flow, API key dikirim terenkripsi X25519 +
-  AES-GCM, opsi `--with-key`/`--no-browser`), `init` (konfigurasi MCP untuk Claude Code, Cursor,
-  OpenCode + blok `AGENTS.md`), `verify`, `sync` (`--dry-run`/`--fix`), `remove`, perintah
-  epic/task/persona, dan fallback tanpa MCP: `next`, `claim`, `done`, `block`.
-- **Server MCP (stdio)**: konteks proyek dan handoff hulu, ambil/klaim/selesaikan task, rencana
-  epic → task, persona, `load_skill` dan `save_repo_skill` (skill repo di `.catenext/skills/`).
-- **API** (Hono + Better-Auth + Drizzle, Postgres dengan RLS per workspace): proyek, epic, task
-  dengan dependensi (`is_ready`, `blocked_by`), handoff, persona, API key, activity dengan nama
-  agen, SSE.
-- **Kuota paket Free** (1 proyek, 1 epic aktif, 25 task/bulan, 500 panggilan tulis, 5.000 baca,
-  60 req/menit, retensi 14 hari) dengan 402/429 dan header peringatan ≥80%.
-- **Web**: dashboard proyek, onboarding 6 langkah, 2 template epic (fitur login, CRUD API), kartu
-  kuota, halaman paket, Keamanan & Akses, halaman persetujuan `/device` untuk login CLI.
-- **Deploy**: Docker Compose + Caddy, skrip VPS, `.env` acak, backup terenkripsi harian, restore,
-  update; runbook untuk VPS bersama di belakang nginx.
-- **Rilis npm** lewat mirror publik `TenkuryuCode/catenext-cli` dengan provenance SLSA.
+### Added
+- **CLI `catenext`**: browser `login` (device flow, API key sent encrypted with X25519 +
+  AES-GCM, `--with-key`/`--no-browser` options), `init` (MCP configuration for Claude Code, Cursor,
+  OpenCode + `AGENTS.md` block), `verify`, `sync` (`--dry-run`/`--fix`), `remove`,
+  epic/task/persona commands, and a no-MCP fallback: `next`, `claim`, `done`, `block`.
+- **MCP server (stdio)**: project context and upstream handoffs, fetch/claim/complete tasks, epic
+  → task planning, personas, `load_skill` and `save_repo_skill` (repo skills in `.catenext/skills/`).
+- **API** (Hono + Better-Auth + Drizzle, Postgres with per-workspace RLS): projects, epics, tasks
+  with dependencies (`is_ready`, `blocked_by`), handoffs, personas, API keys, activity with agent
+  names, SSE.
+- **Free plan quotas** (1 project, 1 active epic, 25 tasks/month, 500 write calls, 5,000 reads,
+  60 req/minute, 14-day retention) with 402/429 and a ≥80% warning header.
+- **Web**: project dashboard, 6-step onboarding, 2 epic templates (login feature, CRUD API), quota
+  card, plans page, Security & Access, and a `/device` approval page for CLI login.
+- **Deploy**: Docker Compose + Caddy, VPS scripts, random `.env`, daily encrypted backups, restore,
+  update; a runbook for a shared VPS behind nginx.
+- **npm release** via the public mirror `TenkuryuCode/catenext-cli` with SLSA provenance.
 
-### Catatan
-- Default API URL 0.1.0 masih `http://localhost:8787` (diperbaiki di 0.1.1).
+### Notes
+- The 0.1.0 default API URL is still `http://localhost:8787` (fixed in 0.1.1).

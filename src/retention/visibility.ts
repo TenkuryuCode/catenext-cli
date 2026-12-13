@@ -183,12 +183,12 @@ export function evaluateEpicArchiveBlockers(
     return blockers;
   }
 
-  const leasedTasks = epicTasks.filter((t) => Boolean(t.lease) || Boolean(t.review?.lease));
-  if (leasedTasks.length > 0) {
+  const delegatedTasks = epicTasks.filter((t) => Boolean(t.delegation));
+  if (delegatedTasks.length > 0) {
     blockers.push({
       code: "live_leases",
-      message: `Epic "${epic.title}" memiliki ${leasedTasks.length} task dengan lease aktif; lepas atau selesaikan dulu.`,
-      task_ids: leasedTasks.map((t) => t.id),
+      message: `Epic "${epic.title}" memiliki ${delegatedTasks.length} task yang sedang didelegasikan; record, block, atau reset dulu.`,
+      task_ids: delegatedTasks.map((t) => t.id),
     });
   }
 
@@ -210,7 +210,7 @@ export function evaluateEpicArchiveBlockers(
     if (other.epicId === epic.id) continue;
     if (isTaskArchived(other, epicsById)) continue;
     const dependsOnEpic = other.dependencies.some((depId) => epicTaskIds.has(depId));
-    if (dependsOnEpic && (other.status !== "DONE" || Boolean(other.lease))) {
+    if (dependsOnEpic && (other.status !== "DONE" || Boolean(other.delegation))) {
       crossEpicTaskIds.add(other.id);
     }
   }
@@ -220,7 +220,7 @@ export function evaluateEpicArchiveBlockers(
     for (const depId of task.dependencies) {
       if (epicTaskIds.has(depId)) continue;
       const depTask = tasksById.get(depId);
-      if (depTask && (depTask.status !== "DONE" || Boolean(depTask.lease))) {
+      if (depTask && (depTask.status !== "DONE" || Boolean(depTask.delegation))) {
         crossEpicTaskIds.add(depTask.id);
       }
     }

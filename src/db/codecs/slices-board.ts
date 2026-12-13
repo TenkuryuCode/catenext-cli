@@ -150,7 +150,6 @@ export interface BoardSliceFilters {
   taskId?: string;
   status?: readonly string[];
   compact?: boolean;
-  nowMs?: number;
 }
 
 export interface BoardSliceTask {
@@ -165,7 +164,8 @@ export interface BoardSliceTask {
   isReady: boolean;
   stale: boolean;
   revision: number;
-  lease?: LocalTask["lease"];
+  /** Repo of the orchestrator delegation while IN_PROGRESS. */
+  delegatedRepo?: string;
   blocker?: LocalTask["blocker"];
   archived_at?: string;
   /** Hanya diisi saat filter `taskId` diberikan. */
@@ -275,11 +275,10 @@ export function loadBoardSlice(
     }
   }
 
-  const nowMs = filters.nowMs ?? Date.now();
   const tasks: BoardSliceTask[] = taskRows.map((row) => {
     const deps = depsByTask.get(row.id) ?? [];
-    const lease = parseJson<LocalTask["lease"] | undefined>(row.lease_json, undefined);
-    const activeLease = lease && Date.parse(lease.expiresAt) > nowMs ? lease : undefined;
+    const delegation = parseJson<{ repo?: unknown } | undefined>(row.lease_json, undefined);
+    const delegated = Boolean(delegation);
     const blocker = parseJson<LocalTask["blocker"] | undefined>(row.blocker_json, undefined);
     const archivedAt =
       typeof row.archived_at === "string" && row.archived_at.length > 0
@@ -290,7 +289,7 @@ export function loadBoardSlice(
       : undefined;
     const claimableStatus = row.status === "TODO" || row.status === "REVISION_REQUESTED";
     const isReady =
-      claimableStatus && !activeLease && deps.every((depId) => statusById.get(depId) === "DONE");
+      claimableStatus && !delegated && deps.every((depId) => statusById.get(depId) === "DONE");
 
     return {
       id: row.id,
@@ -304,7 +303,7 @@ export function loadBoardSlice(
       isReady,
       stale: Boolean(row.stale),
       revision: Number(row.revision),
-      ...(activeLease ? { lease: activeLease } : {}),
+      ...(typeof delegation?.repo === "string" ? { delegatedRepo: delegation.repo } : {}),
       ...(blocker ? { blocker } : {}),
       ...(archivedAt ? { archived_at: archivedAt } : {}),
       ...(handoff ? { handoff } : {}),

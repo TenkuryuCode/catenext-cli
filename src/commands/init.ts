@@ -100,7 +100,7 @@ export function registerInitCommand(program: Command) {
     .option("--verbose", "Show details for each skill name collision")
     .addHelpText(
       "after",
-      "\nFor monorepo or shared multi-repo state, set layout and state_file in .catenext/config.yaml (relative to repo root; default: .catenext/catenext.sqlite).\nFresh init uses inplace isolation by default; re-init preserves existing isolation.",
+      "\nFor monorepo or shared multi-repo state, set layout and state_file in .catenext/config.yaml (relative to repo root; default: .catenext/catenext.sqlite).\nIsolation is host-managed (IDE worktree or current checkout); init writes no isolation block.",
     )
     .action(
       (
@@ -185,7 +185,6 @@ export function registerInitCommand(program: Command) {
           const answers = versioned
             ? {
                 platforms: versioned.platforms,
-                isolationMode: versioned.isolation?.mode,
                 personaSeed: versioned.persona_seed,
                 stack: versioned.stack,
                 locale: versioned.locale,
@@ -248,7 +247,6 @@ export function registerInitCommand(program: Command) {
             projectId: opts.project,
             projectName: opts.projectName,
             repoName: opts.repo,
-            isolationMode: answers.isolationMode,
             platforms,
             mcpCommand: custom ?? defaultMcpCommand(),
             replaceMcpCommand: Boolean(custom),
@@ -258,10 +256,7 @@ export function registerInitCommand(program: Command) {
           }).catch((error: unknown) => {
             if (!versioned && !opts.dryRun) throw error;
             // Setup parsers can quote input excerpts. Do not expose them in preview.
-            if (
-              error instanceof ConfigError &&
-              /^Reconfigure (?:isolation )?butuh/.test(error.message)
-            )
+            if (error instanceof ConfigError && /^Reconfigure butuh/.test(error.message))
               throw error;
             throw new ConfigError(
               "Setup tidak bisa direncanakan; periksa konfigurasi repo dan izin filesystem.",
@@ -398,15 +393,6 @@ export function registerInitCommand(program: Command) {
             for (const file of report.files) log(formatSetupFileLine(file));
           }
           if (opts.dryRun || interactivePreview) {
-            // Keep the legacy fresh-init isolation preview; print only the validated enum,
-            // never the raw configuration diff.
-            const createdConfig = changes.find(
-              (change) => change.path === CONFIG_PATH && change.before === null,
-            );
-            if (!versioned && createdConfig) {
-              const mode = parseConfig(createdConfig.after).isolation?.mode;
-              if (mode) log(`+isolation:\n+  mode: ${mode}`);
-            }
             const preview =
               !opts.reconfigure ||
               opts.reconfigure === "personas" ||
@@ -437,7 +423,7 @@ export function registerInitCommand(program: Command) {
                   log(line);
               } else {
                 for (const file of stubs) log(formatSetupFileLine(file));
-                if (!createdConfig)
+                if (changes.some((change) => change.path === CONFIG_PATH && change.before !== null))
                   log("Persona yang ada dibaca saat diterapkan; pratinjau stub hanya perkiraan.");
                 log(
                   "State SQLite lokal dan skill bawaan yang belum ada dapat ditulis. Perintah repo tidak dijalankan.",

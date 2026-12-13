@@ -2,12 +2,10 @@ import type { configuredPlatforms } from "../core/config.js";
 import { isCmdShim } from "../core/node-command.js";
 import { entryIsStale } from "../init/maintenance.js";
 import {
-  adapterServerKeys,
   entryMatchesRoot,
-  entryRole,
   inspectMcp,
   MCP_LAUNCHER_EXAMPLE,
-  MCP_SERVER_KEYS,
+  retiredServerKeysFor,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
 } from "../init/mcp-config.js";
@@ -61,43 +59,15 @@ export async function checkMcp(
             );
           } else checks.push(check("ok", "Managed Catenext MCP entry matches this project."));
 
-          for (const workerKey of adapterServerKeys(adapter).slice(1)) {
-            const workerId =
-              workerKey === MCP_SERVER_KEYS.worker
-                ? "mcp.claude.worker"
-                : `mcp.claude.${workerKey}`;
-            const workerCheck = (status: Status, message: string) =>
-              finding(workerId, status, message, adapter.path);
-            const worker = inspectMcp(source, adapter, workerKey);
-            if (!worker.count) {
+          for (const retiredKey of retiredServerKeysFor(adapter.ids[0])) {
+            const retired = inspectMcp(source, adapter, retiredKey);
+            if (retired.count && retired.managed) {
               checks.push(
-                workerCheck(
+                finding(
+                  "mcp.claude.worker",
                   "warning",
-                  `Catenext worker MCP entry (${workerKey}) missing. Review with catenext sync --fix --dry-run.`,
-                ),
-              );
-            } else if (!worker.managed || !worker.entry) {
-              checks.push(
-                workerCheck("warning", `Unmanaged ${workerKey} MCP entry. Review it manually.`),
-              );
-            } else if (
-              worker.count !== 1 ||
-              !worker.compatible ||
-              !entryMatchesRoot(worker.entry, root, adapter) ||
-              entryIsStale(worker.entry) ||
-              (workerKey === MCP_SERVER_KEYS.worker && entryRole(worker.entry) !== "worker")
-            ) {
-              checks.push(
-                workerCheck(
-                  "warning",
-                  `Duplicate, incompatible, wrong-role, or stale ${workerKey} MCP entry. Review with catenext sync --fix --dry-run.`,
-                ),
-              );
-            } else {
-              checks.push(
-                workerCheck(
-                  "ok",
-                  `Managed ${workerKey} MCP entry matches this project and worker role.`,
+                  `Retired ${retiredKey} MCP entry: subagents no longer use MCP. Remove it with catenext sync --fix.`,
+                  adapter.path,
                 ),
               );
             }

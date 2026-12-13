@@ -60,7 +60,7 @@ export function registerUiCommand(program: Command): void {
     .action(
       (opts: { port: number; host: string; interval: number; epic?: string; open?: boolean }) =>
         friendly(async () => {
-          const root = await requireRoot(true);
+          const root = await requireRoot();
           const config = await readConfig(root);
           await runUi({
             root,

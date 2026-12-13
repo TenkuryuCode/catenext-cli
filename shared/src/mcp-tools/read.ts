@@ -18,7 +18,7 @@ import {
   SkillSourceIdSchema,
   SkillSourceKindSchema,
 } from "../skill.js";
-import { TaskStatusSchema, TaskSummarySchema } from "../task.js";
+import { TaskStatusSchema } from "../task.js";
 import { PersonaFilter, PersonaSchema } from "./persona.js";
 
 export const CompactHandoffSummarySchema = z.object({
@@ -55,7 +55,8 @@ export type ContextSection = z.infer<typeof ContextSectionSchema>;
 
 export const GetProjectContextInput = z.object({
   ...PersonaFilter,
-  lease_id: IdSchema.optional(),
+  /** Focus on one task: its epic summary and direct dependency handoffs. */
+  task_id: IdSchema.optional(),
   /** Sertakan dokumen yang sudah diarsipkan dalam indeks; default hanya dokumen aktif. */
   include_archived: z.boolean().optional(),
   /** Compact mode (default true): use compact_handoff, omit empty arrays, shorten epic_summary. */
@@ -157,17 +158,6 @@ export const GetProjectBoardOutput = z.object({
   truncated: z.boolean(),
 });
 
-// --- get_ready_tasks --------------------------------------------------------
-
-export const GetReadyTasksInput = z.object({
-  ...PersonaFilter,
-  lease_id: IdSchema.optional(),
-  limit: z.number().int().min(1).max(50).default(10),
-});
-export const GetReadyTasksOutput = z.object({
-  tasks: z.array(TaskSummarySchema),
-});
-
 // --- load_skill / save_repo_skill -------------------------------------------
 
 export const LoadSkillInput = z.object({
@@ -194,54 +184,6 @@ export const SaveRepoSkillInput = z.object({
 export const SaveRepoSkillOutput = z.object({
   path: z.string(),
   created: z.boolean(),
-});
-
-// --- worktree_status (orchestrator) -----------------------------------------
-
-export const WorktreeStatusInput = z.object({
-  /** Run bounded read-only `git merge-tree --write-tree` conflict dry-runs between active branches/base. */
-  merge_dry_run: z.boolean().optional(),
-  /** Also report planned scope_files overlaps across TODO/REVISION_REQUESTED/IN_PROGRESS tasks. */
-  planned: z.boolean().optional(),
-});
-export const WorktreeStatusLeaseSchema = z.object({
-  task_id: IdSchema,
-  persona: AgentAliasSchema.nullable(),
-});
-export const WorktreeStatusEntrySchema = z.object({
-  path: z.string(),
-  kind: z.enum(["epic", "task"]).optional(),
-  branch: z.string().nullable(),
-  head: z.string().nullable(),
-  prunable: z.boolean(),
-  dirty_count: z.number().int().min(0),
-  modified_files: z.array(z.string()),
-  ahead_count: z.number().int().min(0),
-  ahead_files: z.array(z.string()),
-  lease: WorktreeStatusLeaseSchema.optional(),
-  /** Branch tip already merged into the local default branch; its ahead files are ignored. */
-  merged: z.boolean().optional(),
-});
-export const WorktreeFileOverlapSchema = z.object({
-  file: z.string(),
-  worktrees: z.array(z.string()),
-});
-export const WorktreeMergeConflictSchema = z.object({
-  source: z.string(),
-  target: z.string(),
-  conflicts: z.array(z.string()),
-  conflict_count: z.number().int().min(1),
-});
-export const PlannedScopeOverlapSchema = z.object({
-  path: z.string(),
-  task_ids: z.array(IdSchema),
-  match: z.enum(["exact", "prefix", "glob"]).optional(),
-});
-export const WorktreeStatusOutput = z.object({
-  worktrees: z.array(WorktreeStatusEntrySchema),
-  overlaps: z.array(WorktreeFileOverlapSchema),
-  merge_conflicts: z.array(WorktreeMergeConflictSchema).optional(),
-  planned_overlaps: z.array(PlannedScopeOverlapSchema).max(20).optional(),
 });
 
 // --- read_symbol (graph) ----------------------------------------------------

@@ -5,7 +5,6 @@ import {
   HandoffSummarySchema,
   IdSchema,
   IsoDateTimeSchema,
-  LeaseWorktreeIsolationSchema,
   type Persona,
   type PersonaSchema,
   type ProjectDocumentSchema,
@@ -23,23 +22,15 @@ import { z } from "zod";
 
 export { LocalServiceError } from "./errors.js";
 
-/** Unique per-claim lease token. State stores a hash; plaintext stays with the caller. */
-const LeaseTokenSchema = z.string().min(1).max(128);
-
-/** `id` is the unique per-claim token (hashed); `worktree.session` is only the session reservation. */
-const taskLease = z.strictObject({
-  id: LeaseTokenSchema,
+/**
+ * Orchestrator-recorded delegation of an IN_PROGRESS task: which persona got the brief and when.
+ * No token or expiry: subagents never touch Catenext, so nothing needs to prove ownership.
+ * Stored in the legacy `lease_json` column.
+ */
+const taskDelegation = z.strictObject({
   repo: RepoNameSchema,
-  alias: AgentAliasSchema.optional(),
-  expiresAt: IsoDateTimeSchema,
-  worktree: z
-    .strictObject({
-      session: IdSchema,
-      worktree_path: z.string().min(1).max(1000).optional(),
-      base_branch: z.string().min(1).max(255).optional(),
-      ...LeaseWorktreeIsolationSchema.shape,
-    })
-    .optional(),
+  alias: AgentAliasSchema.nullable(),
+  startedAt: IsoDateTimeSchema,
 });
 
 const review = z.strictObject({
@@ -47,13 +38,6 @@ const review = z.strictObject({
   repo: RepoNameSchema,
   author: AgentAliasSchema.nullable(),
   updatedAt: IsoDateTimeSchema,
-  lease: z
-    .strictObject({
-      id: LeaseTokenSchema,
-      reviewer: z.string().min(1),
-      expiresAt: IsoDateTimeSchema,
-    })
-    .optional(),
   decision: z
     .strictObject({
       value: ReviewDecisionSchema,
@@ -76,7 +60,7 @@ const task = z.strictObject({
   persona: AgentAliasSchema.nullable(),
   position: z.number().finite(),
   requiresApproval: z.boolean(),
-  lease: taskLease.optional(),
+  delegation: taskDelegation.optional(),
   branch: z
     .strictObject({
       repo: RepoNameSchema,

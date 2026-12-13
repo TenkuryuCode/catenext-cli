@@ -3,13 +3,13 @@ import { access, readFile, realpath } from "node:fs/promises";
 import { devNull } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { requireBin } from "../core/bin-resolve.js";
+import { requireBin } from "./bin-resolve.js";
 import {
+  GitError,
   type GitRunner,
   type GitWorktreeRegistration,
   type RawGitWorktree,
-  WorktreeError,
-} from "./types.js";
+} from "./git-types.js";
 
 const exec = promisify(execFile);
 
@@ -154,7 +154,7 @@ export async function readGitWorktreeRegistrations(
   try {
     raw = await gitAbortable(signal, cwd, "worktree", "list", "--porcelain", "-z");
   } catch {
-    throw new WorktreeError("Tidak bisa membaca daftar worktree Git.");
+    throw new GitError("Tidak bisa membaca daftar worktree Git.");
   }
   const trees: GitWorktreeRegistration[] = [];
   let tree: GitWorktreeRegistration | undefined;
@@ -171,7 +171,7 @@ export async function readGitWorktreeRegistrations(
     }
   }
   if (!trees.length || trees.some((entry) => !isAbsolute(entry.path))) {
-    throw new WorktreeError("Daftar worktree Git tidak valid.");
+    throw new GitError("Daftar worktree Git tidak valid.");
   }
   return trees;
 }

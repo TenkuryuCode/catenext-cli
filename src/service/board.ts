@@ -138,7 +138,7 @@ export function formatBoardSlice(
       isReady: task.isReady,
       stale: task.stale,
       revision: task.revision,
-      lockedByRepo: task.lease?.repo ?? null,
+      lockedByRepo: task.delegatedRepo ?? null,
       blockerReason: task.blocker?.reason ?? null,
       archived_at: task.archived_at,
       handoff: task.handoff,
@@ -158,7 +158,7 @@ export function getProjectBoard(
   wf: WorkflowContext,
   input: Parsed<"get_project_board">,
   readyByDepsOf: (task: LocalTask) => boolean,
-  activeLeaseOf: (task: LocalTask) => LocalTask["lease"] | undefined,
+  activeLeaseOf: (task: LocalTask) => LocalTask["delegation"] | undefined,
 ): McpToolOutput<"get_project_board"> {
   const personas = sortedPersonas(wf.project);
   const includeArchived = Boolean(input.include_archived);

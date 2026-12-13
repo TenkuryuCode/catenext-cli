@@ -135,27 +135,11 @@ export type ReviewContextPack = z.infer<typeof ReviewContextPackSchema>;
 export const ReviewInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list"), limit: z.number().int().min(1).max(30).default(10) }),
   z.object({
-    action: z.literal("claim"),
-    task_id: IdSchema,
-    agent_alias: z.string().min(1).max(80).optional(),
-    head_sha: CommitShaSchema.optional(),
-    compact: z.boolean().optional(),
-    include_context: z.boolean().optional(),
-  }),
-  z.object({
     action: z.literal("refresh"),
     task_id: IdSchema,
     head_sha: CommitShaSchema.optional(),
     compact: z.boolean().optional(),
     include_context: z.boolean().optional(),
-  }),
-  z.object({
-    action: z.literal("submit"),
-    task_id: IdSchema,
-    lease_id: IdSchema,
-    head_sha: CommitShaSchema,
-    decision: ReviewDecisionSchema,
-    feedback: z.string().trim().min(1).max(1000),
   }),
 ]);
 
@@ -168,8 +152,6 @@ export const ReviewEntrySchema = z.object({
 export const ReviewOutput = z.union([
   z.object({ reviews: z.array(ReviewEntrySchema) }),
   ReviewEntrySchema.extend({
-    lease_id: IdSchema.optional(),
-    lease_expires_at: z.iso.datetime().optional(),
     notes_for_next_agent: z.string().optional(),
     /** Batas review lokal, bukan kegagalan aksi. */
     notice: z.string().optional(),

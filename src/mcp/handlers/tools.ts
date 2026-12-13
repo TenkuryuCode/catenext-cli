@@ -1,6 +1,6 @@
 import { MCP_TOOLS, type McpToolName, type RuntimeContext } from "@catenext/shared";
 import type { z } from "zod";
-import { requireHumanApproval, requireHumanEpicRunApproval } from "../../core/approval-policy.js";
+import { requireHumanApproval } from "../../core/approval-policy.js";
 import { findProjectRoot, readConfig } from "../../core/config.js";
 import {
   DEFAULT_SCRUB_SKIP_KEYS,
@@ -85,7 +85,7 @@ async function runTool(
   }
   if (name === "load_skill") {
     const { name: skillName, revision, source_id } = MCP_TOOLS.load_skill.input.parse(parsed);
-    const primaryRoot = (await findProjectRoot(root, { managedWorktree: true })) ?? root;
+    const primaryRoot = (await findProjectRoot(root)) ?? root;
     const config = await readConfig(primaryRoot).catch(() => null);
     const skill = await loadCatalogSkill(root, skillName, {
       platforms: config?.platforms,
@@ -142,9 +142,6 @@ export function createToolInvoker(opts: {
       if (!initial.success) return text(`Input ditolak:\n${zodIssues(initial.error)}`);
       if (name === "manage_task") {
         requireHumanApproval("agent", MCP_TOOLS.manage_task.input.parse(initial.data));
-      }
-      if (name === "epic_run") {
-        requireHumanEpicRunApproval("agent", MCP_TOOLS.epic_run.input.parse(initial.data));
       }
 
       const ctx = await opts.context();

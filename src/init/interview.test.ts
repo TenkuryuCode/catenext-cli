@@ -113,16 +113,11 @@ describe("buildInterviewSetup", () => {
     ]);
   });
 
-  it("builds work_style and isolation setup cards with recommended defaults", () => {
+  it("builds the work_style setup card with recommended defaults", () => {
     const style = buildInterviewSetup(root, "work_style");
     expect(style.step).toBe("work_style");
     expect(style.recommended_ids).toEqual(["balanced"]);
     expect(style.options.map((o) => o.id)).toEqual(["lean", "balanced", "thorough"]);
-
-    const isolation = buildInterviewSetup(root, "isolation");
-    expect(isolation.step).toBe("isolation");
-    expect(isolation.recommended_ids).toEqual(["inplace"]);
-    expect(isolation.options.map((o) => o.id)).toEqual(["epic", "task"]);
   });
 
   it("recommends use_existing vs create_new for Claude Code & OpenCode global agents without reading real $HOME", async () => {
@@ -254,17 +249,10 @@ describe("parsePersonaSeed", () => {
 });
 
 describe("runInitInterview", () => {
-  it("defaults to inplace without a TTY and leaves existing config isolation alone", async () => {
-    expect(await runInitInterview(root, { isTTY: false })).toMatchObject({
-      kind: "legacy",
-      isolationMode: "inplace",
-    });
-    await mkdir(join(root, ".catenext"));
-    await writeFile(join(root, ".catenext/config.yaml"), "schema_version: 1\n");
-    expect(await runInitInterview(root, { isTTY: false })).toMatchObject({
-      kind: "legacy",
-      isolationMode: undefined,
-    });
+  it("returns legacy defaults without a TTY and never sets isolation", async () => {
+    const result = await runInitInterview(root, { isTTY: false });
+    expect(result).toMatchObject({ kind: "legacy" });
+    expect(result).not.toHaveProperty("isolationMode");
   });
 
   it("returns detected stack, recommended or overridden platforms, and defaults in --yes mode", async () => {
@@ -280,7 +268,6 @@ describe("runInitInterview", () => {
       platforms: ["opencode"],
       personaSeed: "matched",
       locale: "follow_user",
-      isolationMode: "inplace",
       stack: ["node", "react", "hono"],
     });
 
@@ -309,8 +296,6 @@ describe("runInitInterview", () => {
       "",
       JSON.stringify({ commands: { test: [canary] } }),
       JSON.stringify({ stack: ["go"], commands: { test: ["go", "test", "./..."] } }),
-      "invalid isolation",
-      "task",
     ]);
     expect(result).toEqual({
       kind: "versioned",
@@ -325,12 +310,12 @@ describe("runInitInterview", () => {
         folder_map: [],
         docs_index: [],
         conventions: { commit: "free" },
-        isolation: { mode: "task", max_worktrees: 2 },
         confirmed: true,
       }),
     });
-    for (let step = 1; step <= 6; step++) expect(output).toContain(`[${step}/6]`);
-    expect(output).toContain("extra disk space for dependencies");
+    for (let step = 1; step <= 5; step++) expect(output).toContain(`[${step}/5]`);
+    expect(output).not.toContain("[6/");
+    expect(output).not.toContain("Mode isolasi");
     expect(output).toContain("[bawaan: follow_user]");
     expect(output).toContain("Package manager detected: none or ambiguous");
     expect(output).toContain("Isi use, skip, atau JSON valid");
@@ -342,7 +327,7 @@ describe("runInitInterview", () => {
     await writeFile(join(root, "pyproject.toml"), "[tool.pytest.ini_options]\n");
     await writeFile(join(root, "uv.lock"), "version = 1\n");
     await mkdir(join(root, "tests"));
-    const { result, output } = await interview(["", "", "", "", "use", ""]);
+    const { result, output } = await interview(["", "", "", "", "use"]);
     expect(result).toMatchObject({
       kind: "versioned",
       answers: {
@@ -354,7 +339,7 @@ describe("runInitInterview", () => {
       },
     });
     expect(output).toContain("Package manager detected: uv");
-    const skipped = await interview(["", "", "", "", "skip", ""]);
+    const skipped = await interview(["", "", "", "", "skip"]);
     expect(skipped.result).toMatchObject({ answers: { stack: [], folder_map: [], commands: {} } });
   });
 
@@ -366,8 +351,8 @@ describe("runInitInterview", () => {
     );
     const { result, output } = await interview(["", "", "", "", "use"]);
     expect(result.kind === "versioned" && result.answers.isolation).toBeUndefined();
-    expect(output).toContain("Isolasi yang ada tidak diubah (legacy task)");
-    expect(output).not.toContain("Mode isolasi [bawaan:");
+    expect(output).not.toContain("Isolasi");
+    expect(output).not.toContain("Mode isolasi");
   });
 
   it("cancels on EOF instead of silently accepting defaults", async () => {
@@ -432,25 +417,6 @@ describe("runInitInterview", () => {
     await expect(interview(["bad1", "bad2", "bad3", "bad4", "bad5"])).rejects.toThrow(
       "Terlalu banyak jawaban setup tidak valid. Tidak ada yang ditulis.",
     );
-  });
-
-  it("accepts inplace isolation answer in TTY interview and documents it on invalid input", async () => {
-    const { result, output } = await interview([
-      "",
-      "",
-      "cursor",
-      "",
-      "use",
-      "unknown-mode",
-      "INPLACE",
-    ]);
-    expect(output).toContain("Pilih epic, task, atau inplace.");
-    expect(result).toMatchObject({
-      kind: "versioned",
-      answers: {
-        isolation: { mode: "inplace", max_worktrees: 2 },
-      },
-    });
   });
 });
 

@@ -6,7 +6,6 @@ import {
   approvalPrompt,
   HUMAN_APPROVAL_COMMANDS,
   requireHumanApproval,
-  requireHumanEpicRunApproval,
   sanitizePromptTitle,
 } from "./approval-policy.js";
 import { LocalServiceError } from "./errors.js";
@@ -96,119 +95,6 @@ describe("approval-policy", () => {
         const message = (err as Error).message;
         expect(message).not.toContain("\n");
         expect(message).toContain("'id with\\nnewline'");
-      }
-    });
-  });
-
-  describe("requireHumanEpicRunApproval", () => {
-    const epicId = randomUUID();
-    const validSha = "a".repeat(64);
-
-    it("allows human caller for start and any other action", () => {
-      expect(() =>
-        requireHumanEpicRunApproval("human", {
-          action: "start",
-          epic_id: epicId,
-          base: "main",
-          check: "pnpm test",
-          snapshot: validSha,
-        }),
-      ).not.toThrow();
-    });
-
-    it("allows agent caller for non-start actions", () => {
-      for (const action of ["preview", "pause", "resume", "close"]) {
-        expect(() =>
-          requireHumanEpicRunApproval("agent", { action, epic_id: epicId }),
-        ).not.toThrow();
-      }
-    });
-
-    it("uses default placeholders when optional fields are omitted", () => {
-      try {
-        requireHumanEpicRunApproval("agent", { action: "start", epic_id: epicId });
-        expect.unreachable("should throw");
-      } catch (err) {
-        expect(err).toBeInstanceOf(LocalServiceError);
-        expect(err).toMatchObject({ code: "human_approval_required" });
-        expect((err as Error).message).toContain(
-          `catenext epic run start ${epicId} --base <branch> --check "<command>" --if-snapshot <sha256>`,
-        );
-      }
-    });
-
-    it("formats normal values cleanly", () => {
-      try {
-        requireHumanEpicRunApproval("agent", {
-          action: "start",
-          epic_id: epicId,
-          base: "main",
-          check: "pnpm test",
-          snapshot: validSha,
-        });
-        expect.unreachable("should throw");
-      } catch (err) {
-        expect(err).toMatchObject({ code: "human_approval_required" });
-        expect((err as Error).message).toContain(
-          `catenext epic run start ${epicId} --base main --check 'pnpm test' --if-snapshot ${validSha}`,
-        );
-      }
-    });
-
-    it("safely quotes and escapes spaces, quotes, newlines, and shell metacharacters", () => {
-      try {
-        requireHumanEpicRunApproval("agent", {
-          action: "start",
-          epic_id: epicId,
-          base: "feat/my branch\r\n--evil",
-          check: `echo "hi" && echo 'yo'\n$(id)\t\u0007`,
-          snapshot: "abc 'def'\n123",
-        });
-        expect.unreachable("should throw");
-      } catch (err) {
-        expect(err).toMatchObject({ code: "human_approval_required" });
-        const message = (err as Error).message;
-        expect(message).not.toMatch(/[\r\n\t]/);
-        expect(message).not.toContain("\u0007");
-        expect(message).toContain(`catenext epic run start ${epicId}`);
-        expect(message).toContain("--base 'feat/my branch\\r\\n--evil'");
-        expect(message).toContain(`--check 'echo "hi" && echo '\\''yo'\\''\\n$(id)\\t'`);
-        expect(message).toContain("--if-snapshot 'abc '\\''def'\\''\\n123'");
-      }
-    });
-
-    it("quotes empty string arguments instead of leaving bare flags", () => {
-      try {
-        requireHumanEpicRunApproval("agent", {
-          action: "start",
-          epic_id: epicId,
-          base: "",
-          check: "",
-          snapshot: "",
-        });
-        expect.unreachable("should throw");
-      } catch (err) {
-        expect((err as Error).message).toContain("--base '' --check '' --if-snapshot ''");
-      }
-    });
-
-    it("strips C1 control characters and Unicode line/paragraph separators", () => {
-      try {
-        requireHumanEpicRunApproval("agent", {
-          action: "start",
-          epic_id: epicId,
-          base: "main\u009b[31m\u0080\u009f",
-          check: "pnpm test\u2028echo ok\u2029",
-          snapshot: `${validSha}\u009b`,
-        });
-        expect.unreachable("should throw");
-      } catch (err) {
-        expect(err).toMatchObject({ code: "human_approval_required" });
-        const message = (err as Error).message;
-        expect(message).not.toMatch(/[\u0080-\u009f\u2028\u2029]/);
-        expect(message).toContain(
-          `catenext epic run start ${epicId} --base 'main[31m' --check 'pnpm testecho ok' --if-snapshot ${validSha}`,
-        );
       }
     });
   });

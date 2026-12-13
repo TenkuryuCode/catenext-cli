@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentAliasSchema, IdSchema, IsoDateTimeSchema, RepoNameSchema } from "./common.js";
+import { AgentAliasSchema, IdSchema, RepoNameSchema } from "./common.js";
 import { PlatformIdSchema } from "./config.js";
 import { SearchHitSchema } from "./search.js";
 import { TaskStatusSchema, TaskVerifyCommandSchema } from "./task.js";
@@ -270,17 +270,11 @@ export const InterviewSetupOutput = z.object({
 export const SessionBriefInput = z.object({
   verbose: z.boolean().optional(),
 });
-export const LEASE_STATES = ["active", "expired", "worktree_missing"] as const;
-export const LeaseStateSchema = z.enum(LEASE_STATES);
-export type LeaseState = z.infer<typeof LeaseStateSchema>;
 
 export const SessionBriefLineSchema = z.object({
-  kind: z.enum(["ready", "blocked", "decision", "ask", "info", "worktree"]),
+  kind: z.enum(["ready", "blocked", "decision", "ask", "info", "delegated"]),
   text: z.string().max(BRIEF_LIMITS.line),
   task_id: IdSchema.optional(),
-  /** Hanya baris worktree: kedaluwarsa lease (ISO). Dipakai untuk `manage_task release_stale`. */
-  lease_expires_at: IsoDateTimeSchema.optional(),
-  lease_state: LeaseStateSchema.optional(),
 });
 
 /** Compact human-gate card for orchestrator to present in chat. */
@@ -370,8 +364,6 @@ export const SessionBriefOutput = z.object({
   hints: z.array(z.string().max(BRIEF_LIMITS.line)).max(BRIEF_LIMITS.hints).optional(),
   /** Count of unarchived 100%-DONE epics eligible for soft-archiving. */
   done_epics_unarchived_count: z.number().int().min(0).optional(),
-  /** IN_PROGRESS tasks whose lease is expired or whose worktree path is gone (max 10). */
-  stale_lease_task_ids: z.array(IdSchema).max(10).optional(),
 });
 
 export const ManageRootsInput = z.object({

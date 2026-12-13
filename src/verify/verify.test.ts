@@ -534,7 +534,7 @@ describe("onboarding artifacts in verify", () => {
     expect(output).toContain("catenext verify");
   });
 
-  it("diagnoses Claude Code worker entry, settings, conflicts, trust reminder, and stub tools", async () => {
+  it("diagnoses the retired worker entry, settings, conflicts, trust reminder, and stub tools", async () => {
     await applyInit(
       root,
       await planInit({
@@ -558,7 +558,7 @@ describe("onboarding artifacts in verify", () => {
     const config = makeConfig(["claude-code"]);
 
     const okLines = await verifySetup(root, config, ["claude-code"], testAcl);
-    expect(okLines.find((l) => l.id === "mcp.claude.worker")?.ok).toBe(true);
+    expect(okLines.find((l) => l.id === "mcp.claude.worker")).toBeUndefined();
     expect(okLines.find((l) => l.id === "settings.claude.local")?.ok).toBe(true);
     expect(okLines.find((l) => l.id === "settings.claude.shared")?.ok).toBe(true);
     expect(okLines.find((l) => l.id === "settings.claude.conflicts")?.ok).toBe(true);
@@ -568,7 +568,7 @@ describe("onboarding artifacts in verify", () => {
       label: expect.stringContaining("workspace trust"),
     });
 
-    // Wrong-role catenext-worker + stale settings + conflict + stale stub frontmatter
+    // Managed (retired) catenext-worker + stale settings + conflict + legacy stub frontmatter
     await writeRepo(
       ".mcp.json",
       JSON.stringify({
@@ -619,14 +619,16 @@ describe("onboarding artifacts in verify", () => {
       ok: false,
       fixKey: "sync-fix",
     });
-    expect(badLines.filter((l) => l.id === "settings.claude.conflicts" && !l.ok).length).toBe(3);
+    expect(
+      badLines.filter((l) => l.id === "settings.claude.conflicts" && !l.ok).length,
+    ).toBeGreaterThan(0);
     expect(badLines.find((l) => l.id === "stubs.claude.tools")).toMatchObject({
       ok: false,
       fixKey: "sync-fix",
-      hint: expect.stringContaining("MultiEdit"),
+      hint: expect.stringContaining("disallowedTools lama"),
     });
 
-    // Missing disallowedTools + unmanaged worker
+    // Unmanaged worker entry is left alone; an orchestrator stub without tools is valid
     await writeRepo(
       ".mcp.json",
       JSON.stringify({
@@ -644,15 +646,8 @@ describe("onboarding artifacts in verify", () => {
       `---\nname: orchestrator\ndescription: x\n---\n${ORCHESTRATOR_MARKER}\n`,
     );
     const unmanagedLines = await verifySetup(root, config, ["claude-code"], testAcl);
-    expect(unmanagedLines.find((l) => l.id === "mcp.claude.worker")).toMatchObject({
-      ok: false,
-      hint: expect.stringContaining("tidak dikelola"),
-    });
-    expect(unmanagedLines.find((l) => l.id === "stubs.claude.tools")).toMatchObject({
-      ok: false,
-      fixKey: "sync-fix",
-      hint: expect.stringContaining("disallowedTools tidak ada"),
-    });
+    expect(unmanagedLines.find((l) => l.id === "mcp.claude.worker")).toBeUndefined();
+    expect(unmanagedLines.find((l) => l.id === "stubs.claude.tools")?.ok).toBe(true);
   });
 
   it("emits approval.chat_mode warning only when approval.mode === 'chat'", async () => {

@@ -11,18 +11,12 @@ import { registerPersonaCommands } from "./commands/persona.js";
 import { registerProjectCommands } from "./commands/project.js";
 import { registerPromptCommands } from "./commands/prompt.js";
 import { registerReviewCommands } from "./commands/review.js";
-import { registerRunCommand } from "./commands/run.js";
 import { registerSkillCommands } from "./commands/skill.js";
 import { registerStartCommand } from "./commands/start.js";
-import {
-  registerHandoffCommands,
-  registerNextClaimCommands,
-  registerTaskCommands,
-} from "./commands/task.js";
+import { registerHandoffCommands, registerTaskCommands } from "./commands/task.js";
 import { registerUiCommand } from "./commands/ui.js";
 import { registerUnlockCommand } from "./commands/unlock.js";
 import { registerValidateCommand } from "./commands/validate.js";
-import { registerWorktreeCommands } from "./commands/worktree.js";
 import { findProjectRoot, readConfig, stateFilePath } from "./core/config.js";
 import { checkpointDatabaseFile, setSchemaUpgradeNotice } from "./db/open.js";
 
@@ -56,9 +50,6 @@ registerPersonaCommands(program);
 registerInspectCommands(program);
 registerUiCommand(program);
 registerProjectCommands(program);
-registerNextClaimCommands(program);
-registerWorktreeCommands(program);
-registerRunCommand(program);
 registerHandoffCommands(program);
 registerReviewCommands(program);
 registerApprovalModeCommand(program);
@@ -97,7 +88,7 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
     return;
   }
   try {
-    const root = await findProjectRoot(undefined, { managedWorktree: true });
+    const root = await findProjectRoot(undefined);
     if (!root) return;
     const config = await readConfig(root);
     checkpointDatabaseFile(stateFilePath(root, config), { onlyIfSidecarExists: true });

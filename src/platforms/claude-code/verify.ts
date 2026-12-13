@@ -11,7 +11,7 @@ import {
 import type { Finding } from "../../doctor/format.js";
 import { readRepoFile } from "../../init/repo-files.js";
 import type { CheckLine } from "../../verify/format.js";
-import { MCP_DENY, ORCHESTRATOR_DISALLOWED_TOOLS, READ_ONLY_PERSONA_DENY } from "./rules.js";
+import { personaTools } from "./rules.js";
 import { inspectClaudeSettings } from "./settings.js";
 import { CLAUDE_LOCAL_SETTINGS, claudeTrustReminder } from "./settings-jsonc.js";
 
@@ -20,10 +20,10 @@ export interface ClaudeStubPersonaRef {
   role: string;
 }
 
-export function parseDisallowedTools(content: string): string[] | null {
+function frontmatterList(content: string, key: string): string[] | null {
   const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
   if (!fm) return null;
-  const line = /^disallowedTools:[ \t]*(.*)$/m.exec(fm[1] ?? "");
+  const line = new RegExp(`^${key}:[ \\t]*(.*)$`, "m").exec(fm[1] ?? "");
   if (!line) return null;
   const raw = (line[1] ?? "").trim();
   if (!raw) return [];
@@ -34,22 +34,39 @@ export function parseDisallowedTools(content: string): string[] | null {
     .filter(Boolean);
 }
 
+/** `tools:` allowlist of a stub's frontmatter (null when absent). */
+export function parseStubTools(content: string): string[] | null {
+  return frontmatterList(content, "tools");
+}
+
+/** Legacy `disallowedTools:` blocklist (older generators). */
+export function parseDisallowedTools(content: string): string[] | null {
+  return frontmatterList(content, "disallowedTools");
+}
+
+/**
+ * A persona stub must carry exactly the generated built-in allowlist: no MCP tools, no Catenext
+ * server, and no legacy `disallowedTools` blocklist (which let every connector through).
+ */
 export function validateClaudeStubTools(
   file: string,
-  tools: string[] | null,
-  expected: readonly string[],
+  content: string,
+  expected: readonly string[] | null,
 ): string | null {
-  if (!tools) return `${file}: disallowedTools tidak ada di frontmatter`;
-  if (tools.includes("MultiEdit")) return `${file}: masih berisi MultiEdit`;
-  if (tools.some((t) => t.startsWith("Bash("))) return `${file}: tidak boleh berisi Bash(...)`;
-  if (tools.includes("catenext") || tools.includes("mcp__catenext")) {
-    return `${file}: tidak boleh berisi mcp__catenext tanpa nama tool`;
+  const tools = parseStubTools(content);
+  if (expected === null) {
+    return parseDisallowedTools(content)
+      ? `${file}: masih berisi disallowedTools lama (worker MCP)`
+      : null;
   }
+  if (parseDisallowedTools(content)) return `${file}: masih memakai disallowedTools lama`;
+  if (!tools) return `${file}: tools tidak ada di frontmatter`;
+  if (tools.some((t) => t.startsWith("mcp__"))) return `${file}: tidak boleh berisi tool MCP`;
   const set = new Set(tools);
   const missing = expected.filter((t) => !set.has(t));
-  if (missing.length) {
-    return `${file}: kurang ${missing.length} tool (${missing[0]})`;
-  }
+  if (missing.length) return `${file}: kurang ${missing.length} tool (${missing[0]})`;
+  const extra = tools.filter((t) => !expected.includes(t));
+  if (extra.length) return `${file}: tool tambahan ${extra[0]}`;
   return null;
 }
 
@@ -77,17 +94,13 @@ export async function inspectClaudeStubTools(
     inspected++;
     const alias = file.replace(/\.md$/, "");
     const role = roleByAlias.get(alias) ?? alias;
-    const expected = isOrch
-      ? ORCHESTRATOR_DISALLOWED_TOOLS
-      : isReadVerifyPersona({ alias, role })
-        ? [...READ_ONLY_PERSONA_DENY, ...MCP_DENY]
-        : MCP_DENY;
-    const issue = validateClaudeStubTools(rel, parseDisallowedTools(body), expected);
+    const expected = isOrch ? null : personaTools(isReadVerifyPersona({ alias, role }));
+    const issue = validateClaudeStubTools(rel, body, expected);
     if (issue) issues.push(issue);
   }
 
   if (inspected === 0) return null;
-  const label = `Frontmatter disallowedTools stub Claude Code: ${dir}`;
+  const label = `Frontmatter tools stub Claude Code: ${dir}`;
   if (issues.length === 0) return { id: "stubs.claude.tools", ok: true, label };
   return {
     id: "stubs.claude.tools",

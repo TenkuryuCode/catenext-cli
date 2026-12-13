@@ -1,16 +1,6 @@
-import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  BRIEF_LIMITS,
-  briefText,
-  EPIC_BRANCH_PREFIX,
-  epicIntegrationBranch,
-  findScopeFileOverlaps,
-  type LeaseState,
-  type McpToolOutput,
-  type RuntimeContext,
-} from "@catenext/shared";
+import { briefText, type McpToolOutput, type RuntimeContext } from "@catenext/shared";
 import { type ApprovalAction, approvalCommand } from "../core/approval-policy.js";
 import { scrubText } from "../core/scrubber.js";
 import type { LocalTask } from "../core/state.js";
@@ -18,8 +8,8 @@ import type { GraphRootDir } from "../db/graph-summary.js";
 import type { SessionBriefSlice } from "../db/project-codec.js";
 import { latestTaskEventIds } from "../db/task-events.js";
 import { filterVisibleEpics, filterVisibleTasks } from "../retention/index.js";
-import { plannedOverlapsForTasks, snapshotWorktreeLeases } from "../worktrees/index.js";
-import { claimable, recordedWorktreePath } from "./lease.js";
+import { startable } from "./delegation.js";
+import { plannedScopeOverlaps as plannedOverlapsForTasks } from "./scope-overlap.js";
 import {
   computeApprovalSnapshot,
   fail,
@@ -137,7 +127,6 @@ export function sessionBriefFromWorkflow(
     repoRoot: wf.root,
     repo: wf.repo,
     runtime: wf.runtime,
-    nowMs: wf.now,
     verbose,
     slice: {
       exists: true,
@@ -158,18 +147,15 @@ export function buildSessionBriefFromSlice(args: {
   repo: string;
   runtime: RuntimeContext | undefined;
   slice: SessionBriefSlice;
-  nowMs: number;
   verbose: boolean;
 }): {
   brief: McpToolOutput<"session_brief">;
   hintSnapshot: SessionBriefHintSnapshot;
 } {
-  const { db, projectId, repoRoot, repo, runtime, slice, nowMs, verbose } = args;
+  const { db, projectId, repoRoot, repo, runtime, slice, verbose } = args;
   const lines: McpToolOutput<"session_brief">["lines"] = [];
-  const activeLeaseOf = (task: LocalTask): LocalTask["lease"] | undefined =>
-    task.lease && Date.parse(task.lease.expiresAt) > nowMs ? task.lease : undefined;
   const readyByDepsOf = (task: LocalTask): boolean =>
-    claimable(task) && task.dependencies.every((id) => slice.depStatuses.get(id) === "DONE");
+    startable(task) && task.dependencies.every((id) => slice.depStatuses.get(id) === "DONE");
 
   const activeTasks = slice.tasks;
   const ready = activeTasks.filter(readyByDepsOf);
@@ -305,64 +291,15 @@ export function buildSessionBriefFromSlice(args: {
     kind: "info",
     text: "Read CATENEXT.md first (master prompt), then AGENTS.md.",
   });
-  const isExpired = (task: LocalTask): boolean =>
-    Boolean(task.lease) && Date.parse(task.lease?.expiresAt ?? "") <= nowMs;
-  const inProgressLeased = activeTasks.filter(
-    (task) => task.status === "IN_PROGRESS" && Boolean(task.lease),
-  );
-  const expiredLeases = inProgressLeased.filter(isExpired);
-  const activeWorktrees = activeTasks.filter((task) => {
-    const lease = activeLeaseOf(task);
-    return (
-      task.status === "IN_PROGRESS" && Boolean(lease) && Boolean(task.branch || lease?.worktree)
-    );
-  });
-  const activePlainLeases = activeTasks.filter((task) => {
-    const lease = activeLeaseOf(task);
-    return task.status === "IN_PROGRESS" && Boolean(lease) && !task.branch && !lease?.worktree;
-  });
-  // Expired leases first so the 5-line cap never hides a stale one.
-  const worktreeRows = [...expiredLeases, ...activeWorktrees, ...activePlainLeases].slice(0, 5);
-  const staleIds: string[] = expiredLeases.map((task) => task.id);
-  const staleAsks: Array<{ task: LocalTask; text: string }> = [];
-  for (const task of worktreeRows) {
-    const lease = task.lease;
-    const worktreePath = lease?.worktree?.worktree_path ?? task.branch?.worktree_path;
-    const baseBranch = lease?.worktree?.base_branch ?? task.branch?.base_branch;
-    const branchLabel = baseBranch
-      ? `${task.branch?.name ?? "branch?"} (base=${baseBranch})`
-      : (task.branch?.name ?? (lease?.worktree ? "branch?" : "lease"));
-    let leaseState: LeaseState = "active";
-    if (isExpired(task)) leaseState = "expired";
-    else {
-      const recorded = recordedWorktreePath(task);
-      if (recorded && !existsSync(recorded)) {
-        leaseState = "worktree_missing";
-        if (!staleIds.includes(task.id)) staleIds.push(task.id);
-      }
-    }
-    const expiresAt = lease?.expiresAt;
+  // Delegated tasks: the orchestrator records the subagent result with `task record`.
+  for (const task of activeTasks.filter((t) => t.status === "IN_PROGRESS").slice(0, 5)) {
+    const who = task.delegation?.alias ?? task.persona ?? "?";
+    const since = task.delegation?.startedAt ? ` · since ${task.delegation.startedAt}` : "";
     lines.push({
-      kind: "worktree",
-      text: formatWorktreeLine({
-        head: `${task.persona ?? "?"} · ${branchLabel}`,
-        path: worktreePath,
-        session: lease?.worktree?.session ?? "-",
-        expiresAt,
-        stale: leaseState === "active" ? undefined : leaseState,
-      }),
+      kind: "delegated",
+      text: briefText(`${who} · ${scrubText(task.title)}${since}`),
       task_id: task.id,
-      ...(expiresAt ? { lease_expires_at: expiresAt } : {}),
-      lease_state: leaseState,
     });
-    if (leaseState !== "active" && expiresAt) {
-      staleAsks.push({
-        task,
-        text: briefText(
-          `Stale lease (${scrubText(lease?.alias ?? "?")}) on ${task.id}: manage_task release_stale expected_lease_expires_at=${expiresAt}`,
-        ),
-      });
-    }
   }
   for (const task of ready.slice(0, 5)) {
     lines.push({
@@ -424,24 +361,7 @@ export function buildSessionBriefFromSlice(args: {
   } else {
     lines.push({ kind: "info", text: "No ready tasks. Plan or unblock next." });
   }
-  for (const { task, text } of staleAsks) {
-    lines.push({ kind: "ask", text, task_id: task.id });
-  }
-  const activeInProgress = activeTasks.filter(
-    (task) => task.status === "IN_PROGRESS" && Boolean(activeLeaseOf(task)),
-  );
-  const scopeOverlaps = findScopeFileOverlaps(
-    [...activeInProgress, ...ready].map((task) => ({
-      id: task.id,
-      target_repo: task.target,
-      dependencies: task.dependencies,
-      scope_files: task.scope_files,
-    })),
-  );
-  const existingOverlapPaths = new Set(scopeOverlaps.map((o) => o.path));
-  const plannedScopeOverlaps = plannedOverlapsForTasks(activeTasks, repo).filter(
-    (o) => !existingOverlapPaths.has(o.path),
-  );
+  const plannedScopeOverlaps = plannedOverlapsForTasks(activeTasks, repo);
   const graphRoots: GraphRootDir[] = [
     { rootId: null, dir: repoRoot },
     ...slice.workspace_roots.map((r) => ({ rootId: r.id, dir: r.path })),
@@ -458,7 +378,6 @@ export function buildSessionBriefFromSlice(args: {
       ...(pendingTotal > 0 ? { approval_hint: APPROVAL_HINT } : {}),
       workspace_roots: workspaceRoots,
       read_first: "CATENEXT.md",
-      ...(staleIds.length > 0 ? { stale_lease_task_ids: staleIds.slice(0, 10) } : {}),
       ...(slice.done_epics_unarchived_count > 0
         ? { done_epics_unarchived_count: slice.done_epics_unarchived_count }
         : {}),
@@ -467,53 +386,7 @@ export function buildSessionBriefFromSlice(args: {
     },
     hintSnapshot: {
       graphRoots,
-      integrationCandidates: needsReview
-        .flatMap(({ id, epicId, branch, handoff }) =>
-          branch?.repo === repo &&
-          branch.name.startsWith(EPIC_BRANCH_PREFIX) &&
-          handoff?.git_branch === branch.name
-            ? [{ taskId: id, branch: epicIntegrationBranch(epicId), sha: handoff.last_commit_hash }]
-            : [],
-        )
-        .slice(0, 10),
-      ...(activeWorktrees.length > 1
-        ? { worktreeLeases: snapshotWorktreeLeases(activeTasks, repo) }
-        : {}),
-      ...(scopeOverlaps.length > 0 ? { scopeOverlaps } : {}),
       ...(plannedScopeOverlaps.length > 0 ? { plannedScopeOverlaps } : {}),
     },
   };
-}
-
-/**
- * Worktree line under the BRIEF_LIMITS.line cap. Only the path (then head) is
- * shortened; `session=<id8>` and `STALE(...)` are always kept, and so is
- * `expires=` on stale leases. On an active lease `expires=` is dropped (the
- * line's `lease_expires_at` field carries it) rather than cutting the path.
- */
-export function formatWorktreeLine(parts: {
-  head: string;
-  path?: string;
-  session: string;
-  expiresAt?: string;
-  stale?: string;
-}): string {
-  const headText = scrubText(parts.head);
-  const pathText = parts.path ? scrubText(parts.path) : undefined;
-  const session = ` · session=${parts.session.slice(0, 8)}`;
-  const staleTag = parts.stale ? ` · STALE(${parts.stale})` : "";
-  const expires = parts.expiresAt ? ` · expires=${parts.expiresAt}` : "";
-  const fullPath = pathText ? ` · path=${pathText}` : "";
-  const full = `${headText}${fullPath}${session}${expires}${staleTag}`;
-  if (full.length <= BRIEF_LIMITS.line) return full;
-  if (!parts.stale) {
-    const noExpires = `${headText}${fullPath}${session}`;
-    if (noExpires.length <= BRIEF_LIMITS.line) return noExpires;
-  }
-  const tail = `${session}${expires}${staleTag}`;
-  const budget = Math.max(20, BRIEF_LIMITS.line - tail.length);
-  const head = briefText(headText, budget);
-  const pathBudget = budget - head.length - " · path=".length;
-  const pathPart = pathText && pathBudget >= 2 ? ` · path=${briefText(pathText, pathBudget)}` : "";
-  return `${head}${pathPart}${tail}`;
 }

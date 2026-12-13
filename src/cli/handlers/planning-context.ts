@@ -17,8 +17,8 @@ export function draftCreatedMessage(count: number): string {
   return `\n✓ ${count} task diajukan sebagai DRAFT. Tinjau kartu persetujuan lewat \`catenext brief\`, lalu setujui sendiri di terminal Anda dengan \`${HUMAN_APPROVAL_COMMANDS.approve_plan} <id> --if-snapshot <approval_snapshot>\` sebelum agen bisa mengambilnya.`;
 }
 
-export async function requireRoot(managedWorktree = false): Promise<string> {
-  const root = await findProjectRoot(undefined, { managedWorktree });
+export async function requireRoot(): Promise<string> {
+  const root = await findProjectRoot();
   if (!root) {
     throw new ConfigError(
       "Tidak ada .catenext/config.yaml di folder ini atau induknya. Jalankan `catenext init` dulu.",
@@ -31,7 +31,7 @@ export async function cliService(
   root?: string,
   options: { readOnly?: boolean } = {},
 ): Promise<LocalService> {
-  const repoRoot = root ?? (await requireRoot(true));
+  const repoRoot = root ?? (await requireRoot());
   return new LocalService(repoRoot, await readConfig(repoRoot), "human", {
     readOnly: options.readOnly,
   });
@@ -47,10 +47,8 @@ export function prepare<S extends z.ZodType>(
   if (scrubbed.total > 0) console.error(`! ${describeRedactions(scrubbed)}`);
   const parsed = schema.safeParse(scrubbed.value);
   if (!parsed.success) {
-    const lines = parsed.error.issues.map((i) =>
-      i.path[0] === "lease_id"
-        ? "  - --lease wajib: ambil nilai lease_id dari `catenext claim <task_id>`."
-        : `  - ${i.path.join(".") || "(root)"}: ${i.message}`,
+    const lines = parsed.error.issues.map(
+      (i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`,
     );
     throw new PlanningInputError(`Input tidak valid:\n${lines.join("\n")}`);
   }

@@ -24,8 +24,7 @@ export function renderRepoContext(
     return fitPromptLines("repo_context", header, lines);
   }
 
-  const { stack, work_style, isolation, commands, folder_map, conventions, docs_index } =
-    parsed.data;
+  const { stack, work_style, commands, folder_map, conventions, docs_index } = parsed.data;
   const docLines =
     work_style === "lean"
       ? docs_index.length === 0
@@ -47,11 +46,7 @@ export function renderRepoContext(
     ...(conventions.branch_prefix
       ? [`Branch prefix: ${quotePromptData(conventions.branch_prefix)}`]
       : []),
-    ...(isolation
-      ? [
-          `Isolation when confirmed: ${isolation.mode} (max worktrees: ${isolation.max_worktrees}); follow current brief.`,
-        ]
-      : []),
+    "Isolation: host-managed (IDE worktree or current checkout); Catenext manages no worktrees.",
     ...(stack[0] === undefined ? [] : [`Stack: ${quotePromptData(stack[0])}`]),
     ...(["test_scoped", "test", "build", "lint", "install"] as const).flatMap((key) => {
       const args = commands[key];

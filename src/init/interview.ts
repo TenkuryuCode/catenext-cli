@@ -3,13 +3,9 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import {
-  DEFAULT_ISOLATION_MAX_PARALLEL,
-  DEFAULT_ISOLATION_MAX_WORKTREES,
   INIT_ANSWERS_SCHEMA_VERSION,
   InitAnswersSchema,
   InitLocaleSchema,
-  type IsolationMode,
-  IsolationModeSchema,
   PersonaSeedSchema,
   type PlatformId,
   type ProjectLayout,
@@ -32,7 +28,6 @@ import {
   readProjectRequirements,
   writeProjectRequirements,
 } from "./answers.js";
-import { FRESH_INIT_ISOLATION_MODE } from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { detectProject } from "./detect-project.js";
 import {
@@ -109,7 +104,7 @@ function renderStepOptions(
   cards: InterviewSetupResult,
   styler: Styler,
   writeLine: (line: string) => void,
-  totalSteps = 6,
+  totalSteps = 5,
 ): void {
   writeLine(`\n${styler.cyan(`[${step}/${totalSteps}]`)} ${styler.bold(cards.ask)}`);
   for (const card of cards.options) {
@@ -122,8 +117,6 @@ function renderStepOptions(
 async function legacySetup(root: string, opts: InterviewOptions) {
   const stack = await detectStack(root);
   const platformCards = buildInterviewSetup(root, "platform", stack);
-  const fresh = (await readRepoFile(root, CONFIG_PATH)) === null;
-  const isolationMode: IsolationMode | undefined = fresh ? FRESH_INIT_ISOLATION_MODE : undefined;
   return {
     kind: "legacy" as const,
     platforms: opts.platforms?.length
@@ -132,7 +125,6 @@ async function legacySetup(root: string, opts: InterviewOptions) {
     personaSeed: "matched" as const,
     locale: "follow_user",
     stack,
-    isolationMode,
   };
 }
 
@@ -271,7 +263,7 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
     );
 
     writeLine(
-      `\n${styler.cyan("[5/6]")} ${styler.bold("Tinjau setup repo (hanya saran; tidak ada perintah yang dijalankan).")}`,
+      `\n${styler.cyan("[5/5]")} ${styler.bold("Tinjau setup repo (hanya saran; tidak ada perintah yang dijalankan).")}`,
     );
     for (const line of describeRepoSuggestions(repo, detection, Boolean(current))) writeLine(line);
     writeLine(
@@ -287,31 +279,6 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
       "Isi use, skip, atau JSON valid yang hanya memakai stack, commands (array argv), folder_map, conventions, dan docs_index. Tanpa secret.",
     );
 
-    let isolation = config?.isolation;
-    if (config) {
-      writeLine(`\n[6/6] Isolasi yang ada tidak diubah (${isolation?.mode ?? "legacy task"}).`);
-    } else {
-      renderStepOptions(6, buildInterviewSetup(root, "isolation"), styler, writeLine);
-      writeLine(
-        "  (Juga menerima `inplace`: kerja berurutan langsung di branch root tanpa worktree.)",
-      );
-      const mode = await ask(
-        "Mode isolasi",
-        FRESH_INIT_ISOLATION_MODE,
-        (raw) => {
-          const parsed = IsolationModeSchema.safeParse(raw.toLowerCase());
-          return parsed.success ? parsed.data : undefined;
-        },
-        "Pilih epic, task, atau inplace.",
-      );
-      isolation = {
-        mode,
-        max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-        max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
-        epic_branch: true,
-      };
-    }
-
     const parsed = InitAnswersSchema.safeParse({
       schema_version: INIT_ANSWERS_SCHEMA_VERSION,
       locale,
@@ -319,7 +286,6 @@ export async function runInitInterview(root: string, opts: InterviewOptions) {
       platforms,
       persona_seed,
       ...selectedRepo,
-      ...(isolation ? { isolation } : {}),
       confirmed: true,
     });
     if (!parsed.success || !isScrubbed(parsed.data)) {

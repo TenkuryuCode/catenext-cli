@@ -169,13 +169,14 @@ it("persists confirmed context, preserves user prompt edits and renders compact 
   const config = await readConfig(root);
   expect(config).toMatchObject({
     stack: ["python", "go"],
-    isolation: answersFixture.isolation,
     verify: { task: answersFixture.commands.test_scoped },
     project_context: {
       confirmed: true,
       commands: expect.objectContaining(answersFixture.commands),
     },
   });
+  // A legacy `isolation` block in answers is accepted but ignored (host-managed isolation).
+  expect(config.isolation).toBeUndefined();
   expect(await readFile(join(root, "AGENTS.md"), "utf8")).toMatch(
     /^# Existing repo rules\r\nKeep this exactly\.\r\n/,
   );
@@ -186,7 +187,7 @@ it("persists confirmed context, preserves user prompt edits and renders compact 
     content: rules,
   });
   const stub = await readFile(join(root, ".claude/agents/be.md"), "utf8");
-  expect(stub).toContain("context_pack.repo_slice");
+  expect(stub).toMatch(/(?:No|Do not run) `catenext`/);
   expect(stub).not.toContain("./api/...");
   expect(sliceForPersona(config.project_context, "be")).toContain("Scoped test");
   expect(sliceForPersona(config.project_context, "fe")).not.toContain("Scoped test");

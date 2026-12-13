@@ -2,14 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CLAIM_CONTEXT_PACK_MAX_BYTES,
-  type ClaimContextPack,
-  HANDOFF_LIMITS,
-  HandoffSummarySchema,
-} from "@catenext/shared";
+import { HANDOFF_LIMITS, HandoffSummarySchema } from "@catenext/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { boundClaimContextPack } from "../service/claim-context.js";
 import { enrichHandoffWithSymbolDiff } from "../service/tasks.js";
 import {
   boundSymbolDiffEntries,
@@ -298,31 +292,5 @@ describe("handoff schema & context pack integration", () => {
       symbol_diff: ["Modified: run.ts#custom (+1/-0)"],
     });
     expect(preserved.symbol_diff).toEqual(["Modified: run.ts#custom (+1/-0)"]);
-  });
-
-  it("boundClaimContextPack trims symbol_diff when total pack exceeds CLAIM_CONTEXT_PACK_MAX_BYTES", () => {
-    const hugePack: ClaimContextPack = {
-      repo_slice: "r".repeat(600),
-      epic_summary: "e".repeat(200),
-      sync_board_excerpt: "s".repeat(500),
-      graph_slice: Array.from({ length: 12 }, (_, i) => ({
-        path: `apps/cli/src/file-${i}.ts`,
-        edges: Array.from({ length: 6 }, (_, j) => ({
-          kind: "imports" as const,
-          from: `apps/cli/src/file-${i}.ts`,
-          to: `apps/cli/src/dep-${j}.ts`,
-          label: `apps/cli/src/dep-${j}.ts`,
-        })),
-        symbols: Array.from({ length: 12 }, (_, k) => `symbolNameLongEnough_${i}_${k}`),
-        impact_count: 3,
-      })),
-      symbol_diff: Array.from({ length: 10 }, (_, i) => `Modified: file-${i}.ts#fn${i} (+3/-1)`),
-    };
-
-    const bounded = boundClaimContextPack(hugePack);
-    expect(Buffer.byteLength(JSON.stringify(bounded), "utf8")).toBeLessThanOrEqual(
-      CLAIM_CONTEXT_PACK_MAX_BYTES,
-    );
-    expect(bounded.truncated).toBe(true);
   });
 });

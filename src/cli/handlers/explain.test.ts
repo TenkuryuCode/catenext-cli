@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ISOLATION_ERROR_CODES } from "@catenext/shared";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerExplainCommand } from "../../commands/explain.js";
@@ -35,7 +34,7 @@ function extractCliErrorCodes(): string[] {
   const cliSrc = resolve(import.meta.dirname, "../..");
   const sharedSrc = resolve(import.meta.dirname, "../../../../../packages/shared/src");
   const mirrorSharedSrc = resolve(import.meta.dirname, "../../shared");
-  const codes = new Set<string>(ISOLATION_ERROR_CODES);
+  const codes = new Set<string>();
 
   const sharedFiles = existsSync(sharedSrc)
     ? collectSourceFiles(sharedSrc)
@@ -60,8 +59,6 @@ function extractCliErrorCodes(): string[] {
 
   // Dynamic codes mapped or constructed in archive/claim/lease/embeddings/mcp
   for (const extra of [
-    "already_claimed",
-    "lease_expired",
     "epic_empty",
     "epic_has_active_lease",
     "epic_tasks_not_done",
@@ -96,8 +93,7 @@ describe("explain catalog", () => {
   it("includes all core workflow glossary terms", () => {
     const requiredTerms = [
       "epic",
-      "worktree",
-      "lease",
+      "delegation",
       "snapshot",
       "handoff",
       "draft",
@@ -146,8 +142,8 @@ describe("explain catalog", () => {
     expect(suggestions).toContain("snapshot");
     expect(suggestions).toContain("snapshot_changed");
 
-    const typoSuggestions = suggestExplainTopics("worktre");
-    expect(typoSuggestions).toContain("worktree");
+    const typoSuggestions = suggestExplainTopics("delegatio");
+    expect(typoSuggestions).toContain("delegation");
   });
 });
 
@@ -199,7 +195,7 @@ describe("explain formatting and CLI output", () => {
     expect(rawPretty).toContain("\n");
     const entryPayload = JSON.parse(rawPretty);
     expect(entryPayload.kind).toBe("entry");
-    expect(entryPayload.key).toBe("worktree");
+    expect(entryPayload.key).toBe("delegation");
 
     logSpy.mockClear();
     explainShow("unknown_xyz", { json: true });
@@ -224,6 +220,6 @@ describe("explain formatting and CLI output", () => {
     await program.parseAsync(["node", "catenext", "explain", "lease", "--json"]);
     const payload = JSON.parse(String(logSpy.mock.calls[0]?.[0]));
     expect(payload.kind).toBe("entry");
-    expect(payload.key).toBe("lease");
+    expect(payload.key).toBe("delegation");
   });
 });

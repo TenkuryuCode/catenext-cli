@@ -5,7 +5,6 @@ import {
   DEFAULT_VERIFY_MAX_WORKERS,
   IdSchema,
   type InitAnswers,
-  type IsolationMode,
   type PlatformId,
   PlatformIdSchema,
   RepoNameSchema,
@@ -23,12 +22,7 @@ import {
 import { AGENTS_MD, BLOCK_START, brokenAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
 import { buildProjectContext, type ReconfigureSlice, selectContextSlice } from "./answers.js";
 import { planClaudeSettings } from "./claude-settings.js";
-import {
-  ensureOptionalConfigComments,
-  renderNewConfig,
-  resolveReconfigureIsolation,
-  updateConfig,
-} from "./config-file.js";
+import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { inspectContextInputs } from "./detect-project.js";
 import { ensureGitignore } from "./gitignore.js";
@@ -43,6 +37,7 @@ import {
   McpConfigError,
   type McpServerEntry,
   pinnedRole,
+  pruneRetiredServers,
   scopedEntry,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
@@ -58,8 +53,6 @@ export interface InitOptions {
   projectName?: string;
   repoName?: string;
   stack?: string[];
-  /** New config only. Init never switches isolation in an existing config. */
-  isolationMode?: IsolationMode;
   platforms?: readonly PlatformId[];
   mcpCommand: McpServerEntry;
   /** Explicit `--mcp-command`; otherwise keep valid existing launchers. */
@@ -157,21 +150,9 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     project_context: projectContext,
     verify,
   };
-  if (reconfigure === "isolation" && !answers?.isolation)
-    throw new ConfigError(
-      "Reconfigure isolation butuh blok isolation (mis. isolation: { mode: epic }) di file jawaban. Contoh: catenext init --reconfigure isolation --answers .catenext/init-answers.yaml",
-    );
   const scopedFields: Parameters<typeof updateConfig>[1] = {
     project_context: reconfigure === "locale" ? undefined : projectContext,
     ...(reconfigure === "platforms" ? { platforms } : {}),
-    ...(reconfigure === "isolation" && answers?.isolation
-      ? {
-          isolation:
-            configBefore !== null
-              ? resolveReconfigureIsolation(configBefore, answers.isolation)
-              : answers.isolation,
-        }
-      : {}),
     ...(verify ? { verify } : {}),
   };
   const configAfter =
@@ -179,16 +160,12 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
       ? reconfigure
         ? updateConfig(configBefore, scopedFields)
         : ensureOptionalConfigComments(updateConfig(configBefore, fields))
-      : renderNewConfig(
-          {
-            ...fields,
-            project_id: opts.projectId ?? randomUUID(),
-            repo_name: fields.repo_name ?? slugifyRepoName(basename(root)),
-            stack: fields.stack ?? (await detectStack(root)),
-          },
-          opts.isolationMode,
-          answers?.isolation,
-        );
+      : renderNewConfig({
+          ...fields,
+          project_id: opts.projectId ?? randomUUID(),
+          repo_name: fields.repo_name ?? slugifyRepoName(basename(root)),
+          stack: fields.stack ?? (await detectStack(root)),
+        });
   const changes: FileChange[] = [{ path: CONFIG_PATH, before: configBefore, after: configAfter }];
   const integrations = !reconfigure || reconfigure === "platforms";
   const warn = opts.onWarning ?? ((message: string) => console.warn(`! ${message}`));
@@ -244,6 +221,11 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
         key,
       );
     }
+    const pruned = pruneRetiredServers(text, adapter);
+    for (const key of pruned.removed) {
+      warn(`${adapter.path}: entri ${key} dihapus (subagent tidak lagi memakai MCP).`);
+    }
+    text = pruned.text;
     if (text !== null) changes.push({ path: adapter.path, before, after: text });
   }
   if (integrations && integrationPlatforms.includes("claude-code")) {

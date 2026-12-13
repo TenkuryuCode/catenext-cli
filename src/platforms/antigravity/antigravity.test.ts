@@ -113,7 +113,7 @@ describe("antigravity frontmatter", () => {
       "subagent: true",
       "mainAgent: false",
       "tools: [read_file, write_file, edit_file, run_command, send_message]",
-      "inheritMcp: true",
+      "inheritMcp: false",
       "commandExecutionPolicy: auto",
       "---",
     ]);
@@ -137,12 +137,8 @@ describe("antigravity frontmatter", () => {
     );
   });
 
-  it("keeps read-verify personas read-only without write_file/edit_file/run_command", () => {
-    expect(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS).toEqual([
-      "write_file",
-      "edit_file",
-      "run_command",
-    ]);
+  it("keeps read-verify personas read-only without write_file/edit_file", () => {
+    expect(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS).toEqual(["write_file", "edit_file"]);
 
     const readVerifyPersonas: PersonaItem[] = [
       { alias: "arch", role: "architect", rules: [], repos: [], scope: "project" },
@@ -152,10 +148,10 @@ describe("antigravity frontmatter", () => {
     ];
     for (const persona of readVerifyPersonas) {
       const lines = buildAntigravityFrontmatter(persona.alias, "Read/verify", persona);
-      expect(lines).toContain("inheritMcp: true");
-      expect(lines).toContain("disallowedTools: [write_file, edit_file, run_command]");
-      expect(lines.some((line) => line.startsWith("tools:"))).toBe(false);
-      expect(lines.some((line) => line.startsWith("commandExecutionPolicy:"))).toBe(false);
+      expect(lines).toContain("inheritMcp: false");
+      expect(lines).toContain("disallowedTools: [write_file, edit_file]");
+      expect(lines).toContain("tools: [read_file, run_command, send_message]");
+      expect(lines).toContain("commandExecutionPolicy: sandbox");
     }
   });
 
@@ -210,7 +206,7 @@ describe("antigravity frontmatter", () => {
     expect(restrictedBe).toContain("tools: [read_file, write_file, edit_file, send_message]");
     expect(restrictedBe).toContain("disallowedTools: [run_command]");
 
-    // Read-verify persona strips forbidden write/shell tools and never emits commandExecutionPolicy even if globalConfig sets it.
+    // Read-verify persona strips write tools, keeps run_command for VERIFY, and honors a global command policy.
     const reviewer: PersonaItem = {
       alias: "reviewer",
       role: "reviewer",
@@ -224,12 +220,10 @@ describe("antigravity frontmatter", () => {
       commandExecutionPolicy: "off",
       disallowedTools: ["manage_task"],
     });
-    expect(revLines).toContain("tools: [read_file, send_message]");
+    expect(revLines).toContain("tools: [read_file, run_command, send_message]");
     expect(revLines).toContain("inheritMcp: false");
-    expect(revLines.some((line) => line.startsWith("commandExecutionPolicy:"))).toBe(false);
-    expect(revLines).toContain(
-      "disallowedTools: [write_file, edit_file, run_command, manage_task]",
-    );
+    expect(revLines).toContain('commandExecutionPolicy: "off"');
+    expect(revLines).toContain("disallowedTools: [write_file, edit_file, manage_task]");
   });
 
   it("emits mainAgent: true, subagent: false, default orchestrator tools, and inheritMcp: true for orchestrator unless overridden by globalConfig", () => {

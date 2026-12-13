@@ -249,7 +249,9 @@ export function registerPersonaCommands(program: Command) {
 
   persona
     .command("remove")
-    .description("Remove project persona (fails if active lease or workspace root exists)")
+    .description(
+      "Remove project persona (fails if a task is delegated to it or it owns a workspace root)",
+    )
     .argument("<alias>", "Persona alias to remove")
     .option("--json", "JSON output")
     .option("--no-sync", "Skip regenerating IDE agent stubs after persona change")

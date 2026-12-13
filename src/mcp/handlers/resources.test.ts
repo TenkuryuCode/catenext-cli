@@ -114,12 +114,6 @@ describe("MCP server — resources, templates & subscriptions", () => {
           recent_handoffs: [largeHandoff],
         };
       }
-      if (call.name === "claim_task") {
-        return {
-          task: { id: TASK },
-          dependency_handoffs: [largeHandoff],
-        };
-      }
       if (call.name === "get_document") {
         return {
           slug: "blueprint",
@@ -145,23 +139,6 @@ describe("MCP server — resources, templates & subscriptions", () => {
     expect(ctxContent).toEqual([
       expect.objectContaining({ type: "text" }),
       expect.objectContaining({ type: "resource_link", uri: "catenext://documents/blueprint" }),
-      expect.objectContaining({ type: "resource_link", uri: `catenext://handoffs/${TASK}` }),
-    ]);
-
-    const claimRes = await client.callTool({
-      name: "claim_task",
-      arguments: { task_id: TASK, agent_alias: "be" },
-    });
-    const claimContent = claimRes.content as Array<{ type: string; text?: string; uri?: string }>;
-    expect(jsonOf<{ dependency_handoffs?: unknown[] }>(claimRes).dependency_handoffs).toEqual([
-      {
-        task_id: TASK,
-        title: "Large handoff",
-        resource_uri: `catenext://handoffs/${TASK}`,
-      },
-    ]);
-    expect(claimContent).toEqual([
-      expect.objectContaining({ type: "text" }),
       expect.objectContaining({ type: "resource_link", uri: `catenext://handoffs/${TASK}` }),
     ]);
 
@@ -267,8 +244,15 @@ describe("MCP server — resources, templates & subscriptions", () => {
       if (call.name === "archive_document" || call.name === "restore_document") {
         return { ok: true };
       }
-      if (call.name === "complete_handoff") {
-        return { task_id: TASK, status: "NEEDS_REVIEW", unlocked_task_ids: [] };
+      if (call.name === "manage_task") {
+        return {
+          task_id: TASK,
+          status: "NEEDS_REVIEW",
+          persona: null,
+          role: null,
+          revision_count: 0,
+          stale_task_ids: [],
+        };
       }
       return { ok: 1 };
     });
@@ -321,8 +305,8 @@ describe("MCP server — resources, templates & subscriptions", () => {
       },
     });
     await client.callTool({
-      name: "complete_handoff",
-      arguments: { lease_id: TASK, task_id: TASK, handoff_summary: HANDOFF },
+      name: "manage_task",
+      arguments: { action: "record", task_id: TASK, handoff_summary: HANDOFF },
     });
 
     await new Promise((r) => setTimeout(r, 15));
@@ -395,10 +379,14 @@ describe("MCP server — resources, templates & subscriptions", () => {
       const oldTaskId = created[0]?.task_id ?? "";
       expect(oldTaskId).not.toBe("");
       await human.callTool("manage_task", { action: "approve_plan", task_id: oldTaskId });
-      const claim = await agent.callTool("claim_task", { task_id: oldTaskId, agent_alias: "be" });
-      await agent.callTool("complete_handoff", {
+      await agent.callTool("manage_task", {
+        action: "start",
         task_id: oldTaskId,
-        lease_id: claim.lease_id,
+        agent_alias: "be",
+      });
+      await agent.callTool("manage_task", {
+        action: "record",
+        task_id: oldTaskId,
         handoff_summary: {
           ...HANDOFF,
           notes_for_next_agent: `Older handoff with secret ${fakeKey}`,

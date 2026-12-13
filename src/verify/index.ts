@@ -16,13 +16,11 @@ import {
 } from "../init/answers.js";
 import { entryIsStale } from "../init/maintenance.js";
 import {
-  adapterServerKeys,
   entryMatchesRoot,
   entryPlatform,
-  entryRole,
   inspectMcp,
-  MCP_SERVER_KEYS,
   McpConfigError,
+  retiredServerKeysFor,
   selectedAdapters,
   WINDSURF_UNSUPPORTED,
 } from "../init/mcp-config.js";
@@ -158,36 +156,15 @@ export async function verifySetup(
     });
 
     if (!parseFailed) {
-      for (const workerKey of adapterServerKeys(adapter).slice(1)) {
-        let workerHint: string | undefined;
-        let workerWarn: string | undefined;
-        let workerFixKey: CheckLine["fixKey"];
-        const worker = inspectMcp(source, adapter, workerKey);
-        if (!worker.count) {
-          workerHint = `Entri ${workerKey} belum ada. Jalankan \`catenext sync --fix\`.`;
-          workerFixKey = "sync-fix";
-        } else if (!worker.managed || !worker.entry) {
-          workerHint = `Nama ${workerKey} dipakai oleh entri yang tidak dikelola. Periksa secara manual.`;
-        } else if (
-          worker.count !== 1 ||
-          !worker.compatible ||
-          !entryMatchesRoot(worker.entry, root, adapter) ||
-          entryIsStale(worker.entry) ||
-          (workerKey === MCP_SERVER_KEYS.worker && entryRole(worker.entry) !== "worker")
-        ) {
-          workerHint = `Entri ${workerKey} ganda, basi, atau tidak sesuai repo/role. Jalankan \`catenext sync --fix\`.`;
-          workerFixKey = "sync-fix";
-        } else if (entryPlatform(worker.entry) === null) {
-          workerWarn = MISSING_PLATFORM_HINT;
-        }
+      for (const retiredKey of retiredServerKeysFor(adapter.ids[0])) {
+        const retired = inspectMcp(source, adapter, retiredKey);
+        if (!retired.count || !retired.managed) continue;
         lines.push({
-          id:
-            workerKey === MCP_SERVER_KEYS.worker ? "mcp.claude.worker" : `mcp.claude.${workerKey}`,
-          ok: workerHint === undefined,
-          ...(workerHint === undefined && workerWarn ? { warn: true } : {}),
-          label: `${adapter.label} (${workerKey}): ${adapter.path}`,
-          hint: workerHint ?? workerWarn,
-          fixKey: workerFixKey,
+          id: "mcp.claude.worker",
+          ok: false,
+          label: `${adapter.label} (${retiredKey}): ${adapter.path}`,
+          hint: `Entri ${retiredKey} sudah tidak dipakai (subagent tanpa MCP). Jalankan \`catenext sync --fix\`.`,
+          fixKey: "sync-fix",
         });
       }
     }

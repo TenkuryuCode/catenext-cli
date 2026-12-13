@@ -3,7 +3,7 @@ import { markdownFrontmatterLines, resolveModel, yamlScalar } from "../shared/se
 import type { PersonaItem, PlatformAdapter } from "../types.js";
 import type { ClaudeGlobalAgentFrontmatter } from "./global-discovery.js";
 import { CLAUDE_ENTRY_FILE, CLAUDE_MCP_CONFIG_PATH, CLAUDE_SUBAGENT_DIR } from "./paths.js";
-import { ORCHESTRATOR_DISALLOWED_TOOLS, personaDisallowedTools } from "./rules.js";
+import { personaTools } from "./rules.js";
 
 export * from "./global-discovery.js";
 export * from "./paths.js";
@@ -21,13 +21,11 @@ export function buildClaudeCodeFrontmatter(
   const readVerify = Boolean(persona && isReadVerifyPersona(persona));
   const localModel = persona?.platform_models?.["claude-code"]?.trim();
   const { model } = resolveModel(localModel || globalConfig?.model);
-  // Exact tool names only (ADR claude-permissions-adr v2 §3): never `Bash(...)` or a
-  // server-wide `mcp__catenext` form, which would also prefix-hit `catenext-worker`.
-  const denied = persona ? personaDisallowedTools(readVerify) : ORCHESTRATOR_DISALLOWED_TOOLS;
   return markdownFrontmatterLines(name, description, [
     // Always explicit (`inherit` when unset) so verify can tell new stubs from old ones.
     `model: ${yamlScalar(model)}`,
-    `disallowedTools: ${denied.join(", ")}`,
+    // Personas get an allowlist of built-in tools (no MCP); the orchestrator inherits all tools.
+    ...(persona ? [`tools: ${personaTools(readVerify).join(", ")}`] : []),
   ]);
 }
 

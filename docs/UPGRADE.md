@@ -1,8 +1,20 @@
 # Upgrading Catenext
 
-This guide explains **what changed through `v0.27.0`** compared to earlier versions and **how to update safely** without losing tasks, documents, or existing workflows.
+This guide explains **how to upgrade to Catenext 1.0**, the first stable release, and what changed compared to earlier versions, without losing tasks, documents, or existing workflows.
 
 ---
+
+## Before you upgrade to v1.0.0
+
+`v1.0.0` is the first stable release and a major version: Catenext is now called only by the orchestrator, and persona subagents execute the brief it sends.
+
+- **Back up first** (`catenext backup <file>`). The schema stays at 17, so a 0.27.0 database opens without migration.
+- **Run `catenext sync --platform <id> --fix --yes`, then `catenext verify --platform <id>`.** This removes the `catenext-worker` MCP server and the retired `epic run` deny rule, and rewrites persona stubs so subagents stop calling Catenext. Until then, `verify`/`doctor` flag the old server as `mcp.claude.worker`.
+- **Removed commands:** `next`, `claim`, `run`, `done`, `release`, `epic run`, `worktree list|status|prune`, `review claim`, `review test-scoped`, and `brief --test-scoped`. The orchestrator now uses `catenext task start` → `catenext task brief` (sent to the subagent) → `catenext task record` (plus `task block` / `task reset`).
+- **Worktrees from older versions are not removed.** Check `git worktree list` and remove leftovers yourself. Tasks left `IN_PROGRESS` by a dead session go back to the queue with `catenext task reset <id>`.
+- **Old skill files** `.catenext/skills/quick-start.md` and `cross-agent-sync.md` are no longer installed but are not deleted; remove them if unused.
+- **Obsolete config keys are cleaned up.** `isolation`, `lease`, `project_context.isolation`, and `mcp.modules.worktree` are ignored (still accepted, so old configs stay valid). `catenext sync --fix` removes them and keeps your comments; plain `catenext sync` lists them as fixable. `init` no longer asks for isolation or writes it, presets no longer set it, and `--reconfigure isolation` was removed.
+- **Agent permissions are aligned per app.** After `sync --fix`, read-only specialists (reviewer, docs/scribe, architect) can run VERIFY but not edit on OpenCode, Antigravity, and VS Code, and specialists no longer see Catenext MCP tools on OpenCode and Antigravity. See [What each app is allowed to do](../README.md#what-each-app-is-allowed-to-do).
 
 ## Before you upgrade to v0.27.0
 
@@ -42,6 +54,18 @@ An upgrade never wipes your `.catenext/catenext.sqlite` database (epics, tasks, 
 ---
 
 ## What changed from earlier versions?
+
+### From `0.27.0` → `1.0.0`
+
+| Area | What changed in `1.0.0` | Impact on existing projects |
+| --- | --- | --- |
+| **Delegation** | The orchestrator runs `catenext task start <id>`, sends `catenext task brief <id>` verbatim, and records the subagent's REPORT with `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. | **Breaking.** Agent instructions change; run `catenext sync --fix`. |
+| **Worker flow removed** | `next`/`claim`/`run`/`done`/`release`, leases, MCP `claim_task`/`complete_handoff`/`report_blocker`/`release_task`/`get_ready_tasks`, and the `worker`/`reviewer` MCP roles are gone. | **Breaking.** Subagents never call Catenext. |
+| **Isolation** | Worktree manager, isolation modes, epic integration branches, and `epic run` are gone; isolation is host-managed. | **Breaking.** Existing worktrees stay until you remove them. |
+| **MCP** | One `catenext` server (`--role orchestrator` only): 29 tools, 33 with `--allow-crud`. | `sync` removes `catenext-worker`. |
+| **Persona stubs** | Claude Code stubs use a `tools:` allowlist without Catenext MCP tools; all platforms tell subagents to execute the brief and reply with REPORT or ASK. Every stub carries the same per-role decision template (context & scan, role decisions, verify gate with at most 2 retries); stubs fit in 550 tokens (lean: 350). | Refreshed by `sync --fix`. Customize per project with `catenext persona set`. |
+| **Per-app permissions** | Read-only specialists can run VERIFY but not edit on OpenCode (`bash: allow`, `edit: deny`), Antigravity (`run_command` kept, `sandbox` policy), and VS Code (`read`, `search`, `execute`); OpenCode and Antigravity specialists no longer see Catenext MCP tools; the OpenCode orchestrator asks before `catenext * approve *`; VS Code agents use the current built-in tool names. | Refreshed by `sync --fix`. |
+| **Config cleanup** | `isolation`, `lease`, `project_context.isolation`, and `mcp.modules.worktree` are ignored; `sync --fix` removes them and keeps comments. New `config.yaml` comments are English. | Run `catenext sync --fix`. |
 
 ### From `0.26.6` → `0.27.0`
 
@@ -148,7 +172,7 @@ Two important changes from `0.24.1` also apply when jumping straight to `0.26.2`
 
 You do **not** have to adopt these right away, but if you want them on an existing project:
 
-### A. Add confirmed repo context & `<= 400`-token slim stubs
+### A. Add confirmed repo context & slim stubs
 
 1. Inspect detected stack, commands, and depth-`<= 3` folder ownership without modifying files:
 
@@ -169,21 +193,6 @@ You do **not** have to adopt these right away, but if you want them on an existi
    catenext context verify
    ```
 
-### B. Try `epic` worktree isolation on an existing `task`-mode project
-
-- **For one claim only** (without changing config):
-
-  ```bash
-  catenext claim <task_id> --as be --isolation epic
-  ```
-
-- **As the project default:** only switch after finishing or pruning active `task`-mode worktrees (`catenext worktree status`), then configure `isolation` (`mode: epic`, `max_worktrees: 2`) cleanly via `catenext init --answers ... --reconfigure isolation` or `catenext config`.
-
-### C. Try `inplace` mode for sequential work on the root checkout
-
-- **For one claim only:** run `catenext claim <task_id> --as <persona> --isolation inplace`.
-- **As the project default:** set `isolation.mode: inplace` through `catenext init --answers .catenext/init-answers.yaml --reconfigure isolation`. This mode does not create worktrees and allows one coding task per repo at a time.
-
 ---
 
 ## Verifying the upgrade worked
@@ -192,7 +201,7 @@ After restarting your AI app, open a **new chat from your project root** and con
 
 1. `catenext --version` prints the version you installed.
 2. `catenext verify --platform <id>` reports no stub or MCP drift errors.
-3. In chat, running `quick-start` or `session_brief` succeeds cleanly.
+3. In chat, running the `quick-start` prompt or `session_brief` succeeds cleanly.
 
 ---
 
@@ -206,5 +215,6 @@ After restarting your AI app, open a **new chat from your project root** and con
 | `sync` fails with `EEXIST` on `CATENEXT.md` | Fixed in v0.27.0: upgrade the CLI and run `catenext sync` again. |
 | `CLAUDE.md` lost your own notes after a `sync --force` | Restore the copy shown by `sync` with `catenext restore <id>` (from `.catenext/backups/<id>`), then run `catenext sync` with v0.27.0. |
 | `corrupt_state` / `isTransaction` error on startup | Check `node -v` and upgrade Node.js to **22.16.0** or newer. |
+| `catenext claim` / `run` / `done` / `worktree` says unknown command | Expected since `1.0.0`: the orchestrator uses `catenext task start` / `task brief` / `task record`; run `catenext sync --fix` so agent files stop naming the old commands. |
 | `catenext approve` says unknown command | Expected since `0.24.1` — reply `1` / `2` / `3` in chat, or run `catenext task|review approve <id> --if-snapshot <hex>`. |
 | `catenext context verify` reports stale `folder_map` | Ensure `folder_map` globs stay at depth `<= 3` (matching `catenext detect --json`) and re-apply via `--reconfigure folder_map`. |

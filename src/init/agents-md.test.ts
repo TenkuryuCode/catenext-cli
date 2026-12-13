@@ -50,13 +50,22 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("ACCESS NEEDED");
   });
 
-  it("describes epic and legacy isolation without weakening human gates", () => {
+  it("describes the push-context loop and host-managed isolation", () => {
     const block = upsertAgentsBlock(null);
-    expect(block).toContain("existing configs without `isolation` stay in legacy `task` mode");
-    expect(block).toContain("one coding task per epic at a time");
-    expect(block).toContain("parks it detached after handoff");
-    expect(block).toContain("exact handoff SHA into the epic integration branch");
-    expect(block).toContain("Ask human before manual cleanup.");
+    expect(block).toContain("Catenext manages no worktrees");
+    expect(block).toContain("catenext task start <id>");
+    expect(block).toContain("catenext task brief <id>");
+    expect(block).toContain("catenext task record <id>");
+    expect(block).toContain("subagents never do");
+    for (const gone of [
+      "catenext run",
+      "catenext claim",
+      "catenext done",
+      "--lease",
+      "epic integration branch",
+    ]) {
+      expect(block).not.toContain(gone);
+    }
   });
 
   it("orchestrator builds --if-snapshot command for terminal or orchestrator CLI", () => {
@@ -80,10 +89,8 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("If a snapshot or status changed, stop and present a fresh decision.");
     expect(block).toContain("catenext board --task <id> --json");
     expect(block).toContain("MCP never approves");
-    expect(block).toContain("reviewer recommendation only");
-    expect(block).toContain(
-      "Merge, push, tag, and publish need a separate explicit human request even after PR review",
-    );
+    expect(block).toContain("PR review is a recommendation only");
+    expect(block).toContain("Merge, push, tag, and publish need a separate explicit human request");
     expect(block).toContain(
       "task approval never authorizes any PR, push, merge, tag, or publication",
     );

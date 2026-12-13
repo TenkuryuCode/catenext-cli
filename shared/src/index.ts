@@ -15,7 +15,6 @@ export { measurePromptBudget, PROMPT_BUDGETS, type PromptLayer } from "./prompts
 export { CORE_RULES, renderCore } from "./prompts/core.js";
 export { renderPersonaStub, sliceForPersona } from "./prompts/persona-slice.js";
 export { renderRepoContext } from "./prompts/repo-context.js";
-export { RUN_STEP } from "./prompts/run-step.js";
 export { SKILL_TRIGGERS } from "./prompts/skill-triggers.js";
 export * from "./review.js";
 export * from "./search.js";

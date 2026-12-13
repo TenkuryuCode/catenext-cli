@@ -1,31 +1,15 @@
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CatenextConfigSchema } from "@catenext/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { LocalEpic, LocalTask } from "../core/state.js";
 import { openDatabaseAt } from "../db/open.js";
 import { emptyExtendedProject, loadProject, saveProject } from "../db/project-codec.js";
 import { EPIC_SUMMARY_FTS_SQL, SCHEMA_SQL } from "../db/schema.js";
 import { isConsistent } from "../db/store.js";
-import {
-  createTaskRun,
-  listTaskRunFailures,
-  listTaskRuns,
-  recordTaskRunStep,
-} from "../db/task-run-store.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
@@ -96,13 +80,9 @@ it("previews without mutation and restores retained records", () => {
     expect(preview.counts).toEqual({ task_count: 1, handoff_count: 1, event_count: 1 });
     expect(t).toEqual(before);
     db.exec("PRAGMA query_only=OFF");
-    t.lease = {
-      id: randomUUID(),
-      repo: "test",
-      expiresAt: new Date(Date.now() + 60000).toISOString(),
-    };
-    expect(() => archiveEpicInProject(db, "p", p, epic.id)).toThrow(/lease/);
-    delete t.lease;
+    t.delegation = { repo: "test", alias: "be", startedAt: new Date().toISOString() };
+    expect(() => archiveEpicInProject(db, "p", p, epic.id)).toThrow(/didelegasikan/);
+    delete t.delegation;
     p.tasks.push({
       ...t,
       id: randomUUID(),
@@ -401,10 +381,10 @@ it("LocalService auto_archive_done and gc work end-to-end", async () => {
     });
     const t1 = c1.created[0]?.task_id ?? "";
     await service.callTool("manage_task", { action: "approve_plan", task_id: t1 });
-    const claim1 = await service.callTool("claim_task", { task_id: t1 });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: t1 });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: t1,
-      lease_id: claim1.lease_id,
       handoff_summary: {
         files_modified: [],
         key_decisions: ["Auto archived decision"],
@@ -427,10 +407,10 @@ it("LocalService auto_archive_done and gc work end-to-end", async () => {
     });
     const t2 = c2.created[0]?.task_id ?? "";
     await service.callTool("manage_task", { action: "approve_plan", task_id: t2 });
-    const claim2 = await service.callTool("claim_task", { task_id: t2 });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: t2 });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: t2,
-      lease_id: claim2.lease_id,
       handoff_summary: {
         files_modified: [],
         key_decisions: ["Kept decision"],
@@ -493,10 +473,10 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
     });
     const tArch = c1.created[0]?.task_id ?? "";
     await service.callTool("manage_task", { action: "approve_plan", task_id: tArch });
-    const claimArch = await service.callTool("claim_task", { task_id: tArch });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: tArch });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: tArch,
-      lease_id: claimArch.lease_id,
       handoff_summary: {
         files_modified: ["apps/cli/src/db/schema.ts"],
         key_decisions: ["FTS5-EPIC-RECALL-99"],
@@ -525,10 +505,10 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
     });
     const tDone = c2.created[0]?.task_id ?? "";
     await service.callTool("manage_task", { action: "approve_plan", task_id: tDone });
-    const claimDone = await service.callTool("claim_task", { task_id: tDone });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: tDone });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: tDone,
-      lease_id: claimDone.lease_id,
       handoff_summary: {
         files_modified: [],
         key_decisions: ["Done epic decision"],
@@ -566,10 +546,10 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
     const tNext = c3.created[1]?.task_id ?? "";
     await service.callTool("manage_task", { action: "approve_plan", task_id: tDep });
     await service.callTool("manage_task", { action: "approve_plan", task_id: tNext });
-    const claimDep = await service.callTool("claim_task", { task_id: tDep });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", { action: "start", task_id: tDep });
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: tDep,
-      lease_id: claimDep.lease_id,
       handoff_summary: {
         files_modified: ["src/api.ts"],
         key_decisions: ["UPSTREAM-CONTRACT-DECISION"],
@@ -622,14 +602,12 @@ it("recalls archived & GC'd epic context via search_context (epic_summary_fts) a
       defaultSearch.hits.some((h) => h.source === "epic_summary" && h.ref === archivedEpic.id),
     ).toBe(true);
 
-    // Claim downstream task with include_context: true and verify epic_summary & dependency_handoffs recall.
-    const claimNext = await service.callTool("claim_task", {
-      task_id: tNext,
-      include_context: true,
-    });
-    expect(claimNext.context_pack?.epic_summary).toContain("Active Downstream Epic");
-    expect(claimNext.dependencies[0]?.task_id).toBe(tDep);
-    const depHandoff = claimNext.dependencies[0];
+    // Start the downstream task; its project context still recalls the archived dependency.
+    await service.callTool("manage_task", { action: "start", task_id: tNext });
+    const nextCtx = await service.callTool("get_project_context", { task_id: tNext });
+    expect(nextCtx.epic_summary).toContain("Active Downstream Epic");
+    expect(nextCtx.recent_handoffs?.[0]?.task_id).toBe(tDep);
+    const depHandoff = nextCtx.recent_handoffs?.[0];
     expect(
       depHandoff && "compact_handoff" in depHandoff
         ? (depHandoff.compact_handoff?.key_decisions ?? [])
@@ -687,235 +665,4 @@ it("gcProject before_bytes ignores stale WAL frames and counts match actual chan
     db.close();
     await rmTemp(dir);
   }
-});
-
-describe("gcProject task run cleanup", () => {
-  const MINUTE = 60_000;
-  const DAY = 24 * 60 * MINUTE;
-  let root: string;
-  let runsDir: string;
-  let db: DatabaseSync;
-
-  beforeEach(() => {
-    vi.stubEnv("CATENEXT_RUNS_DIR", "");
-    root = mkdtempSync(join(tmpdir(), "catenext-gc-runs-"));
-    runsDir = join(root, ".catenext", "runs");
-    db = new DatabaseSync(":memory:");
-    db.exec(SCHEMA_SQL);
-  });
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    db.close();
-    await rmTemp(root);
-  });
-
-  const gc = (dry_run = false) => gcProject(db, "p", { dry_run, repo_root: root });
-
-  function seedTasks(projectId: string, ...states: Partial<LocalTask>[]): string[] {
-    const project = emptyExtendedProject();
-    const epic = { id: randomUUID(), title: "Runs", description: null };
-    project.epics.push(epic);
-    project.tasks = states.map((state) => ({ ...makeDoneTask(epic.id, "run task"), ...state }));
-    saveProject(db, projectId, project);
-    return project.tasks.map((task) => task.id);
-  }
-
-  function writeLog(taskId: string, runId: string, ageMs = 0, base = runsDir): string {
-    const dir = join(base, taskId, runId);
-    mkdirSync(dir, { recursive: true });
-    const at = new Date(Date.now() - ageMs);
-    for (const name of ["test.log", "meta.json"]) {
-      writeFileSync(join(dir, name), "0123456789");
-      utimesSync(join(dir, name), at, at);
-    }
-    utimesSync(dir, at, at);
-    return join(dir, "test.log");
-  }
-
-  /** A run with its log, last updated `ageMs` ago; `PENDING` means it did not finish. */
-  function addRun(
-    taskId: string,
-    ageMs: number,
-    status: "PASS" | "FAIL" | "PENDING" = "PASS",
-    options: { projectId?: string; base?: string } = {},
-  ): string {
-    const { projectId = "p", base = runsDir } = options;
-    const run_id = randomUUID();
-    const steps = [{ step_id: "test", kind: "command", spec: { argv: ["x"], timeout_s: 1800 } }];
-    createTaskRun(db, projectId, { run_id, task_id: taskId, steps });
-    const log_path = writeLog(taskId, run_id, ageMs, base);
-    if (status !== "PENDING") {
-      const result = { status, code_fingerprint: "f", log_path };
-      recordTaskRunStep(db, projectId, run_id, "test", result);
-    }
-    db.prepare("UPDATE task_run_plans SET updated_at = ? WHERE run_id = ?").run(
-      new Date(Date.now() - ageMs).toISOString(),
-      run_id,
-    );
-    return run_id;
-  }
-
-  const rows = (taskId: string, projectId = "p") =>
-    listTaskRuns(db, projectId, taskId).map((run) => run.run_id);
-  const dirs = (taskId: string, base = runsDir) =>
-    existsSync(join(base, taskId)) ? readdirSync(join(base, taskId)).sort() : [];
-
-  it("removes ended tasks' runs and keeps the latest 3 of active tasks, after an exact preview", () => {
-    const [done, archived, active] = seedTasks(
-      "p",
-      {},
-      { status: "TODO", archived_at: new Date().toISOString() },
-      { status: "IN_PROGRESS" },
-    ) as [string, string, string];
-    addRun(done, 5 * MINUTE);
-    addRun(archived, 5 * MINUTE, "FAIL");
-    const runs = [5, 4, 3, 2].map((minutes) => addRun(active, minutes * MINUTE));
-
-    db.exec("PRAGMA query_only=ON");
-    const preview = gc(true);
-    db.exec("PRAGMA query_only=OFF");
-    const counts = {
-      deleted_task_runs_count: 3,
-      deleted_run_log_bytes: 60,
-      failed_run_cleanup_count: 0,
-    };
-    expect(preview).toMatchObject(counts);
-    expect(dirs(active)).toHaveLength(4);
-    expect(rows(done)).toHaveLength(1);
-
-    expect(gc()).toMatchObject(counts);
-    expect(readdirSync(runsDir)).toEqual([active]);
-    expect(rows(done)).toEqual([]);
-    expect(rows(archived)).toEqual([]);
-    expect(rows(active)).toEqual(runs.slice(1).reverse());
-    expect(dirs(active)).toEqual(runs.slice(1).sort());
-    expect(db.prepare("SELECT COUNT(*) AS n FROM task_run_steps").get()).toEqual({ n: 3 });
-    expect(gc()).toMatchObject({ deleted_task_runs_count: 0 });
-  });
-
-  it("keeps the failure history of active tasks when it removes their runs", () => {
-    const [task] = seedTasks("p", { status: "IN_PROGRESS" }) as [string];
-    for (const minutes of [6, 5, 4, 3, 2]) addRun(task, minutes * MINUTE, "FAIL");
-    const res = gcProject(db, "p", { compact_history: true, repo_root: root });
-    expect(res).toMatchObject({ deleted_task_runs_count: 2, deleted_task_events_count: 0 });
-    expect(listTaskRunFailures(db, "p", task, "f")).toHaveLength(5);
-  });
-
-  it("expires runs after 7 days but keeps the latest one of an active task for --resume", () => {
-    const [task] = seedTasks("p", { status: "REVISION_REQUESTED" }) as [string];
-    addRun(task, 10 * DAY);
-    const recent = addRun(task, 6 * DAY);
-    const latest = addRun(task, 8 * DAY, "FAIL");
-    expect(gc().deleted_task_runs_count).toBe(1);
-    expect(rows(task)).toEqual([latest, recent]);
-    expect(dirs(task)).toEqual([latest, recent].sort());
-  });
-
-  it("never removes a run that may still be executing", () => {
-    const [done] = seedTasks("p", {}) as [string];
-    const running = addRun(done, 35 * MINUTE, "PENDING"); // Its step may take 30 minutes.
-    const finishing = addRun(done, 0);
-    addRun(done, 45 * MINUTE, "PENDING"); // Interrupted.
-    writeLog(done, randomUUID(), 2 * 60 * MINUTE); // Left without rows.
-    const starting = randomUUID(); // Directory created, rows not yet.
-    writeLog(done, starting);
-    expect(gc().deleted_task_runs_count).toBe(2);
-    expect(rows(done)).toEqual([finishing, running]);
-    expect(dirs(done)).toEqual([running, finishing, starting].sort());
-  });
-
-  it("keeps logs of tasks it cannot prove deleted, also in a shared runs directory", () => {
-    const shared = join(root, "shared");
-    vi.stubEnv("CATENEXT_RUNS_DIR", shared);
-    seedTasks("p", {});
-    const [foreign] = seedTasks("other", {}) as [string];
-    const foreignRun = addRun(foreign, 30 * DAY, "PASS", { projectId: "other", base: shared });
-    const unknown = randomUUID();
-    const cancelled = randomUUID();
-    writeLog(unknown, randomUUID(), 30 * DAY, shared);
-    writeLog(cancelled, randomUUID(), DAY, shared);
-    db.prepare(
-      "INSERT INTO task_events(project_id,task_id,event,actor,created_at) VALUES (?,?,?,?,?)",
-    ).run("p", cancelled, "cancel", "human", new Date().toISOString());
-
-    expect(gc().deleted_task_runs_count).toBe(1);
-    expect(readdirSync(shared).sort()).toEqual([foreign, unknown].sort());
-    expect(rows(foreign, "other")).toEqual([foreignRun]);
-  });
-
-  it("keeps runs logged by another checkout, and drops rows whose logs are gone", () => {
-    const [done] = seedTasks("p", {}) as [string];
-    const worktree = join(root, "worktree");
-    const other = addRun(done, DAY, "PASS", { base: worktree });
-    expect(gc().deleted_task_runs_count).toBe(0);
-    expect(rows(done)).toEqual([other]);
-    rmSync(worktree, { recursive: true });
-    expect(gc().deleted_task_runs_count).toBe(1);
-    expect(rows(done)).toEqual([]);
-    expect(existsSync(runsDir)).toBe(false); // Cleaning does not create it.
-  });
-
-  it("touches only files of the expected layout", () => {
-    const [done] = seedTasks("p", {}) as [string];
-    const run = addRun(done, DAY);
-    const extra = join(runsDir, done, run, "notes.txt");
-    const strays = [
-      join(runsDir, "README.md"),
-      join(runsDir, "not-a-uuid", "test.log"),
-      join(runsDir, done, "not-a-uuid", "test.log"),
-      extra,
-    ];
-    for (const file of strays) {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, "mine");
-    }
-    expect(gc().deleted_task_runs_count).toBe(1);
-    expect(strays.every((file) => existsSync(file))).toBe(true);
-    expect(readdirSync(dirname(extra))).toEqual(["notes.txt"]);
-    expect(gc().deleted_task_runs_count).toBe(0);
-  });
-
-  it("does not follow links", () => {
-    const [done, linked] = seedTasks("p", {}, {}) as [string, string];
-    const outside = join(root, "outside");
-    const target = writeLog(linked, randomUUID(), 30 * DAY, outside);
-    const type = process.platform === "win32" ? "junction" : "dir";
-    mkdirSync(join(runsDir, done), { recursive: true });
-    symlinkSync(join(outside, linked), join(runsDir, linked), type);
-    symlinkSync(dirname(target), join(runsDir, done, randomUUID()), type);
-    expect(gc()).toMatchObject({ deleted_task_runs_count: 0, failed_run_cleanup_count: 0 });
-    expect(existsSync(target)).toBe(true);
-  });
-
-  it("continues after a run that cannot be read and keeps its row", () => {
-    const [broken, done] = seedTasks("p", {}, {}) as [string, string];
-    addRun(broken, DAY);
-    db.prepare("UPDATE task_run_steps SET spec_json = '{'").run();
-    addRun(done, DAY);
-    const result = gc();
-    expect(result).toMatchObject({ deleted_task_runs_count: 1, failed_run_cleanup_count: 1 });
-    expect(result.vacuumed).toBe(true);
-    expect(dirs(broken)).toHaveLength(1);
-    expect(dirs(done)).toEqual([]);
-  });
-
-  it("is wired into LocalService.gc", async () => {
-    const config = CatenextConfigSchema.parse({
-      schema_version: 1,
-      project_id: randomUUID(),
-      repo_name: "catenext",
-    });
-    const service = new LocalService(root, config, "human");
-    const { epic } = await service.callTool("create_epic", { title: "Epic" });
-    const { created } = await service.callTool("create_tasks", {
-      epic_id: epic.id,
-      tasks: [{ ref: "t", title: "Task", prompt_instruction: "Do", requires_approval: true }],
-    });
-    const taskId = created[0]?.task_id ?? "";
-    writeLog(taskId, randomUUID(), 8 * DAY);
-    expect((await service.gc({ dry_run: true })).deleted_task_runs_count).toBe(1);
-    expect(dirs(taskId)).toHaveLength(1);
-    expect((await service.gc()).deleted_task_runs_count).toBe(1);
-    expect(dirs(taskId)).toEqual([]);
-  });
 });

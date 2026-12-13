@@ -1,6 +1,4 @@
-import { HANDOFF_LIMITS } from "@catenext/shared";
-import { describe, expect, it, vi } from "vitest";
-import { buildHandoff } from "../cli/handlers/fallback-done.js";
+import { describe, expect, it } from "vitest";
 import { normalizeVerificationEvidence } from "../service/workflow.js";
 import {
   DEFAULT_VERIFY_MAX_BYTES,
@@ -151,41 +149,6 @@ describe("log-truncator", () => {
     const allPass = ["✓ src/a.test.ts (2 tests)", "✓ src/b.test.ts (3 tests)"].join("\n");
     const out = truncateVerifyOutput(allPass);
     expect(out).toBe("✓ src/b.test.ts (3 tests)");
-  });
-
-  it("wires truncateVerifyOutput into buildHandoff for oversized --verify evidence", () => {
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const git = { branch: "feat/x", commit: "abcdef1234567", changedFiles: ["a.ts"] };
-
-    const short = buildHandoff(
-      { notes: "ok", decision: [], file: [], verify: "pnpm test: 12 passed, 0 failed" },
-      git,
-    );
-    expect(short.verification_command).toBe("pnpm test: 12 passed, 0 failed");
-    expect(errSpy).not.toHaveBeenCalled();
-
-    const hugeVerify = [
-      ...Array.from({ length: 10 }, (_, i) => `${ESC}[32m✓${ESC}[39m src/ok${i}.test.ts (5 tests)`),
-      `${ESC}[31mFAIL${ESC}[39m src/fail.test.ts`,
-      `AssertionError: expected true to be false with ghp_abcdefghijklmnopqrstuvwxyz0123456789`,
-      ...Array.from({ length: 10 }, (_, i) => `    at src/deep${i}.ts:${i + 1}:1`),
-      `Tests  1 failed | 50 passed (51)`,
-    ].join("\n");
-
-    const compacted = buildHandoff(
-      { notes: "ok", decision: [], file: [], verify: hugeVerify },
-      git,
-    );
-    expect(compacted.verification_command).not.toBeNull();
-    expect(Buffer.byteLength(compacted.verification_command ?? "", "utf8")).toBeLessThanOrEqual(
-      HANDOFF_LIMITS.maxVerificationCommandLength,
-    );
-    expect(compacted.verification_command).not.toContain(
-      "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-    );
-    expect(compacted.verification_command).toContain("Tests  1 failed | 50 passed (51)");
-    expect(errSpy).toHaveBeenCalledTimes(1);
-    errSpy.mockRestore();
   });
 
   it("wires truncateVerifyOutput into workflow.ts normalizeVerificationEvidence", () => {

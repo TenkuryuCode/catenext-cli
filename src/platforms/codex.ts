@@ -1,23 +1,10 @@
 import { join } from "node:path";
-import { type IsolationMode, isReadVerifyPersona } from "@catenext/shared";
+import { isReadVerifyPersona } from "@catenext/shared";
 import { resolveModel, tomlQuote } from "./shared/serialize.js";
 import type { AgentRenderContext, PersonaItem, PlatformAdapter } from "./types.js";
 
 export const SUBAGENT_MARKER_COMMENT = "<!-- catenext:persona -->";
 export const ORCHESTRATOR_MARKER_COMMENT = "<!-- catenext:orchestrator -->";
-
-function codexIsolationLine(mode: IsolationMode | undefined): string {
-  if (mode === "inplace") {
-    return "Isolation (inplace): one coding task per epic in repo checkout; service manages the branch. Integrate then ask human: PR | merge | revise | next.";
-  }
-  if (mode === "epic") {
-    return "Isolation (epic): one coding task per epic; service manages checkout and parks it detached after handoff. Integrate then ask human: PR | merge | revise | next.";
-  }
-  if (mode === "task") {
-    return "Isolation (task): separate worktree/branch per parallel or monorepo task. Integrate then ask human: PR | merge | revise | next.";
-  }
-  return "Isolation: follow active mode from session_brief (inplace/epic/task); parallel tasks in task mode use separate worktrees. Integrate then ask human: PR | merge | revise | next.";
-}
 
 export function renderCodexSubagentToml(p: PersonaItem, description: string, body: string): string {
   const { model } = resolveModel(p.platform_models?.codex);
@@ -39,17 +26,16 @@ export function renderCodexOrchestratorToml(
   rawModel?: string,
 ): string {
   const { explicitModel } = resolveModel(rawModel);
-  const isolationLine = codexIsolationLine(ctx.projectContext?.isolation?.mode);
   const body = [
     "You are the Catenext orchestrator. Do not use agent_alias.",
     "Read CATENEXT.md then AGENTS.md at session start. Prefer session_brief.",
     `Stack: ${stackText}`,
     "Personas:",
     ...ctx.personas.map((p) => `- ${p.alias} (${p.role})`),
-    isolationLine,
+    "Isolation: host-managed (IDE worktree or current checkout); Catenext manages none. Ask the human before landing: PR | merge | revise | next.",
     "Model selection: read runtime.platform from session_brief/get_project_context and personas[].platform_models (default inherit).",
     "Pending approvals: present one at a time (APPROVAL NEEDED: 1) approve / 2) revise / 3) next); on explicit human 1/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when approval.mode=chat, may offer request_approval; fall back to 1/2/3). Only 1/approve runs approve (2 revise and 3 next never do); one reply covers one card; subagents never approve. manage_task MCP never approves.",
-    "Delegate with TASK_ID/WORKTREE/GOAL/FILES(scope_files)/GRAPH_HINTS(seed symbols/hops/test_files)/CONTRACTS(doc_refs/sync-board)/VERIFY/CONSTRAINTS/DONE WHEN.",
+    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
   ].join("\n");
   return [
     `# ${ORCHESTRATOR_MARKER_COMMENT}`,

@@ -104,67 +104,27 @@ Examples:
     .command("brief")
     .description("Orchestrator: token-efficient session summary (ready/blocked/next ask)")
     .option("--verbose", "Longer blocker text")
-    .option(
-      "--test-scoped",
-      "Run test_scoped at handoff SHA for NEEDS_REVIEW cards and print approval card",
-    )
-    .option("--no-setup", "Skip dependency install during --test-scoped")
     .option("--json", "Compact single-line JSON output")
     .option("--pretty", "Pretty-print JSON (with --json)")
-    .action(
-      (opts: {
-        verbose?: boolean;
-        testScoped?: boolean;
-        setup?: boolean;
-        json?: boolean;
-        pretty?: boolean;
-      }) =>
-        friendly(async () => {
-          const service = await cliService();
-          const res = await service.callTool("session_brief", {
-            verbose: Boolean(opts.verbose),
-          });
-          if (opts.testScoped) {
-            const reviewTargets = res.pending_approvals.filter((c) => c.status === "NEEDS_REVIEW");
-            const selected = opts.verbose ? reviewTargets : reviewTargets.slice(0, 1);
-            const reports = [];
-            for (const card of selected) {
-              reports.push(
-                await service.reviewTestScoped(card.task_id, {
-                  ...(opts.setup !== undefined ? { setup: opts.setup } : {}),
-                }),
-              );
-            }
-            if (reports.some((r) => !r.result.test.ok)) process.exitCode = 1;
-            if (opts.json) {
-              const payload = { ...res, test_scoped_cards: reports };
-              return console.log(
-                opts.pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload),
-              );
-            }
-            console.log(
-              `ready=${res.ready_count} blocked=${res.blocked_count} draft=${res.draft_count}`,
-            );
-            for (const line of res.lines) console.log(`[${line.kind}] ${line.text}`);
-            for (const report of reports) {
-              console.log("");
-              console.log(report.approval_card.join("\n"));
-            }
-            return;
-          }
-          if (opts.json) {
-            return console.log(opts.pretty ? JSON.stringify(res, null, 2) : JSON.stringify(res));
-          }
-          console.log(
-            `ready=${res.ready_count} blocked=${res.blocked_count} draft=${res.draft_count}`,
-          );
-          for (const line of res.lines) console.log(`[${line.kind}] ${line.text}`);
-        }),
+    .action((opts: { verbose?: boolean; json?: boolean; pretty?: boolean }) =>
+      friendly(async () => {
+        const service = await cliService();
+        const res = await service.callTool("session_brief", {
+          verbose: Boolean(opts.verbose),
+        });
+        if (opts.json) {
+          return console.log(opts.pretty ? JSON.stringify(res, null, 2) : JSON.stringify(res));
+        }
+        console.log(
+          `ready=${res.ready_count} blocked=${res.blocked_count} draft=${res.draft_count}`,
+        );
+        for (const line of res.lines) console.log(`[${line.kind}] ${line.text}`);
+      }),
     );
 
   program
     .command("watch")
-    .description("Monitor board, leases/worktrees, approvals, and task_events (read-only polling)")
+    .description("Monitor board, delegated tasks, approvals, and task_events (read-only polling)")
     .option(
       "--interval <ms>",
       "Polling interval in ms (default: 2000)",
@@ -182,7 +142,7 @@ Examples:
     .option("--json", "JSON output")
     .action((opts: { interval: number; once?: boolean; epic?: string; json?: boolean }) =>
       friendly(async () => {
-        const root = await requireRoot(true);
+        const root = await requireRoot();
         const config = await readConfig(root);
         await runWatch({
           root,

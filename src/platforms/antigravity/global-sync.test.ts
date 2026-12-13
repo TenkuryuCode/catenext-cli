@@ -75,8 +75,8 @@ describe("antigravity global paths & renderers", () => {
     expect(resolveAntigravityGlobalAgentPath("be", homeDir)).toBe(
       join(homeDir, ".gemini", "config", "agents", "be.md"),
     );
-    expect(resolveAntigravityGlobalSkillPath("quick-start", homeDir)).toBe(
-      join(homeDir, ".gemini", "config", "skills", "quick-start", "SKILL.md"),
+    expect(resolveAntigravityGlobalSkillPath("docs-hygiene", homeDir)).toBe(
+      join(homeDir, ".gemini", "config", "skills", "docs-hygiene", "SKILL.md"),
     );
   });
 
@@ -106,32 +106,32 @@ describe("antigravity global paths & renderers", () => {
     expect(be).toContain("subagent: true");
     expect(be).toContain("mainAgent: false");
     expect(be).toContain("tools: [read_file, write_file, edit_file, run_command, send_message]");
-    expect(be).toContain("inheritMcp: true");
+    expect(be).toContain("inheritMcp: false");
     expect(be).toContain("commandExecutionPolicy: auto");
     expect(be).not.toContain("disallowedTools:");
     expect(be).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(be).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
-    expect(be).toContain("claim_task");
-    expect(be.split("catenext run <id> --lease <lease_id>")).toHaveLength(2);
+    expect(be).toContain("Do not run `catenext`");
+    expect(be).not.toContain("claim_task");
     expect(be).not.toContain("payments-api");
     expect(be).not.toContain("Stack:");
     expect(be).not.toContain("Owned repos:");
-    expect(be).not.toContain("Default repo_name:");
+    expect(be).not.toContain("Default repo");
     expect(isManagedGlobalAgent(be, "persona")).toBe(true);
 
     const reviewer = renderGlobalAntigravityPersona(REVIEWER_PERSONA);
-    expect(reviewer).toContain("inheritMcp: true");
-    expect(reviewer).toContain("disallowedTools: [write_file, edit_file, run_command]");
-    expect(reviewer).not.toContain("commandExecutionPolicy:");
-    expect(reviewer).toContain("review_pull_request");
+    expect(reviewer).toContain("inheritMcp: false");
+    expect(reviewer).toContain("disallowedTools: [write_file, edit_file]");
+    expect(reviewer).toContain("commandExecutionPolicy: sandbox");
+    expect(reviewer).toContain("Do not edit files");
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
 
     const scribe = renderGlobalAntigravityPersona(SCRIBE_PERSONA);
-    expect(scribe).toContain("inheritMcp: true");
-    expect(scribe).toContain("disallowedTools: [write_file, edit_file, run_command]");
-    expect(scribe).not.toContain("commandExecutionPolicy:");
-    expect(scribe).toContain("read/verify only");
+    expect(scribe).toContain("inheritMcp: false");
+    expect(scribe).toContain("disallowedTools: [write_file, edit_file]");
+    expect(scribe).toContain("commandExecutionPolicy: sandbox");
+    expect(scribe).toContain("Do not edit files");
     expect(`${reviewer}${scribe}`).not.toContain("catenext run");
   });
 
@@ -175,7 +175,7 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     const summary = summarizeAntigravityGlobalEdits(plan.edits);
     expect(summary).toContain("+ dibuat   ~/.gemini/config/agents/orchestrator.md");
     expect(summary).toContain("+ dibuat   ~/.gemini/config/agents/be.md");
-    expect(summary).toContain("+ dibuat   ~/.gemini/config/skills/quick-start/SKILL.md");
+    expect(summary).toContain("+ dibuat   ~/.gemini/config/skills/docs-hygiene/SKILL.md");
 
     const applied = await applyAntigravityGlobalEdits(plan.edits, { homeDir });
     expect(applied.applied).toBe(plan.edits.length);
@@ -185,10 +185,10 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     expect(beOnDisk).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
 
     const skillOnDisk = await readFile(
-      resolveAntigravityGlobalSkillPath("quick-start", homeDir),
+      resolveAntigravityGlobalSkillPath("docs-hygiene", homeDir),
       "utf8",
     );
-    expect(skillOnDisk).toContain("name: quick-start");
+    expect(skillOnDisk).toContain("name: docs-hygiene");
     expect(skillOnDisk).toContain(ANTIGRAVITY_GLOBAL_MARKER);
 
     // Second plan is a no-op
@@ -206,18 +206,18 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     const agentsDir = resolveAntigravityGlobalAgentsDir(homeDir);
     const skillsDir = resolveAntigravityGlobalSkillsDir(homeDir);
     await mkdir(agentsDir, { recursive: true });
-    await mkdir(join(skillsDir, "quick-start"), { recursive: true });
+    await mkdir(join(skillsDir, "docs-hygiene"), { recursive: true });
     await mkdir(join(skillsDir, "my-personal-skill"), { recursive: true });
 
     const userBe = "---\nname: be\ndescription: My custom backend agent\n---\nUser content\n";
     const userPersonaNoGlobal = `${ANTIGRAVITY_GLOBAL_PERSONA_MARKER}\nWorkspace-style only\n`;
-    const userSkill = "---\nname: quick-start\ndescription: My custom skill\n---\nDo not touch\n";
+    const userSkill = "---\nname: docs-hygiene\ndescription: My custom skill\n---\nDo not touch\n";
     const personalSkill = "---\nname: my-personal-skill\ndescription: Personal\n---\nMine\n";
 
     await writeFile(join(agentsDir, "be.md"), userBe);
     await writeFile(join(agentsDir, "reviewer.md"), userPersonaNoGlobal);
     await writeFile(join(agentsDir, "custom.md"), "Custom user agent\n");
-    await writeFile(join(skillsDir, "quick-start", "SKILL.md"), userSkill);
+    await writeFile(join(skillsDir, "docs-hygiene", "SKILL.md"), userSkill);
     await writeFile(join(skillsDir, "my-personal-skill", "SKILL.md"), personalSkill);
 
     const plan = await planAntigravityGlobalSync({
@@ -231,7 +231,7 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     expect(plan.skipped.map((s) => s.displayPath)).toEqual([
       "~/.gemini/config/agents/be.md",
       "~/.gemini/config/agents/reviewer.md",
-      "~/.gemini/config/skills/quick-start/SKILL.md",
+      "~/.gemini/config/skills/docs-hygiene/SKILL.md",
     ]);
     // Should still plan orchestrator, scribe, and the remaining DEFAULT_SKILLS
     expect(plan.edits.map((e) => e.displayPath)).toContain(
@@ -249,7 +249,7 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     expect(await readFile(join(agentsDir, "be.md"), "utf8")).toBe(userBe);
     expect(await readFile(join(agentsDir, "reviewer.md"), "utf8")).toBe(userPersonaNoGlobal);
     expect(await readFile(join(agentsDir, "custom.md"), "utf8")).toBe("Custom user agent\n");
-    expect(await readFile(join(skillsDir, "quick-start", "SKILL.md"), "utf8")).toBe(userSkill);
+    expect(await readFile(join(skillsDir, "docs-hygiene", "SKILL.md"), "utf8")).toBe(userSkill);
     expect(await readFile(join(skillsDir, "my-personal-skill", "SKILL.md"), "utf8")).toBe(
       personalSkill,
     );
@@ -267,8 +267,8 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
       "~/.gemini/config/agents/be.md",
       "~/.gemini/config/agents/custom.md",
       "~/.gemini/config/agents/reviewer.md",
+      "~/.gemini/config/skills/docs-hygiene/SKILL.md",
       "~/.gemini/config/skills/my-personal-skill/SKILL.md",
-      "~/.gemini/config/skills/quick-start/SKILL.md",
     ]);
 
     const cleanResult = await applyAntigravityGlobalEdits(cleanPlan.edits, { homeDir });
@@ -280,7 +280,7 @@ describe("planAntigravityGlobalSync & applyAntigravityGlobalEdits", () => {
     expect(existsSync(join(agentsDir, "scribe.md"))).toBe(false);
     expect(await readFile(join(agentsDir, "be.md"), "utf8")).toBe(userBe);
     expect(await readFile(join(agentsDir, "custom.md"), "utf8")).toBe("Custom user agent\n");
-    expect(await readFile(join(skillsDir, "quick-start", "SKILL.md"), "utf8")).toBe(userSkill);
+    expect(await readFile(join(skillsDir, "docs-hygiene", "SKILL.md"), "utf8")).toBe(userSkill);
     expect(await readFile(join(skillsDir, "my-personal-skill", "SKILL.md"), "utf8")).toBe(
       personalSkill,
     );
@@ -392,7 +392,7 @@ describe("maintenance & interview-setup integration", () => {
       "~/.gemini/config/agents/be.md",
     );
     expect(optInPlan.global?.edits.map((e) => e.displayPath)).toContain(
-      "~/.gemini/config/skills/quick-start/SKILL.md",
+      "~/.gemini/config/skills/docs-hygiene/SKILL.md",
     );
 
     const workspaceSub = await planSubagents(repoRoot, [BE_PERSONA], ["antigravity"]);

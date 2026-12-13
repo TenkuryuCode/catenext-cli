@@ -2,13 +2,7 @@ import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_proce
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  ClaimTaskInput,
-  MCP_TOOLS,
-  type McpToolName,
-  type McpToolOutput,
-  type PlatformId,
-} from "@catenext/shared";
+import { MCP_TOOLS, type McpToolName, type McpToolOutput, type PlatformId } from "@catenext/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { expect, vi } from "vitest";
@@ -111,13 +105,7 @@ export interface StdioHarness {
     platforms?: readonly PlatformId[],
   ) => Promise<(title: string) => Promise<string>>;
   seedProject: (platforms?: readonly PlatformId[]) => Promise<LocalService>;
-  claimNew: (id: string, name: string) => z.infer<ReturnType<typeof claimNewSchema>>;
   doctor: (...flags: string[]) => { report: z.infer<typeof doctorReportSchema>; stdout: string };
-}
-
-function claimNewSchema() {
-  const worktree = ClaimTaskInput.shape.worktree.unwrap().required();
-  return MCP_TOOLS.claim_task.output.extend({ worktree });
 }
 
 export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
@@ -372,23 +360,6 @@ export function createStdioHarness(prefix = "catenext-stdio-"): StdioHarness {
         await service.callTool("manage_task", { action: "approve_plan", task_id: task.task_id });
         return task.task_id;
       };
-    },
-
-    claimNew(id, name) {
-      return claimNewSchema().parse(
-        JSON.parse(
-          harness.cli([
-            "claim",
-            id,
-            "--create-worktree",
-            "--branch",
-            `feat/${name}`,
-            "--path",
-            `../${name}`,
-            "--json",
-          ]),
-        ),
-      );
     },
 
     doctor(...flags) {

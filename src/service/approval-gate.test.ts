@@ -29,9 +29,12 @@ describe("LocalService approval gate", () => {
     });
     expect(await ctx.service.readTaskEvents({ taskId: id("gated") })).toEqual([]);
     await ctx.manage("approve_plan", id("gated"));
-    const { lease_id } = await ctx.service.callTool("claim_task", { task_id: id("gated") });
-    await ctx.service.callTool("complete_handoff", {
-      lease_id,
+    await ctx.service.callTool("manage_task", {
+      action: "start",
+      task_id: id("gated"),
+    });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("gated"),
       handoff_summary: handoff(),
     });
@@ -111,14 +114,15 @@ describe("LocalService approval gate", () => {
     const { id } = await ctx.draft([plan("rm", { persona: "be" })]);
     await ctx.manage("approve_plan", id("rm"));
 
-    const claim = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", {
+      action: "start",
       task_id: id("rm"),
       agent_alias: "be",
     });
     await expect(ctx.service.callTool("remove_persona", { alias: "be" })).rejects.toMatchObject({
       code: "persona_in_use",
     });
-    await ctx.service.callTool("release_task", { task_id: id("rm"), lease_id: claim.lease_id });
+    await ctx.service.callTool("manage_task", { action: "reset", task_id: id("rm") });
 
     await expect(ctx.service.callTool("remove_persona", { alias: "be" })).resolves.toMatchObject({
       alias: "be",
@@ -413,9 +417,12 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       }),
     ).rejects.toMatchObject({ code: "snapshot_changed" });
 
-    const { lease_id } = await ctx.service.callTool("claim_task", { task_id: taskId });
-    await ctx.service.callTool("complete_handoff", {
-      lease_id,
+    await ctx.service.callTool("manage_task", {
+      action: "start",
+      task_id: taskId,
+    });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: taskId,
       handoff_summary: handoff(),
     });

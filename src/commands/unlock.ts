@@ -92,7 +92,7 @@ export function registerUnlockCommand(program: Command) {
     )
     .action(() =>
       friendly(async () => {
-        const root = await requireRoot(true);
+        const root = await requireRoot();
         const lockPath = `${stateFilePath(root, await readConfig(root))}.lock`;
         await runUnlock(lockPath, { tty: currentApprovalTty(), out: (l) => console.log(l) });
       }),

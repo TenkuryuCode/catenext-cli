@@ -219,17 +219,6 @@ export function applyWorkflowPresetToConfigYaml(
   const preset = resolveWorkflowPreset(presetId);
   const parsed = parseConfig(source);
   const changes: Parameters<typeof updateConfig>[1] = {
-    isolation: {
-      mode: preset.isolation.mode,
-      ...(preset.isolation.mode === "inplace"
-        ? {
-            max_parallel: preset.isolation.max_parallel,
-            epic_branch: preset.isolation.epic_branch,
-          }
-        : {
-            max_worktrees: preset.isolation.max_worktrees,
-          }),
-    },
     mcp: {
       ...parsed.mcp,
       profile: preset.mcp.profile,
@@ -280,7 +269,7 @@ export function formatStartSummary(
   if (opts.preset) {
     const p = resolveWorkflowPreset(opts.preset);
     lines.push(
-      `  Preset: ${styler.cyan(p.label)} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
+      `  Preset: ${styler.cyan(p.label)} (mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`,
     );
   }
   for (const r of results) {
@@ -385,7 +374,7 @@ function formatBootstrapSummary(
   const presetLine = report.preset
     ? (() => {
         const p = resolveWorkflowPreset(report.preset);
-        return `  ${badge} Preset: ${p.label} (isolation=${p.isolation.mode}, mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`;
+        return `  ${badge} Preset: ${p.label} (mcp.profile=${p.mcp.profile}, persona_seed=${p.persona_seed})`;
       })()
     : null;
   const lines = [
@@ -500,7 +489,6 @@ async function runBootstrapStart(
     platforms: interview.platforms,
     ...(presetDef
       ? {
-          isolation: presetDef.isolation,
           mcp: presetDef.mcp,
           approval: presetDef.approval,
         }
@@ -599,7 +587,6 @@ async function runBootstrapStart(
   const initChanges = await planInit({
     root,
     answers: initAnswers,
-    isolationMode: presetDef?.isolation.mode,
     platforms: interview.platforms,
     stack: stackTags,
     mcpCommand: defaultMcpCommand(),
@@ -718,7 +705,7 @@ export function registerStartCommand(program: Command, deps: StartDeps = {}) {
     .option(...PLATFORM_OPT)
     .option(
       "--preset <preset>",
-      `Workflow preset (${WORKFLOW_PRESETS.join(" | ")}): sets isolation, mcp.profile, and persona_seed`,
+      `Workflow preset (${WORKFLOW_PRESETS.join(" | ")}): sets mcp.profile, persona_seed, and work_style`,
     )
     .option(
       "--bootstrap",

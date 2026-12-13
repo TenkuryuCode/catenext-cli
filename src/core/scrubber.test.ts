@@ -180,7 +180,7 @@ describe("MCP tool and resource scrubbing", () => {
         service: {
           callTool: async (name: string, input: unknown) => {
             receivedInputs.push({ name, input });
-            if (name === "epic_run") {
+            if (name === "find_files") {
               return {
                 epic_id: epicId,
                 notes: "leaked output token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
@@ -195,22 +195,17 @@ describe("MCP tool and resource scrubbing", () => {
       supportsStructuredContent: () => false,
     });
 
-    const res = await invoker("epic_run", {
-      epic_id: epicId,
-      action: "preview",
-      base: "main",
-      check: 'PASSWORD="my synthetic secret pass 123" pnpm test',
+    const res = await invoker("find_files", {
+      pattern: 'PASSWORD="my synthetic secret pass 123" x',
     });
 
     expect(res.isError).toBeUndefined();
     expect(receivedInputs).toEqual([
       {
-        name: "epic_run",
+        name: "find_files",
         input: {
-          epic_id: epicId,
-          action: "preview",
-          base: "main",
-          check: 'PASSWORD="[REDACTED:assignment]" pnpm test',
+          pattern: 'PASSWORD="[REDACTED:assignment]" x',
+          limit: 50,
         },
       },
     ]);

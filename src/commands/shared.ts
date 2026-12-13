@@ -12,6 +12,7 @@ import {
   ApprovalSnapshotSchema,
 } from "../core/approval-policy.js";
 import { ConfigError } from "../core/config.js";
+import { GitError } from "../core/git-types.js";
 import { nodeLauncherWarning, stableNodeCommand } from "../core/node-command.js";
 import { BackupError } from "../db/backup.js";
 import { McpConfigError } from "../init/mcp-config.js";
@@ -19,7 +20,6 @@ import { type LocalService, LocalServiceError } from "../service/index.js";
 import { SkillError } from "../skills/index.js";
 import { TemplateBundleError } from "../skills/template-bundle.js";
 import { getGlyphs } from "../ui/color.js";
-import { WorktreeError } from "../worktrees/index.js";
 import { approvalHostHint, detectAgentHost } from "./approval-host.js";
 
 /** Human-friendly errors: print without stack trace. */
@@ -33,7 +33,7 @@ export async function friendly(fn: () => Promise<void>) {
       err instanceof SkillError ||
       err instanceof PlanningInputError ||
       err instanceof TemplateBundleError ||
-      err instanceof WorktreeError ||
+      err instanceof GitError ||
       err instanceof BackupError
     ) {
       console.error(`${getGlyphs().cross} ${err.message}`);

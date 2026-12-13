@@ -12,9 +12,8 @@ import { applyProjectSeed } from "../init/seed.js";
 import { resolveEpicSummaryText } from "../retention/index.js";
 import { discoverSkillCatalog, toSkillIndexEntries } from "../skills/index.js";
 import { projectRepos } from "./board.js";
-import { dependencyHandoffs } from "./claim-response.js";
+import { dependencyHandoffs } from "./dependency-handoffs.js";
 import { filterVisibleDocuments, recordIndex } from "./documents-markdown.js";
-import { leaseMatches } from "./lease.js";
 import { findPersona } from "./personas.js";
 import {
   directives,
@@ -453,12 +452,7 @@ export async function getProjectContext(
 
   const alias = input.agent_alias ?? wf.config.overrides?.default_agent_alias;
   const persona = want("persona") && alias ? findPersona(wf.project, alias) : undefined;
-  const active =
-    input.lease_id === undefined
-      ? undefined
-      : wf.project.tasks.find(
-          (task) => task.lease?.repo === wf.repo && leaseMatches(task.lease.id, input.lease_id),
-        );
+  const active = input.task_id === undefined ? undefined : wf.tasks.get(input.task_id);
   const epic =
     want("epic_summary") && active
       ? wf.project.epics.find((item) => item.id === active.epicId)

@@ -154,17 +154,6 @@ export function buildResourceLinksForToolResult(
     return { payload, links };
   }
 
-  if (name === "claim_task" && Array.isArray(result.dependency_handoffs)) {
-    const links: ResourceLinkContent[] = [];
-    const payload = linkAndCompactHandoffs(
-      result,
-      "dependency_handoffs",
-      result.dependency_handoffs,
-      links,
-    );
-    return { payload, links };
-  }
-
   if (name === "get_document") {
     const docRes = toDocumentResource(result);
     const contentLen = typeof result.content === "string" ? result.content.length : 0;
@@ -328,7 +317,7 @@ export function mutatedResourceUri(toolName: string, args: unknown): string | nu
       ? documentResourceUri(args.slug)
       : null;
   }
-  if (toolName === "complete_handoff") {
+  if (toolName === "manage_task" && args.action === "record") {
     return typeof args.task_id === "string" && args.task_id.length > 0
       ? handoffResourceUri(args.task_id)
       : null;

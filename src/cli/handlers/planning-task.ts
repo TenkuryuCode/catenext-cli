@@ -1,12 +1,9 @@
 import {
   type CatenextConfig,
-  type ClaimDocHint,
   type ClaimGraphFile,
   CreateTasksInput,
   IdSchema,
-  type IsolationMode,
   isReadVerifyPersona,
-  resolveIsolationMode,
   resolveTaskTemplate,
   SetDependenciesInput,
   sliceForPersona,
@@ -22,12 +19,12 @@ import { analyzeGraphImpact } from "../../graph/impact.js";
 import { detectStack } from "../../init/detect.js";
 import { resolveEpicSummaryText } from "../../retention/index.js";
 import {
+  type BriefDocHint,
   buildDocHints,
   extractSyncBoardExcerpt,
-  resolveClaimSeedPaths,
-} from "../../service/claim-context.js";
+  resolveSeedPaths,
+} from "../../service/brief-context.js";
 import { type LocalService, LocalServiceError } from "../../service/index.js";
-import { recordedWorktreePath } from "../../service/lease.js";
 import {
   draftCreatedMessage,
   PlanningInputError,
@@ -245,6 +242,38 @@ export async function taskDeps(
   console.log(`✓ Dependensi task ${res.task_id} diperbarui (${res.depends_on.length} dependensi).`);
 }
 
+/** Reply format the subagent returns; the orchestrator feeds it to `catenext task record`. */
+const REPORT_FORMAT = [
+  "REPORT:",
+  "  BRANCH: <branch>",
+  "  SHA: <commit sha>",
+  "  FILES: <changed paths, comma separated>",
+  "  VERIFY: <command>: <real output summary, e.g. 42 passed, 0 failed>",
+  "  NOTES: <=300 chars for the next task",
+  "  (blocked: ASK: <need> · BLOCKS: <task_id>)",
+];
+
+/**
+ * Keep the brief under `maxBytes` by dropping GRAPH_HINTS rows, then CONTRACTS rows, from the end
+ * of their sections. GOAL, FILES, VERIFY, CONSTRAINTS, DONE WHEN and REPORT are never cut.
+ */
+export function fitBrief(lines: string[], maxBytes?: number): string {
+  const size = (rows: string[]) => Buffer.byteLength(rows.join("\n"), "utf8");
+  if (!maxBytes || size(lines) <= maxBytes) return lines.join("\n");
+  const rows = [...lines];
+  for (const header of ["GRAPH_HINTS:", "CONTRACTS:"]) {
+    const start = rows.indexOf(header);
+    if (start < 0) continue;
+    while (size(rows) > maxBytes && rows[start + 1]?.startsWith("  ")) {
+      let end = start + 1;
+      while (rows[end + 1]?.startsWith("  ")) end += 1;
+      rows.splice(end, 1);
+    }
+    if (!rows[start + 1]?.startsWith("  ")) rows[start] = `${header} (trimmed for --max-bytes)`;
+  }
+  return rows.join("\n");
+}
+
 export interface TaskBriefOutput {
   task_id: string;
   title: string;
@@ -253,12 +282,6 @@ export interface TaskBriefOutput {
   persona: string | null;
   role: string | null;
   target_repo: string | null;
-  worktree: {
-    isolation: IsolationMode;
-    path?: string;
-    branch?: string;
-    claim_command: string;
-  };
   goal: {
     title: string;
     instruction: string;
@@ -273,7 +296,7 @@ export interface TaskBriefOutput {
   };
   contracts: {
     sync_board_excerpt?: string;
-    doc_hints?: ClaimDocHint[];
+    doc_hints?: BriefDocHint[];
     dependency_handoffs: Array<{
       task_id: string;
       title: string;
@@ -296,7 +319,7 @@ export async function taskBrief(
   root: string,
   config: CatenextConfig,
   taskId: string,
-  opts: { json?: boolean } = {},
+  opts: { json?: boolean; maxBytes?: number } = {},
 ): Promise<void> {
   if (!IdSchema.safeParse(taskId).success) {
     throw new PlanningInputError("task_id harus UUID yang valid.");
@@ -315,16 +338,11 @@ export async function taskBrief(
       ? project.personas.find((p) => p.alias === task.persona)
       : undefined;
 
-    const isolation = resolveIsolationMode(config);
-    const wtPath = recordedWorktreePath(task);
-    const branchName = task.branch?.name;
-    const claimCommand = `catenext claim ${task.id}${task.persona ? ` --as ${task.persona}` : ""}${isolation === "task" ? " --create-worktree" : ""}`;
-
     const graphRootDirs: GraphRootDir[] = [
       { rootId: null, dir: root },
       ...(project.workspace_roots ?? []).map((r) => ({ rootId: r.id, dir: r.path })),
     ];
-    const seedFiles = resolveClaimSeedPaths({
+    const seedFiles = resolveSeedPaths({
       db,
       projectId: config.project_id,
       task,
@@ -369,9 +387,9 @@ export async function taskBrief(
       .map((dep) => ({
         task_id: dep.id,
         title: scrubText(dep.title),
-        notes: scrubText(dep.handoff.notes_for_next_agent),
-        decisions: dep.handoff.key_decisions.map((d) => scrubText(d)),
-        files_modified: dep.handoff.files_modified,
+        notes: scrubText(dep.handoff.notes_for_next_agent).slice(0, 200),
+        decisions: dep.handoff.key_decisions.slice(0, 3).map((d) => scrubText(d)),
+        files_modified: dep.handoff.files_modified.slice(0, 6),
       }));
 
     const repoSlice = task.persona ? sliceForPersona(config.project_context, task.persona) : "";
@@ -384,7 +402,9 @@ export async function taskBrief(
 
     const constraints: string[] = [];
     if (persona) {
-      for (const rule of persona.rules) {
+      // Persona rules that only govern Catenext tooling are noise for an execution-only subagent.
+      for (const rule of persona.rules.slice(0, 5)) {
+        if (/\bcatenext\b|claim|lease|handoff/i.test(rule)) continue;
         constraints.push(scrubText(rule));
       }
     }
@@ -392,28 +412,21 @@ export async function taskBrief(
       constraints.push(`Repo slice: ${scrubText(repoSlice.replace(/\s*\n+\s*/g, "; "))}`);
     }
     constraints.push(
-      isolation === "inplace"
-        ? "Kerjakan langsung di checkout root pada branch saat ini (tanpa worktree, 1 coding task per repo); jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump."
-        : "Kerjakan hanya di worktree/branch task yang diklaim; jangan push, merge ke default branch, atau approve; jangan tulis secret atau code dump.",
+      "Brief ini lengkap: langsung eksekusi; jangan jalankan catenext, jangan baca ulang AGENTS.md/CATENEXT.md, jangan push/merge/approve, jangan stash, jangan tulis secret atau code dump.",
     );
 
-    // `catenext run` covers verify_command; read/verify personas can lack a shell on their platform.
     const actor = { alias: task.persona ?? "", role: persona?.role ?? task.role ?? "" };
-    const useRun = Boolean(task.verify_command) && !isReadVerifyPersona(actor);
+    const readOnly = isReadVerifyPersona(actor);
     const doneWhen: string[] = [];
-    if (useRun) {
-      doneWhen.push(
-        `Verifikasi lulus (PASS): catenext run ${task.id} --lease <lease_id>; bila FAIL, perbaiki lalu ulangi dengan --resume`,
-      );
-    } else if (verifyCmd) {
-      doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
-    }
+    if (verifyCmd) doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
     doneWhen.push(
-      `Commit perubahan terfokus di branch ${isolation === "inplace" ? "aktif" : "task"} dan serahkan lewat: catenext done ${task.id} --lease <lease_id> --notes "..."${useRun ? " (tanpa --verify: hasil run jadi bukti)" : ' --verify "..."'}`,
+      readOnly
+        ? "Tanpa edit file; laporkan temuan dengan bukti (path:line)."
+        : "Commit terfokus (conventional) di branch aktif; hanya file dalam FILES kecuali benar-benar perlu.",
     );
-    if (task.requiresApproval) {
-      doneWhen.push("Tunggu persetujuan review manusia (NEEDS_REVIEW -> DONE).");
-    }
+    doneWhen.push(
+      "Balas orchestrator persis dalam format REPORT di bawah; bila terhambat, satu baris ASK lalu berhenti.",
+    );
 
     const raw: TaskBriefOutput = {
       task_id: task.id,
@@ -423,12 +436,6 @@ export async function taskBrief(
       persona: task.persona,
       role: task.role,
       target_repo: task.target,
-      worktree: {
-        isolation,
-        ...(wtPath ? { path: wtPath } : {}),
-        ...(branchName ? { branch: branchName } : {}),
-        claim_command: claimCommand,
-      },
       goal: {
         title: scrubText(task.title),
         instruction: scrubText(task.instruction.trim()),
@@ -469,13 +476,6 @@ export async function taskBrief(
   lines.push(
     `TASK_ID: ${payload.task_id} (${payload.status}, ${actorTag}, repo=${payload.target_repo ?? "-"})`,
   );
-
-  const wtDesc = payload.worktree.path
-    ? `${payload.worktree.path}${payload.worktree.branch ? ` (${payload.worktree.branch})` : ""}`
-    : payload.worktree.isolation === "inplace"
-      ? `isolation=inplace (checkout root, tanpa worktree); claim: ${payload.worktree.claim_command}`
-      : `isolation=${payload.worktree.isolation}; claim: ${payload.worktree.claim_command}`;
-  lines.push(`WORKTREE: ${wtDesc}`);
 
   lines.push(`GOAL: ${payload.goal.title}`);
   if (payload.goal.instruction) lines.push(`  ${payload.goal.instruction}`);
@@ -523,12 +523,15 @@ export async function taskBrief(
       const syms = file.symbol_locations?.length
         ? file.symbol_locations.map((s) => `${s.name}@${s.line}`).join(", ")
         : (file.symbols?.slice(0, 4).join(", ") ?? "");
-      const impact = file.impact_count !== undefined ? ` impact=${file.impact_count}` : "";
-      const deg =
+      const stats = [
         file.in_count !== undefined || file.out_count !== undefined
-          ? ` in=${file.in_count ?? 0} out=${file.out_count ?? 0}`
-          : "";
-      lines.push(`  ${file.path} (${deg.trim()}${impact})${syms ? ` · ${syms}` : ""}`);
+          ? `in=${file.in_count ?? 0} out=${file.out_count ?? 0}`
+          : "",
+        file.impact_count !== undefined ? `impact=${file.impact_count}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      lines.push(`  ${file.path}${stats ? ` (${stats})` : ""}${syms ? ` · ${syms}` : ""}`);
     }
   }
 
@@ -539,6 +542,7 @@ export async function taskBrief(
 
   lines.push("DONE WHEN:");
   for (const d of payload.done_when) lines.push(`  - ${d}`);
+  lines.push(...REPORT_FORMAT);
 
-  console.log(lines.join("\n"));
+  console.log(fitBrief(lines, opts.maxBytes));
 }

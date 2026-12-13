@@ -64,7 +64,7 @@ export function createMcpTestHarness() {
     async setup(
       respond = (_call: Captured): unknown => ({ ok: 1 }),
       ctxOverride?: ServerContext,
-      role?: "orchestrator" | "worker" | "reviewer",
+      role?: "orchestrator",
       allowCrud?: boolean,
     ) {
       const calls: Captured[] = [];

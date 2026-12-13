@@ -1,7 +1,5 @@
 import {
-  resolveInplaceEpicBranch,
   resolveIsolationMode,
-  resolveMaxParallel,
   resolveMcpCompactMode,
   resolveMcpProfile,
   resolveMcpRootStrategy,
@@ -27,15 +25,8 @@ describe("config-file optional commented options", () => {
 
     const parsed = parseConfig(fresh);
     expect(parsed.repo_name).toBe("demo");
-    expect(parsed.isolation).toEqual({
-      mode: "inplace",
-      max_worktrees: 2,
-      max_parallel: 2,
-      epic_branch: true,
-    });
-    expect(fresh).toContain(
-      "isolation:\n  mode: inplace\n  max_parallel: 2\n  epic_branch: true\n",
-    );
+    expect(parsed.isolation).toBeUndefined();
+    expect(fresh).not.toContain("isolation:");
     expect(parsed.embeddings).toBeUndefined();
     expect(fresh).toContain("# layout: polyrepo");
     expect(fresh).toContain("# state_file:");
@@ -118,30 +109,17 @@ describe("config-file optional commented options", () => {
     expect(parsedPoly.project_context?.folder_map).toEqual([]);
   });
 
-  it("renders and parses inplace isolation mode cleanly", () => {
-    const rendered = renderNewConfig(
-      {
-        project_id: "00000000-0000-4000-8000-000000000000",
-        project_name: "demo",
-        repo_name: "demo",
-        stack: ["node", "typescript"],
-        platforms: ["cursor"],
-      },
-      "inplace",
-    );
-    expect(rendered).toContain(
-      "isolation:\n  mode: inplace\n  max_parallel: 2\n  epic_branch: true\n",
-    );
-    const parsed = parseConfig(rendered);
-    expect(parsed.isolation).toEqual({
-      mode: "inplace",
-      max_worktrees: 2,
-      max_parallel: 2,
-      epic_branch: true,
+  it("renders a fresh config without an isolation block (host-managed isolation)", () => {
+    const rendered = renderNewConfig({
+      project_id: "00000000-0000-4000-8000-000000000000",
+      project_name: "demo",
+      repo_name: "demo",
+      stack: ["node", "typescript"],
+      platforms: ["cursor"],
     });
-    expect(resolveIsolationMode(parsed)).toBe("inplace");
-    expect(resolveMaxParallel(parsed)).toBe(2);
-    expect(resolveInplaceEpicBranch(parsed)).toBe(true);
+    expect(rendered).not.toContain("isolation:");
+    const parsed = parseConfig(rendered);
+    expect(parsed.isolation).toBeUndefined();
     expect(resolveMcpProfile(parsed)).toBe("standard");
     expect(resolveMcpRootStrategy(parsed)).toBe("auto");
     expect(resolveMcpCompactMode(parsed)).toBe("auto");

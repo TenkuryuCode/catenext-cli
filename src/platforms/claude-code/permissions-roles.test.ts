@@ -18,9 +18,8 @@ import {
   CLAUDE_SERVER_RULES,
   isManagedAskRule,
   isManagedPermissionRule,
-  ORCHESTRATOR_DISALLOWED_TOOLS,
   parseMcpRule,
-  personaDisallowedTools,
+  personaTools,
   roleOfServer,
   ruleMatchesRole,
 } from "../../init/claude-rules.js";
@@ -163,14 +162,12 @@ async function mcp<N extends McpToolName>(
   return MCP_TOOLS[name].output.parse(JSON.parse(first.data.text)) as McpToolOutput<N>;
 }
 
-function parseDisallowedTools(markdown: string): string[] {
+function parseFrontmatterList(markdown: string, key: string): string[] | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/m.exec(markdown);
   if (!match?.[1]) throw new Error("Missing YAML frontmatter");
-  const line = match[1]
-    .split(/\r?\n/)
-    .find((entryLine) => entryLine.startsWith("disallowedTools:"));
-  if (!line) throw new Error("Missing disallowedTools in frontmatter");
-  const raw = line.slice("disallowedTools:".length).trim();
+  const line = match[1].split(/\r?\n/).find((entryLine) => entryLine.startsWith(`${key}:`));
+  if (!line) return null;
+  const raw = line.slice(key.length + 1).trim();
   return raw
     .split(",")
     .map((item) => item.trim())
@@ -185,10 +182,6 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       const cases: Array<{ role: McpRole; allowCrud: boolean }> = [
         { role: "orchestrator", allowCrud: false },
         { role: "orchestrator", allowCrud: true },
-        { role: "worker", allowCrud: false },
-        { role: "worker", allowCrud: true },
-        { role: "reviewer", allowCrud: false },
-        { role: "reviewer", allowCrud: true },
       ];
 
       for (const { role, allowCrud } of cases) {
@@ -205,24 +198,24 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
   );
 
   it("enforces the ADR v3 permission matrix invariant with exact counts and zero wildcards", () => {
-    expect(CLAUDE_ENABLED_SERVERS).toEqual(["catenext", "catenext-worker"]);
-    expect(CLAUDE_SERVER_RULES.catenext.allow).toHaveLength(19);
-    expect(CLAUDE_SERVER_RULES.catenext.ask).toHaveLength(12);
-    expect(CLAUDE_SERVER_RULES["catenext-worker"].allow).toHaveLength(18);
-    expect(CLAUDE_SERVER_RULES["catenext-worker"].ask).toEqual([]);
-    expect(CLAUDE_ALLOW_RULES).toHaveLength(19 + 18);
+    expect(CLAUDE_ENABLED_SERVERS).toEqual(["catenext"]);
+    expect(CLAUDE_SERVER_RULES.catenext.allow).toHaveLength(18);
+    expect(CLAUDE_SERVER_RULES.catenext.ask).toHaveLength(11);
+    expect(CLAUDE_ALLOW_RULES).toHaveLength(18);
     expect(CLAUDE_ASK_BASH_RULES).toEqual([
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
     ]);
-    expect(CLAUDE_ASK_RULES).toHaveLength(14);
-    expect(CLAUDE_DENY_RULES).toHaveLength(8);
-    expect(CLAUDE_DENY_RULES_RETIRED).toEqual([...CLAUDE_ASK_BASH_RULES]);
+    expect(CLAUDE_ASK_RULES).toHaveLength(13);
+    expect(CLAUDE_DENY_RULES).toHaveLength(7);
+    expect(CLAUDE_DENY_RULES_RETIRED).toEqual([
+      ...CLAUDE_ASK_BASH_RULES,
+      "Bash(catenext epic run start *)",
+    ]);
 
     const managedMcpRules = [
       ...CLAUDE_SERVER_RULES.catenext.allow,
       ...CLAUDE_SERVER_RULES.catenext.ask,
-      ...CLAUDE_SERVER_RULES["catenext-worker"].allow,
     ];
     for (const rule of managedMcpRules) {
       expect(rule).not.toContain("*");
@@ -249,16 +242,12 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       const mcpJsonSchema = z.object({
         mcpServers: z.object({
           catenext: z.object({ command: z.string(), args: z.array(z.string()) }),
-          "catenext-worker": z.object({ command: z.string(), args: z.array(z.string()) }),
         }),
       });
       const mcpJson = mcpJsonSchema.parse(
         JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")),
       );
-      expect(mcpJson.mcpServers.catenext.args).toContain("--role");
-      expect(mcpJson.mcpServers.catenext.args).toContain("orchestrator");
-      expect(mcpJson.mcpServers["catenext-worker"].args).toContain("--role");
-      expect(mcpJson.mcpServers["catenext-worker"].args).toContain("worker");
+      expect(Object.keys(mcpJson.mcpServers)).not.toContain("catenext-worker");
 
       await withMcp(
         mcpJson.mcpServers.catenext.args,
@@ -268,15 +257,6 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
         },
         mcpJson.mcpServers.catenext.command,
       );
-      await withMcp(
-        mcpJson.mcpServers["catenext-worker"].args,
-        async (client) => {
-          const names = (await listAllTools(client)).tools.map((t) => t.name).sort();
-          expect(names).toEqual([...toolsForRole("worker")].sort());
-        },
-        mcpJson.mcpServers["catenext-worker"].command,
-      );
-
       const localSettings = z
         .object({
           enabledMcpjsonServers: z.array(z.string()),
@@ -315,13 +295,14 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       const implementerPersonas = new Set(["be.md", "dx.md", "security.md", "tester.md"]);
       for (const file of agentFiles) {
         const content = await readFile(join(agentsDir, file), "utf8");
-        const disallowed = parseDisallowedTools(content);
+        expect(parseFrontmatterList(content, "disallowedTools"), file).toBeNull();
+        const allowed = parseFrontmatterList(content, "tools");
         if (file === "orchestrator.md") {
-          expect(disallowed).toEqual([...ORCHESTRATOR_DISALLOWED_TOOLS]);
+          expect(allowed).toBeNull();
         } else if (readOnlyPersonas.has(file)) {
-          expect(disallowed).toEqual(personaDisallowedTools(true));
+          expect(allowed).toEqual(personaTools(true));
         } else if (implementerPersonas.has(file)) {
-          expect(disallowed).toEqual(personaDisallowedTools(false));
+          expect(allowed).toEqual(personaTools(false));
         }
       }
     },

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type CatenextConfig, CatenextConfigSchema } from "@catenext/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_PATH } from "../core/config.js";
-import { CLAUDE_ASK_RULES, MCP_DENY } from "../platforms/claude-code/rules.js";
+import { CLAUDE_ASK_RULES } from "../platforms/claude-code/rules.js";
 import { LocalService } from "../service/index.js";
 import { ROLE_TOOLS } from "./catalog.js";
 import {
@@ -112,12 +112,10 @@ async function setupProject(mode: "terminal" | "chat" = "chat") {
 
   // Move second task to NEEDS_REVIEW via human approve_plan + claim + complete_handoff
   await human.callTool("manage_task", { action: "approve_plan", task_id: reviewId });
-  const claimed = (await agent.callTool("claim_task", { task_id: reviewId })) as {
-    lease_id: string;
-  };
-  await agent.callTool("complete_handoff", {
+  await agent.callTool("manage_task", { action: "start", task_id: reviewId });
+  await agent.callTool("manage_task", {
+    action: "record",
     task_id: reviewId,
-    lease_id: claimed.lease_id,
     handoff_summary: {
       git_branch: "feat/demo",
       last_commit_hash: "1234567",
@@ -135,7 +133,7 @@ async function initServer(
   agent: LocalService,
   root: string,
   opts: {
-    role?: "orchestrator" | "worker" | "reviewer";
+    role?: "orchestrator";
     capabilities?: Record<string, unknown>;
     clientInfo?: { name?: string; version?: string };
     elicitationTimeoutMs?: number;
@@ -194,20 +192,14 @@ afterEach(() => {
 });
 
 describe("request_approval via MCP elicitation", () => {
-  it("exposes request_approval only to orchestrator and places it in permissions.ask & MCP_DENY", () => {
+  it("exposes request_approval to the orchestrator and places it in permissions.ask", () => {
     expect(ROLE_TOOLS.orchestrator).toContain("request_approval");
-    expect(ROLE_TOOLS.worker).not.toContain("request_approval");
-    expect(ROLE_TOOLS.reviewer).not.toContain("request_approval");
-    expect(MCP_DENY).toContain("mcp__catenext__request_approval");
     expect(CLAUDE_ASK_RULES).toContain("mcp__catenext__request_approval");
   });
 
-  it("refuses worker role calling request_approval and keeps manage_task locked against agent", async () => {
+  it("keeps manage_task approve locked against the agent caller", async () => {
     const { root, agent, draftId } = await setupProject("chat");
-    const { server, transport } = await initServer(agent, root, { role: "worker" });
-
-    const workerReply = await callToolRpc(transport, 2, "request_approval", { task_id: draftId });
-    expect("error" in workerReply && workerReply.error.message).toContain("not found");
+    const { server } = await initServer(agent, root);
 
     await expect(
       agent.callTool("manage_task", { action: "approve_plan", task_id: draftId }),

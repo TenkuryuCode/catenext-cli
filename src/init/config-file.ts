@@ -1,28 +1,12 @@
-import {
-  type CatenextConfig,
-  CONFIG_SCHEMA_VERSION,
-  DEFAULT_ISOLATION_MAX_PARALLEL,
-  DEFAULT_ISOLATION_MAX_WORKTREES,
-  type IsolationMode,
-  type ProjectLayout,
-} from "@catenext/shared";
+import { type CatenextConfig, CONFIG_SCHEMA_VERSION, type ProjectLayout } from "@catenext/shared";
 import { isMap, isNode, parseDocument } from "yaml";
 import { parseConfig } from "../core/config.js";
-
-export const FRESH_INIT_ISOLATION_MODE = "inplace" satisfies IsolationMode;
 
 type ConfigFields = Pick<
   CatenextConfig,
   "project_id" | "project_name" | "repo_name" | "stack" | "platforms" | "project_context" | "verify"
 > &
   Partial<Pick<CatenextConfig, "layout" | "mcp">>;
-
-type IsolationConfigInput = {
-  mode: IsolationMode;
-  max_worktrees?: number;
-  max_parallel?: number;
-  epic_branch?: boolean;
-};
 
 const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   key: string;
@@ -34,36 +18,35 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   },
   {
     key: "state_file",
-    block: "# state_file: .catenext/catenext.sqlite  # opsional: path SQLite bersama (multi-repo)",
+    block: "# state_file: .catenext/catenext.sqlite  # optional: shared SQLite path (multi-repo)",
   },
   {
     key: "embeddings",
     block:
-      "# embeddings:               # opsional: pencarian semantik hibrida (set GEMINI_API_KEY / OPENAI_API_KEY di env bila cloud)\n" +
+      "# embeddings:               # optional: hybrid semantic search (set GEMINI_API_KEY / OPENAI_API_KEY in env for cloud)\n" +
       "#   provider: ollama        # ollama | gemini | openai\n" +
-      "#   model: nomic-embed-text # opsional\n" +
-      "#   dimensions: 768         # opsional\n" +
+      "#   model: nomic-embed-text # optional\n" +
+      "#   dimensions: 768         # optional\n" +
       "#   endpoint: http://127.0.0.1:11434",
   },
   {
     key: "mcp",
     block:
-      "# mcp:                      # opsional: profil tool MCP, root strategy, modul, dan filter\n" +
+      "# mcp:                      # optional: MCP tool profile, root strategy, and modules\n" +
       "#   profile: standard       # minimal | standard | full | code-intel\n" +
       "#   root_strategy: auto     # fixed | client_roots | auto\n" +
       "#   compact: auto           # auto | always | off\n" +
-      "#   modules:                # opsional: matikan/nyalakan grup tool tertentu\n" +
+      "#   modules:                # optional: turn tool groups on or off\n" +
       "#     graph: true\n" +
       "#     docs: true\n" +
       "#     review: true\n" +
-      "#     worktree: true\n" +
       "#     personas: true\n" +
       "#     skills: true",
   },
   {
     key: "overrides",
     block:
-      "# overrides:                # opsional: default alias, role, dan aturan tambahan\n" +
+      "# overrides:                # optional: default alias, role, and extra rules\n" +
       "#   default_agent_alias: be\n" +
       "#   default_role: backend\n" +
       "#   extra_rules:\n" +
@@ -71,99 +54,12 @@ const OPTIONAL_CONFIG_SECTIONS: ReadonlyArray<{
   },
 ];
 
-function readRawIsolation(source: string): Partial<IsolationConfigInput> | undefined {
-  const doc = parseDocument(source);
-  const raw = doc.get("isolation", true);
-  if (!isMap(raw)) return undefined;
-  const obj = raw.toJSON();
-  return obj && typeof obj === "object" ? (obj as Partial<IsolationConfigInput>) : undefined;
-}
-
-function normalizeIsolationForConfig(input: IsolationConfigInput): IsolationConfigInput {
-  if (input.mode === "inplace") {
-    return {
-      mode: "inplace",
-      ...(input.max_worktrees !== undefined &&
-      input.max_worktrees !== DEFAULT_ISOLATION_MAX_WORKTREES
-        ? { max_worktrees: input.max_worktrees }
-        : {}),
-      max_parallel: input.max_parallel ?? DEFAULT_ISOLATION_MAX_PARALLEL,
-      epic_branch: input.epic_branch ?? true,
-    };
-  }
-  return {
-    mode: input.mode,
-    max_worktrees: input.max_worktrees ?? DEFAULT_ISOLATION_MAX_WORKTREES,
-  };
-}
-
-/**
- * Resolve `isolation` for `init --reconfigure isolation` without clobbering existing
- * `max_parallel`, `epic_branch`, or `max_worktrees` with schema defaults when omitted in
- * `init-answers.yaml`, and only writing `max_parallel`/`epic_branch` for `inplace` mode.
- */
-export function resolveReconfigureIsolation(
-  configBefore: string,
-  incoming: IsolationConfigInput,
-): IsolationConfigInput {
-  const existing = readRawIsolation(configBefore);
-  const maxWorktrees =
-    existing?.max_worktrees !== undefined &&
-    incoming.max_worktrees === DEFAULT_ISOLATION_MAX_WORKTREES
-      ? existing.max_worktrees
-      : incoming.max_worktrees;
-  if (incoming.mode === "inplace") {
-    const maxParallel =
-      existing?.max_parallel !== undefined &&
-      incoming.max_parallel === DEFAULT_ISOLATION_MAX_PARALLEL
-        ? existing.max_parallel
-        : (incoming.max_parallel ?? DEFAULT_ISOLATION_MAX_PARALLEL);
-    const epicBranch =
-      existing?.epic_branch !== undefined && incoming.epic_branch === true
-        ? existing.epic_branch
-        : (incoming.epic_branch ?? true);
-    return {
-      mode: "inplace",
-      ...(existing?.max_worktrees !== undefined
-        ? { max_worktrees: maxWorktrees }
-        : incoming.max_worktrees !== undefined &&
-            incoming.max_worktrees !== DEFAULT_ISOLATION_MAX_WORKTREES
-          ? { max_worktrees: incoming.max_worktrees }
-          : {}),
-      max_parallel: maxParallel,
-      epic_branch: epicBranch,
-    };
-  }
-  return {
-    mode: incoming.mode,
-    max_worktrees: maxWorktrees ?? DEFAULT_ISOLATION_MAX_WORKTREES,
-  };
-}
-
-/** Render `.catenext/config.yaml` baru; mendukung mode isolasi `epic`, `task`, dan `inplace`. */
-export function renderNewConfig(
-  fields: ConfigFields,
-  isolationMode: IsolationMode = FRESH_INIT_ISOLATION_MODE,
-  isolation?: CatenextConfig["isolation"],
-): string {
+/** Render `.catenext/config.yaml` baru. Isolasi dikelola host, jadi tidak ada blok `isolation`. */
+export function renderNewConfig(fields: ConfigFields): string {
   const rendered = updateConfig(
-    "# Identitas repo ini di Catenext. File milik manusia: agen tidak boleh mengubahnya.\n" +
+    "# Catenext identity for this repo. Human-owned file: agents must not edit it.\n" +
       `schema_version: ${CONFIG_SCHEMA_VERSION}\n`,
-    {
-      ...fields,
-      isolation: isolation
-        ? normalizeIsolationForConfig(isolation)
-        : isolationMode === "inplace"
-          ? {
-              mode: "inplace",
-              max_parallel: DEFAULT_ISOLATION_MAX_PARALLEL,
-              epic_branch: true,
-            }
-          : {
-              mode: isolationMode,
-              max_worktrees: DEFAULT_ISOLATION_MAX_WORKTREES,
-            },
-    },
+    fields,
   );
   return ensureOptionalConfigComments(rendered);
 }
@@ -185,16 +81,13 @@ export function ensureOptionalConfigComments(source: string): string {
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const base = source.replace(/\r?\n$/, "");
   const appended = missing.join(eol).replace(/\n/g, eol);
-  const out = `${base}${eol}${eol}# Opsi lanjutan (hapus tanda # untuk mengaktifkan):${eol}${appended}${eol}`;
+  const out = `${base}${eol}${eol}# Advanced options (remove the leading # to enable):${eol}${appended}${eol}`;
   parseConfig(out);
   return out;
 }
 
 /** Perbarui hanya field yang diminta, sambil mempertahankan komentar YAML. */
-export function updateConfig(
-  source: string,
-  changes: Partial<ConfigFields> & { isolation?: IsolationConfigInput },
-): string {
+export function updateConfig(source: string, changes: Partial<ConfigFields>): string {
   const doc = parseDocument(source);
   let changed = false;
   const update = (path: string[], value: unknown) => {
@@ -233,6 +126,30 @@ export function updateConfig(
   return source.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out;
 }
 
+/** Config keys from pre-1.0 releases that 1.0.0 ignores (isolation and leases are host-managed). */
+export const OBSOLETE_CONFIG_PATHS: ReadonlyArray<readonly string[]> = [
+  ["isolation"],
+  ["lease"],
+  ["project_context", "isolation"],
+  ["mcp", "modules", "worktree"],
+];
+
+/**
+ * Remove obsolete pre-1.0 keys while keeping comments and every other value.
+ * Returns the source unchanged (same string) when nothing is obsolete.
+ */
+export function stripObsoleteConfigKeys(source: string): { source: string; removed: string[] } {
+  const doc = parseDocument(source);
+  const removed: string[] = [];
+  for (const path of OBSOLETE_CONFIG_PATHS) {
+    if (doc.hasIn(path) && doc.deleteIn(path)) removed.push(path.join("."));
+  }
+  if (removed.length === 0) return { source, removed };
+  const out = doc.toString();
+  parseConfig(out);
+  return { source: source.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out, removed };
+}
+
 /**
  * Terapkan pilihan layout (`monorepo` | `polyrepo`) dan `folder_map` (jika `project_context`
  * sudah ada) ke isi `.catenext/config.yaml` sambil menjaga komentar dan opsi lain.
@@ -243,7 +160,7 @@ export function applyLayoutToConfig(
   folderMap?: Array<{ glob: string; persona: string }>,
 ): string {
   const parsed = parseConfig(source);
-  const changes: Partial<ConfigFields> & { isolation?: IsolationConfigInput } = { layout };
+  const changes: Partial<ConfigFields> = { layout };
   if (folderMap !== undefined && parsed.project_context) {
     changes.project_context = {
       ...parsed.project_context,

@@ -53,7 +53,7 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
   it("returns structuredContent and outputSchema for MCP >= 2025-06-18 clients", async () => {
     const { client } = await setup((call) => {
       if (call.name === "session_brief") {
-        return { ready: 2, blocked: 0, draft: 1, next: ["claim_task"] };
+        return { ready: 2, blocked: 0, draft: 1, next: ["manage_task"] };
       }
       return { ok: 1 };
     });
@@ -67,12 +67,12 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
       ready: 2,
       blocked: 0,
       draft: 1,
-      next: ["claim_task"],
+      next: ["manage_task"],
     });
     expect(okRes.content).toEqual([
       {
         type: "text",
-        text: JSON.stringify({ ready: 2, blocked: 0, draft: 1, next: ["claim_task"] }),
+        text: JSON.stringify({ ready: 2, blocked: 0, draft: 1, next: ["manage_task"] }),
       },
     ]);
 
@@ -83,12 +83,12 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     expect(verboseRes.content).toEqual([
       {
         type: "text",
-        text: JSON.stringify({ ready: 2, blocked: 0, draft: 1, next: ["claim_task"] }),
+        text: JSON.stringify({ ready: 2, blocked: 0, draft: 1, next: ["manage_task"] }),
       },
     ]);
 
     const errRes = await client.callTool({
-      name: "claim_task",
+      name: "get_project_context",
       arguments: { task_id: "not-a-uuid" },
     });
     expect(errRes.isError).toBe(true);
@@ -186,14 +186,14 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
 
     await client.setLoggingLevel("warning");
     await client.callTool({ name: "session_brief", arguments: {} });
-    await client.callTool({ name: "claim_task", arguments: { task_id: "not-a-uuid" } });
+    await client.callTool({ name: "get_project_context", arguments: { task_id: "not-a-uuid" } });
 
     await new Promise((r) => setTimeout(r, 15));
     expect(messages).toEqual([
       {
         level: "warning",
         logger: "catenext.mcp",
-        data: { event: "tools/call", tool: "claim_task", ok: false },
+        data: { event: "tools/call", tool: "get_project_context", ok: false },
       },
     ]);
 
@@ -222,15 +222,13 @@ describe("MCP server — protocol versions, logging, CRUD & runtime", () => {
     ]);
   });
 
-  it("enables CRUD only on opted-in non-worker/non-reviewer launches and keeps approvals human-only", async () => {
+  it("enables CRUD only on opted-in launches and keeps approvals human-only", async () => {
     const blockedProfiles: Array<{
-      role?: "orchestrator" | "worker" | "reviewer";
+      role?: "orchestrator";
       allowCrud?: boolean;
     }> = [
       { role: undefined, allowCrud: false },
       { role: "orchestrator", allowCrud: false },
-      { role: "worker", allowCrud: true },
-      { role: "reviewer", allowCrud: true },
     ];
     for (const profile of blockedProfiles) {
       const { client } = await setup(undefined, undefined, profile.role, profile.allowCrud);

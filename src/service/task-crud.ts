@@ -43,7 +43,7 @@ export async function updateTask(
       const changedFields: string[] = [];
 
       if (data.target_repo !== undefined && data.target_repo !== task.target) {
-        if (task.lease && data.target_repo && task.lease.repo !== data.target_repo) {
+        if (task.delegation && data.target_repo && task.delegation.repo !== data.target_repo) {
           fail(
             "task_locked",
             "Tidak bisa mengubah target_repo saat task sedang dipegang repo lain.",
@@ -197,14 +197,10 @@ export async function cancelTask(
       const idx = project.tasks.findIndex((t) => t.id === taskId);
       const task = project.tasks[idx];
       if (!task) fail("not_found", "Task tidak ditemukan di proyek ini.");
-      if (
-        task.status === "IN_PROGRESS" &&
-        task.lease &&
-        Date.parse(task.lease.expiresAt) > Date.now()
-      ) {
+      if (task.status === "IN_PROGRESS") {
         fail(
           "task_locked",
-          "Task sedang dikerjakan (IN_PROGRESS); lepas lease terlebih dahulu sebelum membatalkan.",
+          "Task sedang didelegasikan (IN_PROGRESS); record, block, atau reset dulu sebelum membatalkan.",
         );
       }
       const dependents = project.tasks.filter(

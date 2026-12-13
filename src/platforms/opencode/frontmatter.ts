@@ -24,6 +24,9 @@ export function buildOpenCodeFrontmatter(
     "mode: subagent",
     "permission:",
     `  edit: ${readVerify ? "deny" : "allow"}`,
-    ...(readVerify ? ["  bash: deny"] : []),
+    "  bash: allow",
+    // Subagents execute the brief only; hide the Catenext MCP server's tools.
+    "tools:",
+    '  "catenext_*": false',
   ]);
 }

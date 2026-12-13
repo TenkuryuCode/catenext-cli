@@ -123,11 +123,9 @@ describe("DEFAULT_SKILLS & ensureDefaultSkills", () => {
     }
   });
 
-  it("includes all 6 default skills and writes missing ones without overwriting existing", async () => {
+  it("includes all 4 default skills and writes missing ones without overwriting existing", async () => {
     expect(DEFAULT_SKILLS.map((s) => s.name)).toEqual([
-      "cross-agent-sync",
       "docs-hygiene",
-      "quick-start",
       "safe-edit-impact",
       "human-approval-flow",
       "board-tidy",
@@ -138,9 +136,7 @@ describe("DEFAULT_SKILLS & ensureDefaultSkills", () => {
 
     const created = await ensureDefaultSkills(root, new Date("2026-01-01T00:00:00.000Z"));
     expect(created).toEqual([
-      "cross-agent-sync",
       "docs-hygiene",
-      "quick-start",
       "safe-edit-impact",
       "human-approval-flow",
       "board-tidy",
@@ -150,9 +146,8 @@ describe("DEFAULT_SKILLS & ensureDefaultSkills", () => {
     expect(boardTidyContent).toContain("epic_summary_fts");
     expect(boardTidyContent).toContain("human approval");
 
-    const quickStartPath = join(root, ".catenext/skills/quick-start.md");
-    const quickStartContent = await readFile(quickStartPath, "utf8");
-    expect(quickStartContent).toContain("session_brief");
+    const quickStartPath = join(root, ".catenext/skills/docs-hygiene.md");
+    expect(await readFile(quickStartPath, "utf8")).toContain("docs-hygiene");
 
     // Existing skill files must not be overwritten on subsequent runs.
     await writeFile(quickStartPath, "custom-content\n", "utf8");

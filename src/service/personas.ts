@@ -99,7 +99,7 @@ export function upsertPersona(
 export function removePersona(
   wf: WorkflowContext,
   input: Parsed<"remove_persona">,
-  activeLeaseOf: (task: LocalTask) => LocalTask["lease"] | undefined,
+  activeLeaseOf: (task: LocalTask) => LocalTask["delegation"] | undefined,
 ): McpToolOutput<"remove_persona"> {
   if (wf.caller === "agent") {
     const allowed = (wf.project.permissions ?? []).some(
@@ -155,7 +155,7 @@ export function seedStackPersonas(
   wf: WorkflowContext,
   options: StackPersonaOptions & {
     replaceUnused?: boolean;
-    activeLeaseOf?: (task: LocalTask) => LocalTask["lease"] | undefined;
+    activeLeaseOf?: (task: LocalTask) => LocalTask["delegation"] | undefined;
   } = {},
 ): SeedStackPersonasResult {
   const generated = generateStackPersonas({
@@ -169,7 +169,7 @@ export function seedStackPersonas(
     (wf.config.project_context?.folder_map ?? []).map((entry) => entry.persona),
   );
   const ownedRoots = new Set((wf.project.workspace_roots ?? []).map((root) => root.ownerPersona));
-  const activeLeaseOf = options.activeLeaseOf ?? ((t) => t.lease);
+  const activeLeaseOf = options.activeLeaseOf ?? ((t) => t.delegation);
   const leasedAliases = new Set(
     wf.project.tasks.filter((t) => t.persona && activeLeaseOf(t)).map((t) => t.persona as string),
   );

@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CatenextConfigSchema, LOCK_LEASE_MS } from "@catenext/shared";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
@@ -32,11 +31,18 @@ beforeAll(async () => {
         import { LocalService } from "./index.ts";
         const [root, configJson, name, inputJson] = process.argv.slice(2);
         const local = new LocalService(root, JSON.parse(configJson));
-        try {
-          const out = await local.callTool(name, JSON.parse(inputJson));
-          console.log(JSON.stringify({ ok: true, out }));
-        } catch (err) {
-          console.log(JSON.stringify({ ok: false, code: err.code }));
+        // A slow CI runner can exceed the 5 s lock wait with four cold processes; state_busy is a
+        // timeout, not a lost write, so retry it and keep asserting on the persisted result.
+        for (let attempt = 1; ; attempt++) {
+          try {
+            const out = await local.callTool(name, JSON.parse(inputJson));
+            console.log(JSON.stringify({ ok: true, out }));
+            break;
+          } catch (err) {
+            if (err.code === "state_busy" && attempt < 3) continue;
+            console.log(JSON.stringify({ ok: false, code: err.code, message: String(err.message).slice(0, 300) }));
+            break;
+          }
         }
       `,
       resolveDir: here,
@@ -63,7 +69,7 @@ afterEach(() => ctx.teardown());
 
 describe("LocalService state persistence", () => {
   it(
-    "serializes independent processes and persists winning task claim after restart",
+    "serializes independent processes and persists every delegation after restart",
     async () => {
       const { id } = await ctx.draft([plan("a"), plan("b")]);
       for (const ref of ["a", "b"]) await ctx.manage("approve_plan", id(ref));
@@ -77,70 +83,25 @@ describe("LocalService state persistence", () => {
         return JSON.parse(stdout);
       };
       const outcomes = await Promise.all([
-        run("claim_task", { task_id: id("a") }),
-        run("claim_task", { task_id: id("b") }),
+        run("manage_task", { action: "start", task_id: id("a") }),
+        run("manage_task", { action: "start", task_id: id("b") }),
         run("create_epic", { title: "Parallel epic A" }),
         run("create_epic", { title: "Parallel epic B" }),
       ]);
-      expect(outcomes.slice(0, 2)).toContainEqual({ ok: false, code: "repo_busy" });
-      expect(outcomes.slice(0, 2).filter((result) => result.ok)).toHaveLength(1);
-      expect(outcomes.slice(2).every((result) => result.ok)).toBe(true);
+      // Host-managed isolation: independent delegations in one repo both persist.
+      expect(
+        outcomes.every((result) => result.ok),
+        JSON.stringify(outcomes),
+      ).toBe(true);
       const { out } = await run("get_project_board", {});
       expect(
         out.tasks.filter((task: { status: string }) => task.status === "IN_PROGRESS"),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       expect(out.epics.map((epic: { title: string }) => epic.title).sort()).toEqual([
         "Delivery",
         "Parallel epic A",
         "Parallel epic B",
       ]);
-    },
-    slow(20_000),
-  );
-
-  it(
-    "persists parallel disjoint-scope inplace claims across independent processes up to max_parallel",
-    async () => {
-      const inplaceConfig = CatenextConfigSchema.parse({
-        ...ctx.config,
-        isolation: { mode: "inplace", max_parallel: 2, epic_branch: true },
-      });
-      const service = new LocalService(ctx.root, inplaceConfig);
-      const { epic } = await service.callTool("create_epic", { title: "Parallel inplace" });
-      const { created } = await service.callTool("create_tasks", {
-        epic_id: epic.id,
-        tasks: [
-          plan("a", { scope_files: ["src/a.ts"] }),
-          plan("b", { scope_files: ["src/b.ts"] }),
-          plan("c", { scope_files: ["src/c.ts"] }),
-        ],
-      });
-      const ids = new Map(created.map((row) => [row.ref, row.task_id]));
-      for (const id of ids.values()) {
-        await service.callTool("manage_task", { task_id: id, action: "approve_plan" });
-      }
-      const configJson = JSON.stringify(inplaceConfig);
-      const run = async (name: string, input: unknown) => {
-        const { stdout } = await exec(
-          process.execPath,
-          [workerBundle, ctx.root, configJson, name, JSON.stringify(input)],
-          { cwd: fileURLToPath(new URL("..", import.meta.url)) },
-        );
-        return JSON.parse(stdout);
-      };
-
-      const outcomes = await Promise.all([
-        run("claim_task", { task_id: ids.get("a") }),
-        run("claim_task", { task_id: ids.get("b") }),
-        run("claim_task", { task_id: ids.get("c") }),
-      ]);
-      expect(outcomes.filter((result) => result.ok)).toHaveLength(2);
-      expect(outcomes.filter((result) => !result.ok)).toEqual([{ ok: false, code: "repo_busy" }]);
-
-      const { out } = await run("get_project_board", {});
-      expect(
-        out.tasks.filter((task: { status: string }) => task.status === "IN_PROGRESS"),
-      ).toHaveLength(2);
     },
     slow(20_000),
   );
@@ -172,80 +133,78 @@ describe("LocalService state persistence", () => {
     await ctx.manage("approve_plan", id("alpha"));
     await ctx.manage("approve_plan", id("beta"));
 
-    const firstClaim = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", {
+      action: "start",
       task_id: id("alpha"),
       agent_alias: "be",
-      worktree: { session_id: randomUUID(), branch: "feat/alpha" },
     });
-    await ctx.service.callTool("release_task", {
-      task_id: id("alpha"),
-      lease_id: firstClaim.lease_id,
-    });
+    await ctx.service.callTool("manage_task", { action: "reset", task_id: id("alpha") });
 
-    const secondClaim = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", {
+      action: "start",
       task_id: id("alpha"),
       agent_alias: "be",
-      worktree: { session_id: randomUUID(), branch: "feat/alpha" },
     });
-    await ctx.service.callTool("report_blocker", {
+    await ctx.service.callTool("manage_task", {
+      action: "block",
       task_id: id("alpha"),
-      lease_id: secondClaim.lease_id,
       category: "dependency_issue",
       reason: "Waiting for schema",
     });
     await ctx.manage("unblock", id("alpha"));
 
-    const thirdClaim = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", {
+      action: "start",
       task_id: id("alpha"),
       agent_alias: "be",
-      worktree: { session_id: randomUUID(), branch: "feat/alpha" },
     });
-    // Failed handoff (branch_mismatch) must not emit a handoff event
+    // Failed record (invalid file path) must not emit a handoff event
     await expect(
-      ctx.service.callTool("complete_handoff", {
+      ctx.service.callTool("manage_task", {
+        action: "record",
         task_id: id("alpha"),
-        lease_id: thirdClaim.lease_id,
-        handoff_summary: handoff({ git_branch: "wrong/branch" }),
+        handoff_summary: handoff({ files_modified: ["const x = 1"] }),
       }),
-    ).rejects.toMatchObject({ code: "branch_mismatch" });
+    ).rejects.toMatchObject({ code: "invalid_input" });
 
-    await ctx.service.callTool("complete_handoff", {
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("alpha"),
-      lease_id: thirdClaim.lease_id,
       handoff_summary: handoff({ git_branch: "feat/alpha" }),
     });
     await ctx.manage("request_revision", id("alpha"), { feedback: "Add index test" });
 
-    const fourthClaim = await ctx.service.callTool("claim_task", {
+    await ctx.service.callTool("manage_task", {
+      action: "start",
       task_id: id("alpha"),
       agent_alias: "be",
-      worktree: { session_id: randomUUID(), branch: "feat/alpha" },
     });
-    await ctx.service.callTool("complete_handoff", {
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("alpha"),
-      lease_id: fourthClaim.lease_id,
       handoff_summary: handoff({ git_branch: "feat/alpha" }),
     });
     await ctx.manage("approve", id("alpha"));
 
-    // Claim beta and let lease expire so lease_expired is recorded when reclaimed
-    await ctx.service.callTool("claim_task", { task_id: id("beta"), agent_alias: "be" });
-    now += LOCK_LEASE_MS + 5_000;
-    await ctx.service.callTool("claim_task", { task_id: id("beta"), agent_alias: "be" });
+    await ctx.service.callTool("manage_task", {
+      action: "start",
+      task_id: id("beta"),
+      agent_alias: "be",
+    });
 
     const alphaEvents = await ctx.service.readTaskEvents({ taskId: id("alpha"), limit: 50 });
     expect(alphaEvents.map((e) => e.event)).toEqual([
       "approve",
       "handoff",
-      "claim",
+      "start",
       "revision",
       "handoff",
-      "claim",
+      "start",
       "unblock",
       "blocker",
-      "claim",
-      "release",
-      "claim",
+      "start",
+      "reset",
+      "start",
       "approve_plan",
       "assign",
     ]);
@@ -261,12 +220,7 @@ describe("LocalService state persistence", () => {
     });
 
     const betaEvents = await ctx.service.readTaskEvents({ taskId: id("beta"), limit: 10 });
-    expect(betaEvents.map((e) => e.event)).toEqual([
-      "claim",
-      "lease_expired",
-      "claim",
-      "approve_plan",
-    ]);
+    expect(betaEvents.map((e) => e.event)).toEqual(["start", "approve_plan"]);
 
     const limited = await new LocalService(ctx.root, ctx.config).readTaskEvents({ limit: 3 });
     expect(limited).toHaveLength(3);
@@ -302,17 +256,17 @@ describe("LocalService state persistence", () => {
     // Trigger stale=true on b via complete -> approve -> request_revision on a
     await ctx.manage("approve_plan", id("a"));
     await ctx.manage("approve_plan", id("b"));
-    const claimA = await ctx.service.callTool("claim_task", { task_id: id("a") });
-    await ctx.service.callTool("complete_handoff", {
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("a") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("a"),
-      lease_id: claimA.lease_id,
       handoff_summary: handoff(),
     });
     await ctx.manage("approve", id("a"));
-    const claimB = await ctx.service.callTool("claim_task", { task_id: id("b") });
-    await ctx.service.callTool("complete_handoff", {
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("b") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("b"),
-      lease_id: claimB.lease_id,
       handoff_summary: handoff(),
     });
     await ctx.manage("request_revision", id("a"), { feedback: "Need extra test coverage" });
@@ -365,7 +319,7 @@ describe("LocalService state persistence", () => {
 
     await ctx.manage("approve_plan", id("c"));
     await ctx.service.setTaskDependencies(id("c"), { depends_on: [] });
-    await ctx.service.callTool("claim_task", { task_id: id("c") });
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("c") });
     await expect(ctx.service.cancelTask(id("c"))).rejects.toMatchObject({ code: "task_locked" });
 
     // Cancel task b (NEEDS_REVIEW, no dependents)
@@ -539,7 +493,7 @@ describe("LocalService state persistence", () => {
     ).resolves.toMatchObject({ section: "F#", content: "## F# ###  \nMore details." });
   });
 
-  it("supports outline_only and section extraction in get_document and compact delta handoffs in claim_task", async () => {
+  it("supports outline_only and section extraction in get_document and compact delta handoffs in get_project_context", async () => {
     const markdown = [
       "# Architecture",
       "",
@@ -597,14 +551,14 @@ describe("LocalService state persistence", () => {
       ctx.service.callTool("get_document", { slug: "arch-doc", section: "Missing" }),
     ).rejects.toMatchObject({ code: "not_found" });
 
-    // Compact delta handoffs in claim_task vs full default + on-demand lookup via get_project_context
+    // Compact delta handoffs vs full + on-demand lookup via get_project_context
     const { id } = await ctx.draft([plan("dep"), plan("main", { depends_on: ["dep"] })]);
     await ctx.manage("approve_plan", id("dep"));
     await ctx.manage("approve_plan", id("main"));
-    const depClaim = await ctx.service.callTool("claim_task", { task_id: id("dep") });
-    await ctx.service.callTool("complete_handoff", {
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("dep") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
       task_id: id("dep"),
-      lease_id: depClaim.lease_id,
       handoff_summary: handoff({
         files_modified: ["src/auth.ts"],
         key_decisions: ["Use JWT"],
@@ -614,41 +568,25 @@ describe("LocalService state persistence", () => {
     });
     await ctx.manage("approve", id("dep"));
 
-    const compactClaim = await ctx.service.callTool("claim_task", {
-      task_id: id("main"),
-      compact: true,
-    });
-    expect(compactClaim.dependencies).toHaveLength(1);
-    expect(compactClaim.dependencies[0]?.handoff_summary).toBeUndefined();
-    expect(compactClaim.dependencies[0]?.compact_handoff).toEqual({
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("main") });
+    const compactCtx = await ctx.service.callTool("get_project_context", { task_id: id("main") });
+    expect(compactCtx.recent_handoffs).toHaveLength(1);
+    expect(compactCtx.recent_handoffs?.[0]?.handoff_summary).toBeUndefined();
+    expect(compactCtx.recent_handoffs?.[0]?.compact_handoff).toEqual({
       files_modified: ["src/auth.ts"],
       key_decisions: ["Use JWT"],
       notes_for_next_agent: "Auth middleware ready.",
     });
 
-    // On-demand full lookup via get_project_context with compact: false and active lease_id
+    // On-demand full lookup via get_project_context with compact: false
     const fullCtx = await ctx.service.callTool("get_project_context", {
-      lease_id: compactClaim.lease_id,
+      task_id: id("main"),
       compact: false,
     });
     expect(fullCtx.recent_handoffs?.[0]?.handoff_summary).toMatchObject({
       git_branch: "feat/local",
       verification_command: "pnpm test: 5 passed, 0 failed",
     });
-
-    // Explicit compact: false returns full handoff_summary
-    await ctx.service.callTool("release_task", {
-      task_id: id("main"),
-      lease_id: compactClaim.lease_id,
-    });
-    const fullClaim = await ctx.service.callTool("claim_task", {
-      task_id: id("main"),
-      compact: false,
-    });
-    expect(fullClaim.dependencies[0]?.handoff_summary).toMatchObject({
-      git_branch: "feat/local",
-      verification_command: "pnpm test: 5 passed, 0 failed",
-    });
-    expect(fullClaim.dependencies[0]?.compact_handoff).toBeUndefined();
+    expect(fullCtx.recent_handoffs?.[0]?.compact_handoff).toBeUndefined();
   });
 });

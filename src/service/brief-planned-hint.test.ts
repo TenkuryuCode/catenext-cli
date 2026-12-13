@@ -23,7 +23,7 @@ it("C6 emits one planned-overlap hint when only plannedScopeOverlaps is present"
   });
   const planned = hints.filter((h) => h.startsWith("Planned scope_files overlap"));
   expect(planned).toHaveLength(1);
-  expect(planned[0]).toContain("catenext worktree status --planned");
+  expect(planned[0]).toContain("keep one owner per file");
   expect(hints.some((h) => h.startsWith("Parallel scope_files overlap"))).toBe(false);
 });
 

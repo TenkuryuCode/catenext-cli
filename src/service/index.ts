@@ -10,7 +10,6 @@ import type {
   UpdateEpicInput,
   UpdateTaskInput,
 } from "@catenext/shared";
-import { IdSchema } from "@catenext/shared";
 import type { z } from "zod";
 import type { ApprovalAction } from "../core/approval-policy.js";
 import { ConfigError, readConfig } from "../core/config.js";
@@ -23,21 +22,9 @@ import {
   type ReadTaskEventsOptions,
   type TaskEventRecord,
 } from "../db/task-events.js";
-import { type EpicRun, epicRunAction, previewRun, readRun, saveRun } from "../epic-run/index.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
-import {
-  type ApprovalCardHeader,
-  formatTestScopedCard,
-  resolveTestScopedArgv,
-  runTestScoped,
-  type TestScopedResult,
-  type TestScopedRunner,
-} from "../review/test-scoped.js";
-import { resolveRepoDefaultBranch } from "../review/workflow.js";
-import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { approvalSnapshot, type PendingApprovalCard } from "./brief.js";
 import { callServiceTool } from "./call-tool.js";
-import { claimWithWorktree } from "./claim-worktree.js";
 import { ensureSeed } from "./context.js";
 import {
   archiveDoneEpics,
@@ -78,22 +65,6 @@ export type {
 } from "./epic.js";
 export type { ReadTaskEventsOptions, TaskEventRecord };
 export { LocalServiceError };
-
-export interface ReviewTestScopedOptions {
-  sha?: string;
-  base?: string;
-  cmd?: readonly string[];
-  setup?: boolean;
-  timeoutS?: number;
-  keep?: boolean;
-  runner?: TestScopedRunner;
-}
-
-export interface ReviewTestScopedReport {
-  card: ApprovalCardHeader;
-  result: TestScopedResult;
-  approval_card: string[];
-}
 
 /** Shared local orchestration boundary for standalone CLI and MCP processes. */
 export class LocalService {
@@ -156,85 +127,6 @@ export class LocalService {
         this.resolveRuntime(),
       ).approvalPreview(taskId, action),
     );
-  }
-
-  /**
-   * Orchestrator / human host: run `test_scoped` on the task's handoff SHA in a clean detached
-   * worktree (outside SQLite locks) and format the `APPROVAL NEEDED` card with SHA, diff, and
-   * test summary. Never approves or mutates task state.
-   */
-  async reviewTestScoped(
-    taskId: string,
-    opts: ReviewTestScopedOptions = {},
-  ): Promise<ReviewTestScopedReport> {
-    if (this.caller !== "human")
-      fail("human_approval_required", "test_scoped preview requires a trusted local host.");
-    if (!IdSchema.safeParse(taskId).success)
-      fail("invalid_input", "task_id harus UUID task yang valid.");
-    const loaded = await this.store.read(this.config.project_id, (project, db) => {
-      const task =
-        project.tasks.find((t) => t.id === taskId) ??
-        fail("not_found", "Task tidak ditemukan di proyek ini.");
-      if (task.archived_at) fail("already_archived", "Restore epic before reviewing task.");
-      if (!task.handoff) {
-        fail("invalid_transition", "Task belum memiliki handoff untuk menjalankan test_scoped.");
-      }
-      const sha = task.review?.ref.head_sha ?? task.handoff.last_commit_hash;
-      if (opts.sha !== undefined && opts.sha !== sha) {
-        fail("stale_commit", "SHA handoff sudah berubah; muat ulang kartu review terbaru.");
-      }
-      const baseBranch =
-        opts.base ??
-        task.review?.ref.base_branch ??
-        task.handoff.pull_request?.base_branch ??
-        task.branch?.base_branch ??
-        resolveRepoDefaultBranch(this.repoRoot);
-      const snapshot =
-        task.status === "NEEDS_REVIEW"
-          ? approvalSnapshot(db, this.config.project_id, task, "approve")
-          : undefined;
-      const card: ApprovalCardHeader = {
-        task_id: task.id,
-        title: task.title,
-        status: task.status,
-        ...(snapshot ? { snapshot } : {}),
-        branch: task.handoff.git_branch,
-        verification_command: task.handoff.verification_command,
-      };
-      return {
-        card,
-        sha,
-        baseBranch,
-        handoffFiles: [...task.handoff.files_modified],
-        ...(task.scope_files ? { scopeFiles: [...task.scope_files] } : {}),
-      };
-    });
-    const argv = resolveTestScopedArgv(this.config, opts.cmd);
-    if (!argv?.length) {
-      fail(
-        "invalid_input",
-        "Perintah test_scoped tidak ditemukan: isi project_context.commands.test_scoped atau pakai --cmd.",
-      );
-    }
-    const result = await runTestScoped({
-      repoRoot: this.repoRoot,
-      sha: loaded.sha,
-      baseBranch: loaded.baseBranch,
-      argv,
-      handoffFiles: loaded.handoffFiles,
-      ...(loaded.scopeFiles ? { scopeFiles: loaded.scopeFiles } : {}),
-      taskId,
-      config: this.config,
-      ...(opts.setup !== undefined ? { setup: opts.setup } : {}),
-      ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
-      ...(opts.keep !== undefined ? { keep: opts.keep } : {}),
-      ...(opts.runner ? { runner: opts.runner } : {}),
-    });
-    return {
-      card: loaded.card,
-      result,
-      approval_card: formatTestScopedCard(loaded.card, result),
-    };
   }
 
   /**
@@ -407,7 +299,7 @@ export class LocalService {
       fail("invalid_input", "Feedback revisi minimal 5 karakter.");
     }
     const existed = existsSync(this.stateFile);
-    const { outcome, approval } = await this.store.transaction(
+    const outcome = await this.store.transaction(
       freshConfig.project_id,
       freshConfig.repo_name,
       async (project, dirty, db, afterSave) => {
@@ -433,97 +325,11 @@ export class LocalService {
         const events = wf.drainEvents();
         if (events.length > 0)
           afterSave((txDb) => insertTaskEvents(txDb, freshConfig.project_id, events));
-        const approval = wf.drainEpicApproval();
-        if (approval) afterSave(approval.apply);
-        return { outcome, approval };
+        return outcome;
       },
     );
     await ensurePrivateStateFile(existed, this.stateFile);
-    const message =
-      approval && (await cleanupAfterEpicApproval(this.repoRoot, freshConfig, approval));
-    return message ? { ...outcome, message } : outcome;
-  }
-
-  /** Local trusted-host boundary. Deliberately not registered as an MCP tool. */
-  async epicRun(epic: string, raw: z.input<typeof epicRunAction>) {
-    if (this.caller !== "human")
-      fail("human_approval_required", "Epic runs require a trusted local host.");
-    const parsed = epicRunAction.safeParse(raw);
-    if (!IdSchema.safeParse(epic).success || !parsed.success)
-      fail("invalid_input", "Invalid epic run input.");
-    const options = parsed.data;
-    if (
-      (options.action === "preview" || options.action === "start") &&
-      scrubText(options.check) !== options.check
-    ) {
-      fail("invalid_input", "Verification command must not contain credentials.");
-    }
-    if (options.action === "review") options.feedback = scrubText(options.feedback);
-    if (options.action === "pause") options.reason = scrubText(options.reason);
-    const projectId = this.config.project_id;
-    if (options.action === "preview") {
-      return this.store.read(projectId, (project, db) =>
-        previewRun(this.repoRoot, this.config, project, db, epic, options),
-      );
-    }
-    return this.store.transaction(
-      projectId,
-      this.config.repo_name,
-      (project, dirty, db, afterSave) => {
-        const tools = new LocalWorkflow(
-          project,
-          this.config,
-          this.repoRoot,
-          db,
-          Date.now(),
-          dirty,
-          this.caller,
-        );
-        let run = readRun(db, projectId, epic);
-        if (run && run.plan.repo !== this.config.repo_name)
-          fail("wrong_repo", "Run belongs to another repo.");
-        const persist = (state: EpicRun) => {
-          const events = tools.drainEvents();
-          afterSave((tx) => {
-            saveRun(tx, projectId, state);
-            insertTaskEvents(tx, projectId, events);
-          });
-        };
-        if (options.action === "start") {
-          if (run) {
-            if (
-              run.snapshot === options.snapshot &&
-              run.plan.base === options.base &&
-              run.plan.check === options.check &&
-              run.status !== "CLOSED"
-            )
-              return tools.runView(run);
-            fail(
-              "run_state",
-              "Epic already has a local run. Start a new epic for a new authorization.",
-            );
-          }
-          if (
-            db
-              .prepare("SELECT 1 FROM epic_runs WHERE project_id = ? AND repo = ? AND closed = 0")
-              .get(projectId, this.config.repo_name)
-          ) {
-            fail("run_state", "Close the existing local run before starting another in this repo.");
-          }
-          const preview = previewRun(this.repoRoot, this.config, project, db, epic, options);
-          if (options.snapshot !== preview.snapshot)
-            fail("stale_approval", "Plan changed since preview. Request fresh confirmation.");
-          run = tools.startRun(preview.plan, preview.snapshot);
-          persist(run);
-          return tools.runView(run);
-        }
-        if (!run) fail("not_found", "No local run for this epic.");
-        const before = JSON.stringify(run);
-        tools.advanceRun(run, options);
-        if (before !== JSON.stringify(run)) persist(run);
-        return tools.runView(run);
-      },
-    );
+    return outcome;
   }
 
   /** Seed default personas/docs/permissions once (idempotent). */
@@ -620,20 +426,9 @@ export class LocalService {
     name: K,
     input: unknown,
     local?: {
-      beforeClaim?: K extends "claim_task" ? () => Promise<void> : never;
       approvalSnapshot?: K extends "manage_task" ? string : never;
     },
   ): Promise<McpToolOutput<K>> {
-    if (name === "claim_task") {
-      const out = await claimWithWorktree(
-        this.ctx,
-        input,
-        local?.beforeClaim,
-        (next, beforeClaim, epicClaim) =>
-          callServiceTool(this.ctx, "claim_task", next, { beforeClaim, epicClaim }),
-      );
-      return out as McpToolOutput<K>;
-    }
     return callServiceTool(this.ctx, name, input, local);
   }
 }

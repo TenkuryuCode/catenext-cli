@@ -3,7 +3,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LocalServiceError } from "../core/errors.js";
-import type { LocalProject, LocalTask } from "../core/state.js";
+import type { LocalProject } from "../core/state.js";
 import {
   assertConsistentProject,
   emptyExtendedProject,
@@ -41,10 +41,8 @@ import {
   loadProject,
   loadProjectState,
   loadSessionBriefSlice,
-  loadTask,
   type SessionBriefSlice,
   saveProjectDiff,
-  saveTask,
 } from "./project-codec.js";
 import { SCHEMA_VERSION } from "./schema.js";
 import {
@@ -307,67 +305,6 @@ export class LocalStore {
    */
   async writeRaw<T>(run: (db: DatabaseSync, file: string) => Promise<T> | T): Promise<T> {
     return await this.withPreparedWriteLock(run);
-  }
-
-  /**
-   * Targeted single-task transaction using `loadTask` + `saveTask` instead of hydrating all tables.
-   * Safe for mutations that only affect one existing task and append-only audit/run records.
-   */
-  async taskTransaction<T>(
-    projectId: string,
-    repo: string,
-    taskId: string,
-    run: (
-      task: LocalTask,
-      dirty: () => void,
-      db: DatabaseSync,
-      afterSave: (hook: (db: DatabaseSync) => void) => void,
-    ) => Promise<T> | T,
-  ): Promise<T> {
-    return await this.withPreparedWriteLock(async (db, file) => {
-      const task = loadTask(db, projectId, taskId);
-      if (!task) {
-        throw new LocalServiceError("not_found", "Task tidak ditemukan di proyek ini.");
-      }
-      if (!isTaskConsistent(task)) {
-        throw new LocalServiceError(
-          "corrupt_state",
-          "Catenext SQLite state failed consistency checks. Restore from backup.",
-        );
-      }
-
-      let changed = false;
-      const hooks: Array<(db: DatabaseSync) => void> = [];
-      const result = await run(
-        task,
-        () => {
-          changed = true;
-        },
-        db,
-        (hook) => {
-          hooks.push(hook);
-        },
-      );
-      if (changed || hooks.length > 0) {
-        if (changed && !isTaskConsistent(task)) {
-          throw new LocalServiceError(
-            "corrupt_state",
-            "Refusing to write inconsistent project state.",
-          );
-        }
-        runSqlTransaction(db, () => {
-          if (changed) {
-            db.prepare(
-              "INSERT INTO project_repos (project_id, repo) VALUES (?, ?) ON CONFLICT(project_id, repo) DO NOTHING",
-            ).run(projectId, repo);
-            saveTask(db, projectId, task);
-          }
-          for (const hook of hooks) hook(db);
-        });
-        ensureDatabasePermissions(file);
-      }
-      return result;
-    });
   }
 }
 

@@ -26,47 +26,14 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     category: "glossary",
     summary: "Wadah besar yang mengelompokkan beberapa task untuk satu fitur atau tujuan.",
     explanation:
-      "Epic adalah unit perencanaan tingkat atas di Catenext yang berisi kumpulan task saling terkait. Dalam mode isolasi epic, satu epic punya branch integrasi khusus (`catenext/epic/<epic>/integration`) tempat hasil setiap task digabungkan setelah disetujui manusia.",
+      "Epic adalah unit perencanaan tingkat atas di Catenext yang berisi kumpulan task saling terkait. Hasil setiap task dicatat sebagai branch dan SHA; landing ke default branch tetap butuh permintaan manusia terpisah.",
     steps: [
       'Buat epic baru: `catenext epic create --title "..." --description "..."`',
       "Lihat daftar & progres epic: `catenext board`",
       "Arsipkan epic yang semua task-nya sudah DONE/CANCELLED: `catenext epic archive <epic_id>`",
-      "Hapus epic kosong (tanpa task & tanpa riwayat run): `catenext epic delete <epic_id>`",
+      "Hapus epic kosong (tanpa task): `catenext epic delete <epic_id>`",
     ],
-    related: ["isolation", "worktree", "epic_run"],
-  },
-  {
-    key: "worktree",
-    title: "Worktree",
-    category: "glossary",
-    aliases: ["git_worktree"],
-    summary:
-      "Direktori kerja Git terpisah agar agen bisa mengedit kode tanpa bentrok dengan checkout utama.",
-    explanation:
-      "Git worktree memungkinkan beberapa branch di-checkout bersamaan di folder berbeda dengan satu riwayat `.git` yang sama. Catenext memakai worktree agar worker (subagent) bekerja aman tanpa mengubah branch utama (`main`) atau mengganggu sesi kerja lain.",
-    steps: [
-      "Claim task sambil membuat worktree baru (task mode): `catenext claim <task_id> --as <alias> --create-worktree --json`",
-      "Masuk ke `worktree.worktree_path` dari output claim sebelum mengedit atau menjalankan tes.",
-      "Lihat worktree aktif atau yatim: `catenext worktree list`",
-      "Bersihkan worktree yang sudah selesai: `catenext worktree prune`",
-    ],
-    related: ["isolation", "lease", "handoff"],
-  },
-  {
-    key: "lease",
-    title: "Lease",
-    category: "glossary",
-    aliases: ["lease_id", "release", "force_release"],
-    summary: "Kunci kepemilikan sementara (berbatas waktu) saat worker mengerjakan sebuah task.",
-    explanation:
-      "Lease adalah token pengunci (`lease_id`) dengan masa berlaku (`expires_at`) yang diberikan saat `catenext claim`. Tujuannya mencegah dua agen mengerjakan task yang sama sekaligus dan memastikan hanya pemegang lease sah yang bisa melakukan handoff (`catenext done`).",
-    steps: [
-      "Dapatkan `lease_id` saat claim: `catenext claim <task_id> --as <alias> --json`",
-      'Sertakan `--lease <lease_id>` saat menyerahkan hasil: `catenext done <task_id> --lease <lease_id> --notes "..." --verify "..."`',
-      "Jika sesi terhenti dan lease kedaluwarsa, orchestrator/manusia dapat melepasnya: `catenext release <task_id> --stale`",
-      "Untuk memaksa lepas lease aktif tanpa menunggu kedaluwarsa (orchestrator/manusia): `catenext release <task_id> --force`",
-    ],
-    related: ["worktree", "handoff", "lease_expired", "not_lock_holder"],
+    related: ["isolation"],
   },
   {
     key: "snapshot",
@@ -88,15 +55,16 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     key: "handoff",
     title: "Handoff",
     category: "glossary",
-    summary: "Penyerahan hasil kerja worker dari `IN_PROGRESS` ke `NEEDS_REVIEW` untuk diperiksa.",
+    summary:
+      "Laporan hasil subagent (branch, SHA, file, bukti verifikasi) yang dicatat orchestrator.",
     explanation:
-      "Handoff adalah momen saat worker menyelesaikan implementasi, menjalankan verifikasi (`verify_command`), melakukan commit di branch task, lalu menjalankan `catenext done`. Status task berubah menjadi `NEEDS_REVIEW`, lease dilepas, dan commit SHA beserta bukti verifikasi siap direview manusia/orchestrator.",
+      "Subagent tidak memanggil Catenext. Ia membalas orchestrator dengan blok REPORT (BRANCH, SHA, FILES, VERIFY, NOTES). Orchestrator memeriksa SHA dan bukti verifikasi, lalu mencatatnya lewat `catenext task record`; status task berubah menjadi `NEEDS_REVIEW` dan menunggu persetujuan manusia.",
     steps: [
-      "Jalankan tes/verifikasi di worktree dan commit perubahan dengan conventional commit.",
-      'Jalankan handoff: `catenext done <task_id> --lease <lease_id> --notes "ringkasan" --verify "hasil tes" --json`',
-      "Orchestrator memeriksa hasil dan menampilkan kartu persetujuan manusia (`NEEDS_REVIEW -> DONE`).",
+      "Kirim brief: `catenext task brief <task_id>` ke subagent setelah `catenext task start <task_id>`.",
+      'Catat laporan: `catenext task record <task_id> --commit <sha> --branch <branch> --verify "pnpm test: 42 passed" --notes "ringkasan"`',
+      "Tampilkan kartu APPROVAL NEEDED dari `catenext brief` ke manusia.",
     ],
-    related: ["lease", "needs_review", "snapshot", "done"],
+    related: ["needs_review", "snapshot", "done"],
   },
   {
     key: "draft",
@@ -104,13 +72,13 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     category: "glossary",
     summary: "Status awal task baru yang masih berupa rancangan dan menunggu persetujuan manusia.",
     explanation:
-      "Task berstatus `DRAFT` baru dibuat oleh perencana/orchestrator dan belum boleh di-claim atau dikerjakan oleh worker. Perubahan dari `DRAFT` ke `TODO` adalah gerbang persetujuan manusia (Human Gate).",
+      "Task berstatus `DRAFT` baru dibuat oleh perencana/orchestrator dan belum boleh didelegasikan ke subagent. Perubahan dari `DRAFT` ke `TODO` adalah gerbang persetujuan manusia (Human Gate).",
     steps: [
       "Periksa detail task draft lewat `catenext board --status DRAFT` atau `catenext brief --json`.",
       "Setelah manusia menyetujui (`1` / `approve`), jalankan: `catenext task approve <id> --if-snapshot <snapshot> --json`",
-      "Setelah berstatus `TODO` (dan dependensi terpenuhi), worker boleh menjalankan `catenext claim`.",
+      "Setelah berstatus `TODO` (dan dependensi terpenuhi), orchestrator boleh mendelegasikannya: `catenext task start <id>`.",
     ],
-    related: ["todo", "snapshot", "approval", "task_not_claimable"],
+    related: ["todo", "snapshot", "approval"],
   },
   {
     key: "needs_review",
@@ -119,7 +87,7 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     summary:
       "Status task setelah worker melakukan handoff dan menunggu review/persetujuan manusia.",
     explanation:
-      "`NEEDS_REVIEW` menandakan worker sudah menjalankan `catenext done` dengan commit dan catatan verifikasi. Task pada status ini menunggu pemeriksaan akhir dan persetujuan eksplisit manusia untuk menjadi `DONE`, atau dikembalikan lewat `catenext revise` jika perlu perbaikan.",
+      "`NEEDS_REVIEW` menandakan orchestrator sudah mencatat laporan subagent (`catenext task record`) dengan commit dan bukti verifikasi. Task pada status ini menunggu pemeriksaan akhir dan persetujuan eksplisit manusia untuk menjadi `DONE`, atau dikembalikan lewat `catenext revise` jika perlu perbaikan.",
     steps: [
       "Lihat task yang menunggu review: `catenext board --status NEEDS_REVIEW`",
       "Setujui setelah konfirmasi manusia: `catenext review approve <id> --if-snapshot <snapshot> --json`",
@@ -129,48 +97,62 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
   },
   {
     key: "isolation",
-    title: "Isolation Mode (task vs epic vs inplace)",
+    title: "Isolation (host-managed)",
     category: "glossary",
     aliases: ["isolation_mode"],
     summary:
-      "Strategi isolasi Git di `.catenext/config.yaml`: per-task (`task`), per-epic (`epic`), atau di checkout root (`inplace`).",
+      "Isolasi Git diurus host (worktree IDE atau checkout aktif); Catenext tidak membuat worktree.",
     explanation:
-      "Catenext mendukung tiga mode isolasi: (1) `task` (default/legacy), di mana tiap task paralel memakai worktree/branch sendiri (`--create-worktree`); (2) `epic`, di mana satu epic berbagi satu worktree dan branch integrasi (`catenext/epic/<epic>/integration`) sehingga satu coding task dikerjakan berurutan lalu diintegrasikan saat `review approve`; (3) `inplace`, di mana worker bekerja langsung di checkout root pada branch saat ini secara berurutan (1 coding task per repo) tanpa membuat worktree.",
+      "Sejak v1 Catenext tidak lagi mengelola worktree, lease, atau branch integrasi epic. Orchestrator memilih tempat kerja subagent (checkout aktif atau worktree dari IDE seperti Claude Code `isolation: worktree`), lalu mencatat branch dan SHA hasil kerja lewat `catenext task record`. Kunci `isolation` lama di `.catenext/config.yaml` diabaikan.",
     steps: [
-      "Cek mode isolasi proyek lewat `catenext brief --json` atau `.catenext/config.yaml`.",
-      "Mode `task`: claim memakai `catenext claim <id> --as <alias> --create-worktree --json`.",
-      "Mode `epic`: claim tanpa flag worktree (`catenext claim <id> --as <alias> --json`); Catenext mengelola checkout epic otomatis.",
-      "Mode `inplace`: claim tanpa flag worktree (`catenext claim <id> --as <alias> --json`); worker bekerja berurutan di checkout root.",
+      "Kerja paralel: pakai isolasi worktree dari IDE, satu pemilik per file per gelombang.",
+      "Kerja berurutan: subagent bekerja di checkout aktif pada branch yang diberikan orchestrator.",
     ],
-    related: ["epic", "worktree", "integration_conflict"],
+    related: ["orchestrator", "handoff"],
+  },
+  {
+    key: "delegation",
+    title: "Delegation (task start → brief → record)",
+    category: "glossary",
+    aliases: ["delegate", "worktree", "lease", "claim"],
+    summary:
+      "Orchestrator menandai task IN_PROGRESS (`task start`), mengirim brief ke subagent, lalu mencatat REPORT-nya (`task record`).",
+    explanation:
+      "Hanya orchestrator yang memanggil Catenext. `catenext task start <id>` mencatat persona dan repo yang mengerjakan task; `catenext task brief <id>` menyusun paket eksekusi lengkap untuk subagent; `catenext task record <id>` menyimpan branch, SHA, dan VERIFY dari REPORT subagent (task -> NEEDS_REVIEW). Tidak ada lease, claim, atau worktree yang dikelola Catenext; worktree (bila ada) milik host/IDE.",
+    steps: [
+      "Mulai: `catenext task start <id> --as <alias>` lalu kirim `catenext task brief <id>` apa adanya.",
+      'Selesai: `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`.',
+      'Batal atau terhambat: `catenext task reset <id>` atau `catenext task block <id> --category <c> --reason "..."`.',
+    ],
+    related: ["isolation", "handoff", "in_progress"],
   },
   {
     key: "todo",
     title: "TODO (Status Task)",
     category: "glossary",
     summary:
-      "Status task yang sudah disetujui manusia dan siap di-claim jika dependensinya selesai.",
+      "Status task yang sudah disetujui manusia dan siap didelegasikan jika dependensinya selesai.",
     explanation:
-      "Task berstatus `TODO` telah melewati persetujuan rencana (`DRAFT -> TODO`). Jika semua task pendahulunya (`dependencies`) sudah `DONE`, task ini siap diambil worker lewat `catenext next` atau `catenext claim`.",
+      "Task berstatus `TODO` telah melewati persetujuan rencana (`DRAFT -> TODO`). Jika semua task pendahulunya (`dependencies`) sudah `DONE`, task ini siap didelegasikan orchestrator.",
     steps: [
-      "Cari task siap kerja: `catenext next --as <alias>`",
-      "Ambil task: `catenext claim <task_id> --as <alias> --create-worktree --json`",
+      "Lihat task siap kerja: `catenext brief` (baris `ready`).",
+      "Delegasikan: `catenext task start <task_id>`, lalu kirim `catenext task brief <task_id>` ke subagent.",
     ],
     related: ["draft", "in_progress", "dependencies_pending"],
   },
   {
     key: "in_progress",
-    title: "IN_PROGRESS (Status Task)",
+    title: "IN_PROGRESS",
     category: "glossary",
-    summary: "Status task yang sedang dikerjakan oleh worker dengan lease aktif.",
+    summary: "Task sedang didelegasikan orchestrator ke subagent.",
     explanation:
-      "Task berstatus `IN_PROGRESS` menandakan seorang worker telah melakukan `claim` dan memegang `lease_id` aktif. Task lain tidak bisa meng-claim task ini sampai selesai (`done`), dibatalkan (`block`/`release`), atau lease-nya kedaluwarsa.",
+      "`IN_PROGRESS` berarti orchestrator sudah menjalankan `catenext task start` dan mengirim brief ke subagent. Tidak ada lease atau batas waktu: task tetap di sini sampai orchestrator mencatat laporan (`task record`), menandai hambatan (`task block`), atau membatalkan delegasi (`task reset`).",
     steps: [
-      "Kerjakan kode di `worktree_path` yang diberikan saat claim.",
-      'Jika selesai & terverifikasi: `catenext done <task_id> --lease <lease_id> --notes "..." --verify "..."`',
-      'Jika terhambat: `catenext block <task_id> --lease <lease_id> --reason "..."`',
+      'Laporan masuk: `catenext task record <task_id> --commit <sha> --branch <branch> --verify "..." --notes "..."`',
+      'Subagent terhambat: `catenext task block <task_id> --category <c> --reason "..."`',
+      "Batalkan delegasi: `catenext task reset <task_id>`",
     ],
-    related: ["lease", "handoff", "blocked"],
+    related: ["handoff", "blocked"],
   },
   {
     key: "done",
@@ -194,7 +176,7 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     explanation:
       "Worker memindahkan task ke `BLOCKED` lewat `catenext block` ketika tidak bisa melanjutkan (misalnya butuh akses eksternal, spesifikasi kurang jelas, atau bug di dependensi). Lease aktif dilepas saat task diblokir.",
     steps: [
-      'Worker melaporkan hambatan: `catenext block <task_id> --lease <lease_id> --reason "..."`',
+      'Subagent membalas ASK; orchestrator mencatat: `catenext task block <task_id> --category <c> --reason "..."`',
       "Setelah hambatan teratasi, orchestrator/manusia membuka kembali task agar kembali ke `TODO`.",
     ],
     related: ["in_progress", "todo"],
@@ -222,9 +204,9 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     steps: [
       "Lihat daftar persona terdaftar: `catenext persona list`",
       "Cek kepemilikan folder terhadap persona: `catenext validate`",
-      "Claim task sesuai alias persona: `catenext next --as dx`",
+      "Delegasikan task ke persona: `catenext task start <task_id> --as dx`",
     ],
-    related: ["orchestrator", "persona_mismatch", "persona_not_found"],
+    related: ["orchestrator", "persona_not_found"],
   },
   {
     key: "orchestrator",
@@ -252,7 +234,7 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
       "Tentukan target file dulu lewat pencarian kode/graph sebelum membuat task.",
       "Atur saat membuat/mengubah task: `catenext task create ... --scope-files path/a,path/b`",
     ],
-    related: ["verify_command", "run_scope"],
+    related: ["verify_command"],
   },
   {
     key: "verify_command",
@@ -260,10 +242,10 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
     category: "glossary",
     summary: "Perintah pengujian/pengecekan wajib yang dijalankan worker sebelum handoff.",
     explanation:
-      "`verify_command` mendefinisikan perintah konkret (misalnya `pnpm --filter catenext test` atau tes terfokus) yang harus lulus setelah perubahan terakhir sebelum worker memanggil `catenext done`.",
+      "`verify_command` mendefinisikan perintah konkret (misalnya `pnpm --filter catenext test` atau tes terfokus) yang harus lulus setelah perubahan terakhir sebelum subagent mengirim REPORT.",
     steps: [
-      "Jalankan perintah di `verify_command` di dalam worktree task.",
-      'Catat ringkasan hasilnya pada flag `--verify "..."` saat `catenext done`.',
+      "Subagent menjalankan `verify_command` di checkout kerjanya.",
+      'Orchestrator mencatat ringkasan hasilnya pada `--verify "..."` saat `catenext task record`.',
     ],
     related: ["handoff", "scope_files"],
   },
@@ -297,21 +279,6 @@ const GLOSSARY_ENTRIES: ExplainEntry[] = [
       "Jalankan `task approve` atau `review approve` hanya setelah jawaban eksplisit manusia.",
     ],
     related: ["snapshot", "human_approval_required", "chat_approval_disabled"],
-  },
-  {
-    key: "epic_run",
-    title: "epic run",
-    category: "glossary",
-    aliases: ["epic-run"],
-    summary:
-      "Eksekusi terpadu lokal untuk menjalankan 2–3 task ber-scope terpisah dalam satu epic.",
-    explanation:
-      "`catenext epic run` mengotomatiskan eksekusi rencana kecil (2–3 task dengan `scope_files` yang tidak saling bertumpuk), memantau batas risiko, memverifikasi review, dan menjaga konsistensi worktree integrasi.",
-    steps: [
-      "Mulai atau lanjutkan run: `catenext epic run start <epic_id>` / `catenext epic run resume <epic_id>`",
-      "Pantau status run: `catenext epic run status <epic_id>`",
-    ],
-    related: ["epic", "run_plan", "run_paused", "run_scope"],
   },
   {
     key: "mcp",
@@ -380,9 +347,9 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     steps: [
       "Cek status task saat ini: `catenext board --task <task_id>`.",
       "Untuk `DRAFT -> TODO`, gunakan `catenext task approve`. Untuk `NEEDS_REVIEW -> DONE`, gunakan `catenext review approve`.",
-      "Jika task masih `IN_PROGRESS`, worker harus menjalankan `catenext done` terlebih dahulu.",
+      "Jika task masih `IN_PROGRESS`, catat laporan subagent dulu: `catenext task record`.",
     ],
-    related: ["draft", "needs_review", "task_not_claimable"],
+    related: ["draft", "needs_review"],
   },
   {
     key: "human_approval_required",
@@ -439,55 +406,6 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     related: ["elicitation_unsupported", "approval"],
   },
   {
-    key: "verify_command_unapproved",
-    title: "verify_command_unapproved",
-    category: "error",
-    summary: "`verify_command` belum disetujui manusia dalam bentuknya saat ini.",
-    explanation:
-      "Runner task hanya menjalankan `verify_command` yang sudah disetujui. Perintah ini diubah setelah `approve_plan` terakhir, atau task belum pernah disetujui, sehingga tidak ada langkah yang dijalankan.",
-    steps: [
-      "Kembalikan task ke DRAFT lewat `manage_task` (`return_to_draft`), lalu minta manusia meninjau dan menyetujui rencana lagi.",
-      "Atau kembalikan `verify_command` ke isi yang sudah disetujui sebelum meminta persetujuan baru.",
-    ],
-    related: ["draft", "approval", "verify_command_unsupported"],
-  },
-  {
-    key: "verify_command_unsupported",
-    title: "verify_command_unsupported",
-    category: "error",
-    summary: "`verify_command` memakai sintaks shell yang tidak didukung runner.",
-    explanation:
-      "Runner menjalankan perintah tanpa shell. Yang didukung hanya perintah biasa yang digabung dengan `&&`, tanda kutip, dan `cd <dir>` relatif. Pipe, `;`, `||`, redirect, substitusi, glob tanpa kutip, dan variabel ditolak sebelum ada langkah yang dijalankan.",
-    steps: [
-      "Tulis ulang `verify_command` sebagai perintah sederhana yang digabung `&&`, atau pindahkan logika shell ke script di repo.",
-      "Minta persetujuan manusia lagi setelah `verify_command` diubah.",
-    ],
-    related: ["verify_command_unapproved"],
-  },
-  {
-    key: "aborted",
-    title: "aborted",
-    category: "error",
-    summary: "Run task dihentikan sebelum selesai.",
-    explanation:
-      "Langkah yang sedang berjalan dihentikan beserta proses anaknya. Langkah yang sudah lulus tetap tersimpan.",
-    steps: ["Lanjutkan run yang sama dengan `--resume`."],
-    related: ["verify_command_unapproved"],
-  },
-  {
-    key: "run_failed",
-    title: "run_failed",
-    category: "error",
-    summary: "`catenext run --json` berhenti karena kesalahan tak terduga.",
-    explanation:
-      "Kesalahan terjadi di luar langkah pemeriksaan, misalnya saat membaca file atau menjalankan Git. Ini bukan hasil FAIL dari sebuah langkah.",
-    steps: [
-      "Baca `error.message`, lalu jalankan `catenext doctor` bila penyebabnya belum jelas.",
-      "Lanjutkan run dengan `--resume` setelah penyebabnya diperbaiki.",
-    ],
-    related: ["aborted"],
-  },
-  {
     key: "snapshot_changed",
     title: "snapshot_changed",
     category: "error",
@@ -500,33 +418,20 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Ambil snapshot terbaru: `catenext board --task <task_id> --json` atau `catenext brief --json`.",
       "Tampilkan kartu terbaru kepada manusia dan minta persetujuan ulang sebelum menjalankan approve lagi.",
     ],
-    related: ["snapshot", "stale_approval"],
-  },
-  {
-    key: "stale_approval",
-    title: "stale_approval",
-    category: "error",
-    summary: "Persetujuan sudah usang karena state atau versi rencana berubah sebelum dieksekusi.",
-    explanation:
-      "Data yang menjadi dasar persetujuan sebelumnya sudah tidak mutakhir lagi (misalnya task diubah atau direvisi).",
-    steps: [
-      "Periksa kondisi task/run terbaru dengan `catenext board` atau `catenext epic run status <epic_id>`.",
-      "Minta persetujuan manusia yang baru berdasarkan state terkini.",
-    ],
-    related: ["snapshot_changed", "snapshot"],
+    related: ["snapshot"],
   },
   {
     key: "task_locked",
     title: "task_locked",
     category: "error",
-    summary: "Task sedang dikunci oleh lease aktif sehingga tidak bisa diedit atau dihapus.",
+    summary: "Task sedang didelegasikan (IN_PROGRESS) sehingga tidak bisa diedit atau dibatalkan.",
     explanation:
-      "Seorang worker sedang memegang lease aktif pada task tersebut (status `IN_PROGRESS` atau di repo lain). Mengubah atau menghapus task saat terkunci akan merusak konsistensi.",
+      "Mengubah repo target atau membatalkan task yang sedang dikerjakan subagent akan merusak konsistensi hasil kerjanya.",
     steps: [
-      "Tunggu worker menyelesaikan handoff (`catenext done`) atau memblokir task (`catenext block`).",
-      "Jika worker mati dan lease sudah kedaluwarsa, lepaskan kunci: `catenext unlock <task_id>`.",
+      "Catat laporan subagent (`catenext task record`) atau tandai hambatan (`catenext task block`).",
+      "Jika delegasi ditinggalkan: `catenext task reset <task_id>`, lalu ulangi perubahan.",
     ],
-    related: ["already_claimed", "lease"],
+    related: ["in_progress"],
   },
   {
     key: "task_not_assignable",
@@ -539,35 +444,73 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Cek status task: `catenext board --task <task_id>`.",
       "Pastikan task berada pada status yang sesuai sebelum menjalankan `revise` atau `update`.",
     ],
-    related: ["invalid_transition", "task_not_claimable"],
-  },
-  {
-    key: "task_not_claimable",
-    title: "task_not_claimable",
-    category: "error",
-    summary: "Task belum siap di-claim (masih `DRAFT`, `DONE`, `CANCELLED`, atau `BLOCKED`).",
-    explanation:
-      "Hanya task berstatus `TODO` yang boleh di-claim oleh worker. Task `DRAFT` harus disetujui manusia dulu, sedangkan task `BLOCKED` harus dibuka kembali.",
-    steps: [
-      "Cek status task: `catenext board --task <task_id>`.",
-      "Jika masih `DRAFT`, minta manusia menyetujui lalu jalankan `catenext task approve <id> --if-snapshot <snapshot>`.",
-      "Gunakan `catenext next --as <alias>` untuk melihat daftar task yang benar-benar siap di-claim.",
-    ],
-    related: ["draft", "todo", "dependencies_pending"],
+    related: ["invalid_transition"],
   },
   {
     key: "dependencies_pending",
     title: "dependencies_pending",
     category: "error",
     summary:
-      "Task belum bisa di-claim karena ada task pendahulu (`dependencies`) yang belum `DONE`.",
+      "Task belum bisa didelegasikan karena ada task pendahulu (`dependencies`) yang belum `DONE`.",
     explanation:
-      "Task ini bergantung pada satu atau lebih task lain. Catenext menahan claim sampai semua dependensi berstatus `DONE` agar urutan kerja tetap aman.",
+      "Task ini bergantung pada satu atau lebih task lain. Catenext menahan `task start` sampai semua dependensi berstatus `DONE` agar urutan kerja tetap aman.",
     steps: [
       "Lihat dependensi yang masih terbuka lewat `catenext board --task <task_id>`.",
-      "Selesaikan dan approve task pendahulu terlebih dahulu, atau pilih task lain lewat `catenext next --as <alias>`.",
+      "Selesaikan dan approve task pendahulu terlebih dahulu, atau pilih task lain dari baris `ready` di `catenext brief`.",
     ],
-    related: ["todo", "task_not_claimable"],
+    related: ["todo"],
+  },
+  {
+    key: "task_not_startable",
+    title: "task_not_startable",
+    category: "error",
+    summary:
+      "Task tidak bisa didelegasikan dari status saat ini (hanya TODO atau REVISION_REQUESTED).",
+    explanation:
+      "`task start` hanya menerima task berstatus TODO atau REVISION_REQUESTED. DRAFT perlu approval rencana dulu; IN_PROGRESS sudah didelegasikan; NEEDS_REVIEW/DONE menunggu atau sudah melewati review.",
+    steps: [
+      "Cek status lewat `catenext board --task <task_id>`.",
+      "DRAFT: presentasikan kartu approval ke manusia. IN_PROGRESS: tunggu REPORT, atau `catenext task reset <task_id>` bila delegasi batal.",
+    ],
+    related: ["delegation", "todo", "draft"],
+  },
+  {
+    key: "task_stale",
+    title: "task_stale",
+    category: "error",
+    summary: "Task ditandai stale karena dependensinya berubah; tinjau ulang sebelum delegasi.",
+    explanation:
+      "Saat task pendahulu direvisi atau dibatalkan, task turunan bisa ditandai stale agar instruksinya tidak dikerjakan dengan asumsi lama.",
+    steps: [
+      "Baca handoff dependensi terbaru di `catenext task brief <task_id>`.",
+      "Perbarui instruksi atau scope lewat `catenext task update`, lalu delegasikan lagi.",
+    ],
+    related: ["delegation", "dependencies_pending"],
+  },
+  {
+    key: "epic_has_active_lease",
+    title: "epic_has_active_lease",
+    category: "error",
+    aliases: ["live_leases", "epic_has_active_delegation"],
+    summary:
+      "Epic masih punya task yang sedang didelegasikan (IN_PROGRESS), jadi belum bisa diarsipkan.",
+    explanation:
+      "Pengarsipan menolak epic dengan delegasi aktif supaya REPORT subagent yang masih berjalan tidak hilang. Nama kode dipertahankan untuk kompatibilitas.",
+    steps: [
+      "Catat REPORT lewat `catenext task record`, atau `catenext task block` / `catenext task reset`.",
+      "Ulangi pengarsipan setelah tidak ada task IN_PROGRESS.",
+    ],
+    related: ["delegation", "in_progress"],
+  },
+  {
+    key: "epic_has_run",
+    title: "epic_has_run",
+    category: "error",
+    summary: "Epic punya riwayat epic run lama sehingga tidak bisa dihapus.",
+    explanation:
+      "Data `epic run` dari versi lama masih tersimpan dan direferensikan epic ini. Penghapusan ditolak agar riwayat tidak rusak.",
+    steps: ["Arsipkan epic (`catenext epic archive <epic_id>`) alih-alih menghapusnya."],
+    related: ["epic"],
   },
   {
     key: "dependency_cycle",
@@ -617,192 +560,24 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Task belum berada pada status `NEEDS_REVIEW` atau review sebelumnya sudah diselesaikan.",
     steps: [
       "Periksa status task: `catenext board --task <task_id>`.",
-      "Tunggu worker menjalankan `catenext done` untuk mengirim handoff baru.",
+      "Tunggu laporan subagent, lalu catat dengan `catenext task record`.",
     ],
     related: ["needs_review", "handoff"],
   },
-  {
-    key: "reviewer_required",
-    title: "reviewer_required",
-    category: "error",
-    summary: "Diperlukan identitas reviewer yang valid sebelum review dapat diproses.",
-    explanation: "Tahap review membutuhkan aktor/reviewer yang jelas dan tidak boleh kosong.",
-    steps: ["Sertakan identitas reviewer (persona atau human) saat mencatat/memproses review."],
-    related: ["self_review", "review_not_pending"],
-  },
-  {
-    key: "self_review",
-    title: "self_review",
-    category: "error",
-    summary: "Worker yang mengerjakan task tidak boleh mereview pekerjaannya sendiri.",
-    explanation:
-      "Untuk menjaga kualitas, persona/aktor yang melakukan claim atau handoff tidak diizinkan bertindak sebagai reviewer atas task yang sama.",
-    steps: ["Minta persona lain atau manusia/orchestrator untuk melakukan review dan persetujuan."],
-    related: ["reviewer_required", "needs_review"],
-  },
 
   // --- Lease & Concurrency ---
-  {
-    key: "already_claimed",
-    title: "already_claimed",
-    category: "error",
-    summary: "Task sudah di-claim oleh sesi/worker lain di repo ini.",
-    explanation:
-      "Task sudah berstatus `IN_PROGRESS` dan memiliki lease aktif yang belum dilepas atau belum kedaluwarsa.",
-    steps: [
-      "Pilih task lain yang masih tersedia: `catenext next --as <alias>`.",
-      "Jika sesi lama sudah mati/terputus dan lease-nya kedaluwarsa, minta orchestrator menjalankan `catenext unlock <task_id>`.",
-    ],
-    related: ["lease", "task_locked", "lease_expired"],
-  },
-  {
-    key: "no_active_lease",
-    title: "no_active_lease",
-    category: "error",
-    summary: "Task tidak sedang `IN_PROGRESS` dengan lease aktif.",
-    explanation:
-      "Operasi yang membutuhkan lease aktif (seperti `done`, `block`, `heartbeat`, atau `unlock`) dijalankan pada task yang saat ini tidak sedang dikunci.",
-    steps: [
-      "Cek status task: `catenext board --task <task_id>`.",
-      "Jika task berstatus `TODO`, claim ulang dengan `catenext claim <task_id> --as <alias>`.",
-    ],
-    related: ["lease", "not_lock_holder"],
-  },
-  {
-    key: "not_lock_holder",
-    title: "not_lock_holder",
-    category: "error",
-    summary: "ID lease (`--lease`) tidak cocok dengan pemegang kunci task saat ini.",
-    explanation:
-      "Anda memberikan `lease_id` yang salah, sudah kedaluwarsa, atau task sudah diambil alih oleh lease baru.",
-    steps: [
-      "Periksa `lease_id` yang dikembalikan saat Anda menjalankan `catenext claim`.",
-      "Cek pemegang lease aktif lewat `catenext board --task <task_id> --json`.",
-    ],
-    related: ["lease", "lease_changed", "no_active_lease"],
-  },
-  {
-    key: "lease_changed",
-    title: "lease_changed",
-    category: "error",
-    summary: "Lease pada task berubah di tengah operasi (diperbarui, dilepas, atau diambil alih).",
-    explanation:
-      "Terjadi race condition: status lease saat operasi dimulai berbeda dengan saat transaksi disimpan ke SQLite.",
-    steps: [
-      "Baca ulang status task dan lease terbaru lewat `catenext board --task <task_id>`.",
-      "Ulangi operasi dengan `lease_id` terbaru jika Anda masih pemegang sahnya.",
-    ],
-    related: ["lease", "not_lock_holder"],
-  },
-  {
-    key: "lease_expired",
-    title: "lease_expired",
-    category: "error",
-    summary: "Masa berlaku lease (`expires_at`) sudah habis.",
-    explanation:
-      "Waktu sewa task habis sebelum worker menyelesaikan handoff atau mengirim heartbeat. Lease yang kedaluwarsa dianggap stale.",
-    steps: [
-      "Minta orchestrator/manusia melepas lease lama: `catenext unlock <task_id>`.",
-      "Claim ulang task untuk mendapatkan `lease_id` baru: `catenext claim <task_id> --as <alias> --worktree <path>`.",
-    ],
-    related: ["lease", "lease_not_stale"],
-  },
-  {
-    key: "lease_not_stale",
-    title: "lease_not_stale",
-    category: "error",
-    summary: "Lease masih aktif dan belum kedaluwarsa sehingga tidak bisa dilepas sebagai stale.",
-    explanation:
-      "Perintah `release_stale` / `catenext release --stale` menolak melepas lease karena waktu kedaluwarsa belum lewat dan direktori worktree-nya masih ada.",
-    steps: [
-      "Tunggu hingga lease kedaluwarsa atau minta worker yang memegang lease menjalankan `catenext block` / `catenext done`.",
-      "Gunakan `catenext release <task_id> --force` (atau `manage_task` aksi `force_release`) hanya jika Anda yakin sesi worker benar-benar sudah mati.",
-    ],
-    related: ["lease_expired", "release_stale_forbidden", "force_release_forbidden"],
-  },
-  {
-    key: "release_stale_forbidden",
-    title: "release_stale_forbidden",
-    category: "error",
-    summary: "Operasi `release_stale` hanya boleh dijalankan oleh orchestrator atau manusia.",
-    explanation:
-      "Subagent worker tidak diizinkan melepas lease stale milik worker lain demi keamanan alur kerja.",
-    steps: [
-      "Laporkan ke orchestrator/manusia agar mereka menjalankan `catenext release <task_id> --stale`.",
-    ],
-    related: ["lease_not_stale", "force_release_forbidden", "permission_denied"],
-  },
-  {
-    key: "force_release_forbidden",
-    title: "force_release_forbidden",
-    category: "error",
-    summary: "Operasi `force_release` hanya boleh dijalankan oleh orchestrator atau manusia.",
-    explanation:
-      "Subagent worker/reviewer tidak diizinkan memaksa lepas lease aktif milik worker lain demi keamanan alur kerja.",
-    steps: [
-      "Laporkan ke orchestrator/manusia agar mereka menjalankan `catenext release <task_id> --force`.",
-    ],
-    related: ["lease_not_stale", "release_stale_forbidden", "permission_denied"],
-  },
-  {
-    key: "invalid_timestamp",
-    title: "invalid_timestamp",
-    category: "error",
-    summary: "Format timestamp ISO tidak valid atau waktu tidak konsisten.",
-    explanation:
-      "Nilai waktu yang diberikan atau tersimpan pada lease/event gagal diparsing sebagai tanggal ISO-8601 yang sah.",
-    steps: [
-      "Pastikan argumen `--since` atau timestamp menggunakan format ISO valid (misalnya `2026-12-01T20:00:00Z`) atau durasi relatif (`24h`, `7d`).",
-    ],
-  },
   {
     key: "invalid_config",
     title: "invalid_config",
     category: "error",
     summary: "Konfigurasi `.catenext/config.yaml` tidak lolos validasi skema.",
     explanation:
-      "Satu atau lebih field pada `.catenext/config.yaml` (misalnya blok `mcp`, `isolation`, `approval`, atau `lease`) memiliki nilai, tipe, atau nama properti yang tidak dikenali oleh `CatenextConfigSchema`.",
+      "Satu atau lebih field pada `.catenext/config.yaml` (misalnya blok `mcp` atau `approval`) memiliki nilai, tipe, atau nama properti yang tidak dikenali oleh `CatenextConfigSchema`.",
     steps: [
       "Periksa pesan validasi untuk melihat path field yang salah dan nilai yang diperbolehkan.",
       "Gunakan `catenext ui` (tab Pengaturan & Health) untuk pratinjau diff atau `catenext doctor` untuk mendiagnosis masalah konfigurasi.",
     ],
     related: ["invalid_state_file", "isolation"],
-  },
-  {
-    key: "session_busy",
-    title: "session_busy",
-    category: "error",
-    summary: "Sesi agen atau worktree ini sedang memegang tugas aktif lain.",
-    explanation:
-      "Satu sesi atau worktree tidak boleh menjalankan dua claim aktif secara bersamaan.",
-    steps: [
-      "Selesaikan (`catenext done`) atau blokir (`catenext block`) task yang sedang aktif di sesi tersebut.",
-      "Atau gunakan worktree baru (`--create-worktree`) untuk mengerjakan task terpisah.",
-    ],
-    related: ["epic_busy", "repo_busy"],
-  },
-  {
-    key: "repo_busy",
-    title: "repo_busy",
-    category: "error",
-    summary: "Operasi lain sedang mengunci repo ini untuk transaksi claim/git.",
-    explanation:
-      "Ada proses Catenext lain yang sedang memodifikasi worktree atau status claim di repo yang sama.",
-    steps: ["Tunggu beberapa detik lalu ulangi perintah Anda."],
-    related: ["state_busy", "epic_busy"],
-  },
-  {
-    key: "scope_overlap",
-    title: "scope_overlap",
-    category: "error",
-    summary: "Klaim paralel pada mode `inplace` bentrok karena `scope_files` tumpang tindih.",
-    explanation:
-      "Pada mode isolasi `inplace` paralel (`max_parallel > 1`), setiap coding task yang aktif bersamaan harus memiliki `scope_files` non-kosong yang saling terpisah (disjoint) agar tidak mengedit file atau direktori yang sama.",
-    steps: [
-      "Tunggu task aktif yang bentrok selesai (`catenext done`), atau persempit `scope_files` agar tidak tumpang tindih.",
-      "Gunakan `catenext worktree status --planned` untuk memeriksa potensi tumpang tindih sebelum delegasi.",
-    ],
-    related: ["repo_busy", "inplace_no_worktree", "isolation"],
   },
   {
     key: "state_busy",
@@ -815,249 +590,10 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Tunggu proses Catenext lain selesai lalu jalankan ulang perintah.",
       "Jika yakin tidak ada proses Catenext yang berjalan dan lock tertinggal, periksa dengan `catenext doctor`.",
     ],
-    related: ["repo_busy", "invalid_state_file"],
+    related: ["invalid_state_file"],
   },
 
   // --- Worktree, Git & Isolation ---
-  {
-    key: "worktree_required",
-    title: "worktree_required",
-    category: "error",
-    summary: "Claim di repo/mode ini wajib menggunakan worktree terpisah.",
-    explanation:
-      "Dalam mode isolasi `task` (atau pada konfigurasi monorepo), worker dilarang bekerja langsung di checkout utama dan wajib menyertakan `--create-worktree` atau `--worktree`.",
-    steps: [
-      "Jalankan claim dengan worktree baru: `catenext claim <task_id> --as <alias> --create-worktree --json`",
-      "Atau arahkan ke worktree yang sudah ada: `catenext claim <task_id> --as <alias> --worktree <path> --json`",
-    ],
-    related: ["worktree", "isolation"],
-  },
-  {
-    key: "inplace_no_worktree",
-    title: "inplace_no_worktree",
-    category: "error",
-    summary: "Mode isolasi `inplace` menolak parameter atau flag worktree saat claim.",
-    explanation:
-      "Saat `.catenext/config.yaml` memakai `isolation.mode: inplace` (atau `--isolation inplace` digunakan), worker bekerja berurutan langsung di checkout root pada branch saat ini tanpa membuat atau melampirkan worktree.",
-    steps: [
-      "Jalankan claim ulang tanpa `--worktree`, `--create-worktree`, `--branch`, `--path`, atau `--base`.",
-      "Atau timpa dengan `--isolation task` bila ingin memakai worktree terpisah untuk task tersebut.",
-    ],
-    related: ["isolation", "repo_busy", "worktree_required"],
-  },
-  {
-    key: "worktree_create_failed",
-    title: "worktree_create_failed",
-    category: "error",
-    summary: "Gagal membuat direktori Git worktree baru.",
-    explanation:
-      "Perintah `git worktree add` gagal, biasanya karena path tujuan sudah ada, nama branch sudah dipakai, atau kondisi repo Git sedang bermasalah.",
-    steps: [
-      "Bersihkan worktree yatim yang tidak terpakai: `catenext worktree prune`.",
-      "Pastikan target path belum ada dan `git status` di repo utama bersih.",
-      "Coba claim ulang dengan `--create-worktree`.",
-    ],
-    related: ["worktree", "branch_busy", "setup_failed"],
-  },
-  {
-    key: "worktree_changed",
-    title: "worktree_changed",
-    category: "error",
-    summary:
-      "Path, branch, atau identitas checkout worktree berubah dan tidak cocok lagi dengan lease/handoff.",
-    explanation:
-      "Lokasi worktree dihapus/dipindahkan, atau branch/HEAD di dalamnya diubah secara manual sehingga tidak sesuai lagi dengan yang dicatat Catenext saat `claim` atau `done`.",
-    steps: [
-      "Pastikan Anda berada di `worktree_path` asli dan berada di branch task yang benar (`git branch --show-current`).",
-      "Jangan menjalankan `git checkout` ke branch lain di dalam worktree task.",
-      "Jika worktree sudah terlanjur rusak/hilang, minta orchestrator menjalankan `catenext unlock <task_id>` lalu claim ulang.",
-    ],
-    related: ["branch_mismatch", "handoff_head_mismatch", "worktree"],
-  },
-  {
-    key: "worktree_base_behind_default",
-    title: "worktree_base_behind_default",
-    category: "error",
-    summary: "Branch dasar worktree tertinggal di belakang default branch (`main`).",
-    explanation:
-      "Peringatan/kode bahwa branch tempat worktree dibuat tidak memiliki commit terbaru dari branch utama, sehingga berisiko konflik saat digabungkan.",
-    steps: [
-      "Perbarui branch dasar atau rebase/merge perubahan terbaru dari `main` sebelum memulai pekerjaan baru (sesuai kebijakan repo).",
-    ],
-    related: ["worktree", "integration_conflict"],
-  },
-  {
-    key: "branch_busy",
-    title: "branch_busy",
-    category: "error",
-    summary: "Branch Git target sedang dipakai oleh worktree atau task lain.",
-    explanation:
-      "Git tidak mengizinkan satu branch yang sama di-checkout di dua worktree berbeda secara bersamaan.",
-    steps: [
-      "Lihat daftar worktree aktif: `catenext worktree list`.",
-      "Gunakan nama branch baru atau bersihkan worktree lama dengan `catenext worktree prune`.",
-    ],
-    related: ["worktree_create_failed", "reserved_branch"],
-  },
-  {
-    key: "branch_mismatch",
-    title: "branch_mismatch",
-    category: "error",
-    summary: "Branch Git saat ini di worktree berbeda dari branch yang tercatat pada lease.",
-    explanation:
-      "Saat menjalankan `catenext done`, Catenext mendeteksi `HEAD` worktree berada di branch lain, bukan branch task yang di-claim.",
-    steps: [
-      "Cek branch saat ini: `git branch --show-current`.",
-      "Pindah kembali ke branch task yang tercatat pada lease sebelum menjalankan `catenext done`.",
-    ],
-    related: ["worktree_changed", "handoff_head_mismatch"],
-  },
-  {
-    key: "reserved_branch",
-    title: "reserved_branch",
-    category: "error",
-    summary:
-      "Branch utama/terlindungi (`main`, `master`, atau branch sistem) tidak boleh dipakai untuk kerja task.",
-    explanation:
-      "Worker tidak boleh melakukan claim atau commit langsung di branch utama atau branch yang direservasi sistem.",
-    steps: [
-      "Gunakan `--create-worktree` saat claim agar Catenext membuat branch khusus `catenext/<task_id>` secara otomatis.",
-    ],
-    related: ["worktree_required", "branch_busy"],
-  },
-  {
-    key: "checkout_dirty",
-    title: "checkout_dirty",
-    category: "error",
-    summary: "Checkout atau worktree memiliki perubahan yang belum di-commit atau file untracked.",
-    explanation:
-      "Operasi isolasi epic (seperti perpindahan branch atau integrasi) menolak berjalan jika ada file termodifikasi/untracked yang berisiko tertimpa atau terbawa ke task lain.",
-    steps: [
-      "Periksa perubahan yang tersisa: `git status`.",
-      "Commit perubahan milik task Anda ke branch task, atau bersihkan file sementara yang tidak diperlukan.",
-      "Catatan: jangan gunakan `git stash` karena shared across worktrees.",
-    ],
-    related: ["git_op_in_progress", "isolation", "epic_busy"],
-  },
-  {
-    key: "git_op_in_progress",
-    title: "git_op_in_progress",
-    category: "error",
-    summary:
-      "Operasi Git (merge, rebase, cherry-pick, atau bisect) sedang berlangsung di checkout.",
-    explanation:
-      "Direktori `.git` masih menyimpan state operasi Git yang belum selesai (`MERGE_HEAD`, `REBASE_HEAD`, dll.), sehingga Catenext tidak dapat memanipulasi branch dengan aman.",
-    steps: [
-      "Cek status dengan `git status` di direktori worktree terkait.",
-      "Selesaikan atau batalkan operasi Git yang menggantung (`git merge --abort` / `git rebase --abort`) sesuai kondisi kerja Anda.",
-    ],
-    related: ["checkout_dirty", "integration_conflict"],
-  },
-  {
-    key: "git_too_old",
-    title: "git_too_old",
-    category: "error",
-    summary:
-      "Versi Git lokal lebih lama dari versi minimum (`2.38.0`) yang dibutuhkan mode isolasi epic.",
-    explanation:
-      "Integrasi epic menggunakan `git merge-tree --write-tree` tanpa menyentuh working tree, yang baru tersedia mulai Git 2.38.0.",
-    steps: [
-      "Cek versi Git saat ini: `git --version`.",
-      "Perbarui Git ke versi >= 2.38.0 (misalnya `brew upgrade git` di macOS).",
-    ],
-    related: ["isolation", "integration_conflict"],
-  },
-  {
-    key: "handoff_head_mismatch",
-    title: "handoff_head_mismatch",
-    category: "error",
-    summary: "Commit `HEAD` di branch task tidak cocok dengan SHA yang tercatat saat handoff.",
-    explanation:
-      "Ada commit tambahan, amend, atau reset pada branch task setelah `catenext done` dijalankan, sehingga SHA yang akan diintegrasikan berbeda dari yang direview.",
-    steps: [
-      "Jika perlu perubahan tambahan, kembalikan task untuk revisi lewat `catenext revise` lalu lakukan `catenext done` ulang agar SHA terbaru tercatat.",
-    ],
-    related: ["handoff", "worktree_changed"],
-  },
-  {
-    key: "integration_conflict",
-    title: "integration_conflict",
-    category: "error",
-    summary: "Perubahan task mengalami merge conflict saat digabungkan ke branch integrasi epic.",
-    explanation:
-      "Saat `review approve` mencoba menggabungkan branch task ke `catenext/epic/<epic>/integration`, ada baris file yang bentrok dengan commit lain di branch integrasi.",
-    steps: [
-      "Periksa daftar file yang bentrok pada detail error.",
-      "Kembalikan task untuk revisi (`catenext revise`), selesaikan konflik terhadap branch integrasi epic, verifikasi ulang, lalu handoff lagi.",
-    ],
-    related: ["integration_moved", "isolation", "epic"],
-  },
-  {
-    key: "integration_moved",
-    title: "integration_moved",
-    category: "error",
-    summary:
-      "Ref branch integrasi epic atau HEAD checkout berubah saat proses integrasi berlangsung.",
-    explanation:
-      "Terjadi perubahan ref Git eksternal atau bersamaan saat Catenext sedang mengunci dan memperbarui branch integrasi epic.",
-    steps: [
-      "Periksa status branch integrasi dan `git status` di worktree epic.",
-      "Jalankan ulang persetujuan setelah memastikan tidak ada proses Git lain yang berjalan di worktree epic.",
-    ],
-    related: ["integration_conflict", "epic_busy"],
-  },
-  {
-    key: "setup_failed",
-    title: "setup_failed",
-    category: "error",
-    summary: "Gagal menyiapkan dependensi/lingkungan pada worktree baru.",
-    explanation:
-      "Langkah otomatis pasca-pembuatan worktree (seperti membaca lockfile atau menjalankan package manager install) gagal atau programnya tidak ditemukan di `PATH`.",
-    steps: [
-      "Baca detail error untuk melihat program atau lockfile yang bermasalah.",
-      "Pastikan `pnpm`/`npm`/`node` tersedia di `PATH` dan lockfile valid, lalu coba install manual di worktree jika perlu.",
-    ],
-    related: ["worktree_create_failed", "worktree"],
-  },
-  {
-    key: "epic_busy",
-    title: "epic_busy",
-    category: "error",
-    summary: "Worktree atau checkout epic sedang dikunci/dipakai oleh task atau guard lain.",
-    explanation:
-      "Dalam mode isolasi epic, hanya satu coding task per epic yang boleh aktif menggunakan worktree epic pada satu waktu, atau ada proses pembuatan/integrasi yang sedang berjalan.",
-    steps: [
-      "Cek task yang sedang `IN_PROGRESS` di epic tersebut lewat `catenext board`.",
-      "Tunggu task aktif selesai (`done` + `review approve`), atau tunggu proses pembuatan worktree selesai.",
-    ],
-    related: ["isolation", "epic", "session_busy"],
-  },
-  {
-    key: "epic_worktree_limit",
-    title: "epic_worktree_limit",
-    category: "error",
-    summary: "Jumlah worktree aktif untuk epic ini sudah mencapai batas maksimum.",
-    explanation:
-      "Batas pengaman jumlah worktree per epic terlampaui untuk mencegah pemakaian disk/branch berlebih.",
-    steps: [
-      "Lihat worktree aktif: `catenext worktree list`.",
-      "Hapus atau bersihkan worktree lama yang sudah selesai: `catenext worktree prune`.",
-    ],
-    related: ["epic_cleanup_refused", "worktree"],
-  },
-  {
-    key: "epic_cleanup_refused",
-    title: "epic_cleanup_refused",
-    category: "error",
-    summary: "Pembersihan worktree epic ditolak karena masih ada kondisi yang belum aman.",
-    explanation:
-      "Worktree epic masih memiliki perubahan belum ter-commit, lease aktif, atau branch yang belum terintegrasi sehingga Catenext menolak menghapusnya demi mencegah kehilangan data.",
-    steps: [
-      "Pastikan semua task di epic sudah selesai/diarsipkan dan tidak ada perubahan uncommitted di worktree epic.",
-      "Jalankan `catenext worktree list` untuk memeriksa statusnya.",
-    ],
-    related: ["epic_worktree_limit", "checkout_dirty"],
-  },
 
   // --- Epic, Retention & Archive ---
   {
@@ -1102,30 +638,6 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Pengarsipan ditujukan untuk menyimpan ringkasan epic yang sudah dikerjakan. Epic tanpa task sebaiknya dihapus alih-alih diarsipkan.",
     steps: ["Hapus epic kosong dengan: `catenext epic delete <epic_id>`."],
     related: ["empty_epic", "epic"],
-  },
-  {
-    key: "live_leases",
-    title: "live_leases",
-    category: "error",
-    summary: "Blocker arsip: masih ada task di epic ini yang memiliki lease aktif.",
-    explanation:
-      "Preview pengarsipan menemukan satu atau lebih task masih berstatus `IN_PROGRESS` dengan kunci lease aktif.",
-    steps: [
-      "Selesaikan atau batalkan task aktif tersebut terlebih dahulu sebelum mengarsipkan epic.",
-    ],
-    related: ["epic_has_active_lease", "lease"],
-  },
-  {
-    key: "epic_has_active_lease",
-    title: "epic_has_active_lease",
-    category: "error",
-    summary: "Epic tidak bisa diarsipkan karena masih ada task dengan lease aktif.",
-    explanation: "Ada worker yang masih memegang lease aktif pada salah satu task di epic ini.",
-    steps: [
-      "Cek task aktif di `catenext board --epic <epic_id>`.",
-      "Selesaikan handoff & approve, atau lepaskan lease stale dengan `catenext unlock <task_id>`.",
-    ],
-    related: ["live_leases", "epic_tasks_not_done"],
   },
   {
     key: "non_terminal_tasks",
@@ -1188,17 +700,7 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Batalkan task yang masih DRAFT/TODO atau selesaikan lalu arsipkan epic: `catenext epic archive <epic_id>`.",
       "Atau hapus task satu per satu jika memang belum pernah dijalankan.",
     ],
-    related: ["epic_has_run", "epic_empty"],
-  },
-  {
-    key: "epic_has_run",
-    title: "epic_has_run",
-    category: "error",
-    summary: "Epic tidak dapat dihapus karena memiliki riwayat `epic run`.",
-    explanation:
-      "Epic yang pernah menjalankan `catenext epic run` menyimpan jejak audit eksekusi sehingga tidak boleh dihapus permanen.",
-    steps: ["Gunakan `catenext epic archive <epic_id>` sebagai gantinya jika epic sudah selesai."],
-    related: ["epic_has_tasks", "epic_run"],
+    related: ["epic_empty"],
   },
   {
     key: "epic_summary_version_conflict",
@@ -1213,140 +715,6 @@ const ERROR_ENTRIES: ExplainEntry[] = [
   },
 
   // --- Epic Run ---
-  {
-    key: "run_active",
-    title: "run_active",
-    category: "error",
-    summary: "Ada `epic run` yang sedang aktif berjalan sehingga operasi ini ditolak.",
-    explanation:
-      "Saat `epic run` berstatus `RUNNING`, klaim manual atau mutasi tertentu dibatasi agar tidak mengganggu orkestrasi otomatis run tersebut.",
-    steps: [
-      "Pantau run aktif: `catenext epic run status <epic_id>`.",
-      "Tunggu run selesai atau jeda/hentikan run sebelum melakukan claim manual.",
-    ],
-    related: ["epic_run", "run_state"],
-  },
-  {
-    key: "run_capacity",
-    title: "run_capacity",
-    category: "error",
-    summary: "Kapasitas eksekusi paralel untuk `epic run` sudah penuh.",
-    explanation:
-      "Jumlah task yang berjalan bersamaan dalam `epic run` sudah mencapai batas maksimum yang diizinkan.",
-    steps: ["Tunggu salah satu task dalam run selesai sebelum meng-claim task berikutnya."],
-    related: ["epic_run", "run_active"],
-  },
-  {
-    key: "run_git",
-    title: "run_git",
-    category: "error",
-    summary: "Perintah Git internal `epic run` gagal atau mendeteksi metadata/SHA tidak valid.",
-    explanation:
-      "Operasi Git yang dijalankan oleh `epic run` (misalnya membaca diff, commit ID, atau status objek Git) gagal.",
-    steps: [
-      "Periksa kondisi worktree run dengan `git status` dan pastikan commit ID valid.",
-      "Inspeksi dan pulihkan lewat `catenext epic run resume <epic_id>`.",
-    ],
-    related: ["run_worktree", "run_paused"],
-  },
-  {
-    key: "run_handoff",
-    title: "run_handoff",
-    category: "error",
-    summary: "Gagal memproses handoff dalam konteks `epic run`.",
-    explanation:
-      "Handoff task di dalam `epic run` tidak memenuhi persyaratan run (misalnya validasi scope atau integrasi gagal).",
-    steps: [
-      "Periksa detail error yang menyertai `[run_handoff]` dan status run lewat `catenext epic run status <epic_id>`.",
-    ],
-    related: ["run_scope", "run_review", "handoff"],
-  },
-  {
-    key: "run_paused",
-    title: "run_paused",
-    category: "error",
-    summary: "`epic run` sedang dijeda (`PAUSED`) karena ada masalah yang perlu ditinjau.",
-    explanation:
-      "Catenext menjeda `epic run` secara otomatis ketika menemukan kondisi yang butuh intervensi (seperti konflik, kegagalan verifikasi, atau drift).",
-    steps: ["Inspeksi penyebab jeda dan lanjutkan dengan: `catenext epic run resume <epic_id>`."],
-    related: ["epic_run", "run_state"],
-  },
-  {
-    key: "run_plan",
-    title: "run_plan",
-    category: "error",
-    summary:
-      "Rencana task untuk `epic run` tidak memenuhi syarat (2–3 task dengan `scope_files` terpisah).",
-    explanation:
-      "`epic run` lokal mewajibkan tepat 2–3 task yang disetujui dan `scope_files` masing-masing task tidak boleh saling bertumpuk.",
-    steps: [
-      "Pastikan jumlah task dalam run adalah 2 atau 3.",
-      "Pastikan `scope_files` setiap task terpisah (disjoint) tanpa overlap.",
-    ],
-    related: ["epic_run", "run_scope", "scope_files"],
-  },
-  {
-    key: "run_review",
-    title: "run_review",
-    category: "error",
-    summary: "Tahap review pada `epic run` belum terpenuhi atau ditolak.",
-    explanation:
-      "Task dalam `epic run` harus melewati pemeriksaan review yang valid sebelum run bisa melanjutkan atau menyelesaikan integrasi.",
-    steps: ["Periksa status review task di `catenext board` dan selesaikan review yang tertunda."],
-    related: ["reviewer_required", "epic_run"],
-  },
-  {
-    key: "run_risk",
-    title: "run_risk",
-    category: "error",
-    summary: "Scope atau perubahan Git mengandung path berisiko tinggi untuk `epic run` otomatis.",
-    explanation:
-      "File sensitif (misalnya migrasi DB, skema API inti, atau tipe objek Git berisiko seperti symlink/submodule) terdeteksi sehingga tidak boleh dijalankan otomatis lewat `epic run`.",
-    steps: [
-      "Gunakan alur perencanaan dan review manual (`catenext claim` + `catenext done` + `catenext review approve`) untuk task berisiko ini.",
-    ],
-    related: ["epic_run", "run_scope"],
-  },
-  {
-    key: "run_scope",
-    title: "run_scope",
-    category: "error",
-    summary:
-      "Perubahan task kosong atau keluar dari daftar `scope_files` yang disetujui di `epic run`.",
-    explanation:
-      "Worker mengubah file di luar `scope_files` yang ditetapkan, atau tidak ada perubahan sama sekali di dalam scope-nya.",
-    steps: [
-      "Periksa `git diff --name-only` dan bandingkan dengan `scope_files` task.",
-      "Batalkan perubahan di luar scope atau sesuaikan rencana task melalui review manual.",
-    ],
-    related: ["scope_files", "run_plan", "epic_run"],
-  },
-  {
-    key: "run_state",
-    title: "run_state",
-    category: "error",
-    summary: "Status `epic run` saat ini tidak mengizinkan operasi tersebut.",
-    explanation:
-      "Operasi mengharapkan `epic run` berada pada status tertentu (misalnya `RUNNING`), tetapi status aktualnya berbeda (misalnya `PAUSED`, `COMPLETED`, atau `FAILED`).",
-    steps: [
-      "Cek status run: `catenext epic run status <epic_id>`.",
-      "Jika berstatus `PAUSED`, jalankan `catenext epic run resume <epic_id>`.",
-    ],
-    related: ["run_paused", "epic_run"],
-  },
-  {
-    key: "run_worktree",
-    title: "run_worktree",
-    category: "error",
-    summary: "Path worktree integrasi untuk `epic run` tidak ada, tidak absolut, atau tidak valid.",
-    explanation:
-      "Direktori worktree yang terdaftar untuk `epic run` tidak ditemukan di disk atau path-nya bukan path absolut yang sah.",
-    steps: [
-      "Periksa path worktree dengan `catenext worktree list`.",
-      "Pulihkan atau inspeksi run lewat `catenext epic run resume <epic_id>`.",
-    ],
-    related: ["run_git", "worktree"],
-  },
 
   // --- Persona, Permission & Repo ---
   {
@@ -1373,20 +741,7 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Lihat daftar persona yang tersedia: `catenext persona list`.",
       "Gunakan alias yang valid atau tambahkan persona baru lewat `catenext persona add` / `catenext init --reconfigure`.",
     ],
-    related: ["persona", "persona_mismatch"],
-  },
-  {
-    key: "persona_mismatch",
-    title: "persona_mismatch",
-    category: "error",
-    summary: "Task ditugaskan ke persona lain, bukan alias yang mencoba melakukan claim.",
-    explanation:
-      "Task memiliki field `persona`/`role` khusus dan Anda menjalankan `catenext claim --as <alias>` dengan alias yang berbeda.",
-    steps: [
-      "Cek pemilik task di `catenext board --task <task_id>`.",
-      "Claim menggunakan alias persona yang sesuai, atau cari task untuk alias Anda: `catenext next --as <alias>`.",
-    ],
-    related: ["persona", "persona_not_found"],
+    related: ["persona"],
   },
   {
     key: "persona_repo_mismatch",
@@ -1654,32 +1009,6 @@ const ERROR_ENTRIES: ExplainEntry[] = [
     related: ["provider_error"],
   },
   {
-    key: "git_missing",
-    title: "git_missing",
-    category: "error",
-    summary: "Biner `git` tidak ditemukan di `PATH` sistem.",
-    explanation:
-      "Operasi Git seperti `test_scoped` atau pengecekan worktree membutuhkan biner `git` yang tersedia di `PATH`, tetapi executable `git` tidak ditemukan.",
-    steps: [
-      "Pastikan Git sudah terpasang dan dapat dipanggil lewat `git --version`.",
-      "Periksa variabel lingkungan `PATH` pada shell atau sesi IDE Anda.",
-    ],
-    related: ["worktree", "git_error"],
-  },
-  {
-    key: "stale_commit",
-    title: "stale_commit",
-    category: "error",
-    summary: "SHA commit handoff sudah berubah sejak review atau kartu approval dibuat.",
-    explanation:
-      "Branch atau SHA handoff task telah bergeser dari commit yang awalnya tercatat saat `review test-scoped` atau sesi review dimulai, sehingga hasil review/tes lama tidak lagi valid untuk commit terbaru.",
-    steps: [
-      "Muat ulang kartu review terbaru lewat `catenext brief --json` atau `catenext review test-scoped <task_id>`.",
-      "Pastikan manusia mereview SHA commit dan bukti verifikasi terbaru sebelum menyetujui.",
-    ],
-    related: ["snapshot_changed", "handoff", "needs_review"],
-  },
-  {
     key: "invalid_path",
     title: "invalid_path",
     category: "error",
@@ -1691,20 +1020,6 @@ const ERROR_ENTRIES: ExplainEntry[] = [
       "Pastikan file target bukan symlink yang keluar dari root workspace.",
     ],
     related: ["scope_files"],
-  },
-  {
-    key: "verify_command_conflict",
-    title: "verify_command_conflict",
-    category: "error",
-    summary:
-      "Klaim paralel mode `inplace` ditolak karena `verify_command` bentrok pada resource bersama.",
-    explanation:
-      "Pada mode `isolation.mode: inplace`, dua task paralel berbagi satu checkout root. Perintah `verify_command` yang memutasi dependency/lockfile (`pnpm install`, `npm ci`, `yarn install`) atau skema database (`prisma migrate`, `db:push`, `drizzle-kit push`) dapat merusak sesi worker lain.",
-    steps: [
-      "Jalankan task tersebut secara sekuensial setelah task paralel aktif selesai.",
-      "Atau pindah ke `isolation.mode: epic` (worktree terpisah) lewat `catenext init --reconfigure isolation`.",
-    ],
-    related: ["verify_command", "scope_overlap", "worktree"],
   },
 ];
 

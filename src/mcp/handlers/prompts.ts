@@ -159,7 +159,7 @@ const PROMPT_SPECS: PromptSpec[] = [
         '2. Before drafting tasks, inspect `graph_summary` / `code_map` (run `catenext index` if stale) and `search_context` (`sources: ["code", "document"]`).',
         "3. Align on shared decisions, API/schema contracts, and open asks across the involved personas.",
         "4. Save compact outcomes to slug `sync-board` via save_document (no secrets, no code dumps, paths only).",
-        "5. Inspect active worktrees via worktree_status and confirm DRAFT/TODO tasks (with `scope_files`, `doc_refs`, `verify_command`), dependencies, and isolated worktree boundaries before delegating.",
+        "5. Confirm DRAFT/TODO tasks (with `scope_files`, `doc_refs`, `verify_command`), dependencies, and one owner per file per wave before delegating.",
       ];
     },
   },
@@ -167,7 +167,7 @@ const PROMPT_SPECS: PromptSpec[] = [
     name: "rc-review",
     title: "Release Candidate Review",
     description:
-      "Review a completed task handoff or release candidate for correctness, scope, and verification evidence (prefer MCP --role reviewer).",
+      "Review a completed task handoff or release candidate for correctness, scope, and verification evidence.",
     resultDescription: "Review a Catenext task handoff or release candidate",
     arguments: [
       {
@@ -189,8 +189,8 @@ const PROMPT_SPECS: PromptSpec[] = [
         ? "Steps:"
         : "Ask the user which task UUID they want to review (or call `get_project_board` / `session_brief` to list tasks in `NEEDS_REVIEW`), then proceed with:";
       const step1 = args.task_id
-        ? `1. Inspect task details via get_project_board (task_id: ${args.task_id}), check worktree_status for dirty/ahead state or overlaps, and read catenext://handoffs/${args.task_id}.`
-        : "1. Inspect task details via get_project_board (task_id), check worktree_status for dirty/ahead state or overlaps, and read catenext://handoffs/{task_id}.";
+        ? `1. Inspect task details via get_project_board (task_id: ${args.task_id}), and read catenext://handoffs/${args.task_id}; check the reported SHA yourself.`
+        : "1. Inspect task details via get_project_board (task_id), and read catenext://handoffs/{task_id}; check the reported SHA yourself.";
       return [
         header,
         args.focus ? `Focus: ${args.focus}` : undefined,
@@ -252,15 +252,14 @@ const PROMPT_SPECS: PromptSpec[] = [
       "2. Explain the repository state in the user's language using plain terms (no jargon or raw JSON dumps).",
       args.goal
         ? "3. Suggest 1-2-3 concrete next actions to kick off the goal (after presenting any pending human approvals)."
-        : "3. Suggest 1-2-3 concrete next actions (e.g., review pending approvals, claim a ready TODO task, or plan a new epic).",
+        : "3. Suggest 1-2-3 concrete next actions (e.g., review pending approvals, delegate a ready TODO task with `catenext task start` + `catenext task brief`, or plan a new epic).",
     ],
   },
   {
     name: "status",
     title: "Project Status",
-    description:
-      "Check pending human approvals, ready/in-progress/blocked tasks, and active worktrees.",
-    resultDescription: "Daily Catenext board, approval, and worktree status check",
+    description: "Check pending human approvals and ready, delegated, and blocked tasks.",
+    resultDescription: "Daily Catenext board and approval status check",
     arguments: [
       {
         name: "epic_id",
@@ -275,10 +274,10 @@ const PROMPT_SPECS: PromptSpec[] = [
       "",
       "Steps:",
       args.epic_id
-        ? `1. Call session_brief, get_project_board (compact, epic_id: ${args.epic_id}), and worktree_status.`
-        : "1. Call session_brief, get_project_board (compact), and worktree_status.",
+        ? `1. Call session_brief, and get_project_board (compact, epic_id: ${args.epic_id}).`
+        : "1. Call session_brief and get_project_board (compact).",
       "2. Surface any pending_approvals first (one decision at a time with task UUID, summary, and 1/2/3 options).",
-      "3. Summarize ready TODO, IN_PROGRESS, and BLOCKED tasks, plus any dirty, ahead, or overlapping worktrees.",
+      "3. Summarize ready TODO, delegated IN_PROGRESS, and BLOCKED tasks, plus planned scope_files overlaps.",
     ],
   },
   {

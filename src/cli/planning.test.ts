@@ -128,7 +128,7 @@ describe("readJsonInput & prepare", () => {
     try {
       prepare(schema, { title: "x", lease_id: "bad" }, []);
     } catch (err) {
-      expect((err as Error).message).toContain("--lease wajib");
+      expect((err as Error).message).toContain("Input tidak valid");
       expect((err as Error).message).toContain("title:");
     }
   });
@@ -774,13 +774,14 @@ describe("persona, board, doc, and search handlers", () => {
       { action: "approve_plan", task_id: doneTaskId },
       { approvalSnapshot: planCard?.approval_snapshot },
     );
-    const claimed = await service.callTool("claim_task", {
+    await service.callTool("manage_task", {
+      action: "start",
       task_id: doneTaskId,
       agent_alias: "be",
     });
-    await service.callTool("complete_handoff", {
+    await service.callTool("manage_task", {
+      action: "record",
       task_id: doneTaskId,
-      lease_id: claimed.lease_id,
       handoff_summary: {
         files_modified: [],
         key_decisions: [],

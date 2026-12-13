@@ -54,7 +54,7 @@ describe("claude-code stub drift", () => {
     const md = renderSubagent(adel, ctx, "claude-code");
     const opts = { alias: adel.alias, isOrchestrator: false, cliVersion: "9.9.9" };
     expect(stubDriftIssues("f", md, opts).join()).toContain("CLI v9.9.9");
-    const edited = md.replace("## Boundaries", "## Boundaries\n\n- hand edit");
+    const edited = md.replace("## Guardrails", "## Guardrails\n\n- hand edit");
     const v = md.match(/catenext:version (\S+)/)?.[1] ?? "";
     expect(stubDriftIssues("f", edited, { ...opts, cliVersion: v }).join()).toContain("hash");
   });

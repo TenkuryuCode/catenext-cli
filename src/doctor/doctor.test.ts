@@ -456,7 +456,7 @@ describe("doctor", () => {
     );
   });
 
-  it("reports Claude Code settings, worker entry, conflicts, trust reminder, and stub disallowedTools", async () => {
+  it("reports Claude Code settings, retired worker entry, conflicts, trust reminder, and stale stub tools", async () => {
     await config(["claude-code"]);
     await mkdir(join(root, ".claude", "agents"), { recursive: true });
     await writeFile(join(root, ".claude/CLAUDE.md"), `${ENTRY_MARKER}\n# pointer\n`);
@@ -467,6 +467,10 @@ describe("doctor", () => {
           catenext: {
             command: "catenext",
             args: ["mcp", "--role", "orchestrator", "--root", root],
+          },
+          "catenext-worker": {
+            command: "catenext",
+            args: ["mcp", "--role", "worker", "--root", root],
           },
         },
       }),

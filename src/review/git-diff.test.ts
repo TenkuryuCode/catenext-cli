@@ -9,7 +9,6 @@ import { clearBinCache, resolveBin } from "../core/bin-resolve.js";
 import { loadSkill, SkillError } from "../skills/repo-skills.js";
 import { savePath, setPath } from "../test-helpers/env-path.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { runMergeTreeDryRun } from "../worktrees/merge-dry-run.js";
 import { runGitReadOnly, runGitReadOnlyAsync } from "./git-diff.js";
 
 /**
@@ -88,15 +87,6 @@ describe("git consumers never execute a git planted in the repo", () => {
     onlyPlantedOnPath(root);
     expect(runGitReadOnly(root, ["rev-parse", "HEAD"])).toBeNull();
     expect(await runGitReadOnlyAsync(root, ["rev-parse", "HEAD"])).toBeNull();
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it("merge-tree dry run uses PATH git and degrades to null without one", async () => {
-    const { root, marker, head, gitDir } = await plantedRepo();
-    plantedFirstOnPath(root, gitDir);
-    expect(await runMergeTreeDryRun(root, head, head)).toEqual([]);
-    onlyPlantedOnPath(root);
-    expect(await runMergeTreeDryRun(root, head, head)).toBeNull();
     expect(existsSync(marker)).toBe(false);
   });
 

@@ -22,7 +22,6 @@ import { DEFAULT_PERSONAS, personasForSeed } from "./seed.js";
 export const RECONFIGURE_SLICES = [
   "commands",
   "folder_map",
-  "isolation",
   "platforms",
   "personas",
   "conventions",

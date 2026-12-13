@@ -1,6 +1,4 @@
-import { MCP_TOOL_NAMES } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
-import { TOOL_ANNOTATIONS } from "../mcp/catalog.js";
 import {
   CLAUDE_ALLOW_RULES,
   CLAUDE_ASK_BASH_RULES,
@@ -13,10 +11,8 @@ import {
   isManagedAskRule,
   isManagedPermissionRule,
   isManagedServerName,
-  MCP_DENY,
-  ORCHESTRATOR_DISALLOWED_TOOLS,
   parseMcpRule,
-  personaDisallowedTools,
+  personaTools,
   roleOfServer,
   ruleMatchesRole,
 } from "./claude-rules.js";
@@ -24,13 +20,11 @@ import {
 const tools = (rules: readonly string[]) => rules.map((rule) => parseMcpRule(rule)?.tool);
 
 describe("claude-rules matrix", () => {
-  it("derives 19 allow / 12 ask for catenext and 18 allow for catenext-worker", () => {
+  it("derives 18 allow / 11 ask for the single catenext server", () => {
     const main = CLAUDE_SERVER_RULES.catenext;
-    const worker = CLAUDE_SERVER_RULES["catenext-worker"];
-    expect(main.allow).toHaveLength(19);
-    expect(main.ask).toHaveLength(12);
-    expect(worker.allow).toHaveLength(18);
-    expect(worker.ask).toEqual([]);
+    expect(Object.keys(CLAUDE_SERVER_RULES)).toEqual(["catenext"]);
+    expect(main.allow).toHaveLength(18);
+    expect(main.ask).toHaveLength(11);
     expect(new Set(tools(main.allow))).toEqual(
       new Set([
         "session_brief",
@@ -50,7 +44,6 @@ describe("claude-rules matrix", () => {
         "code_map",
         "find_files",
         "read_symbol",
-        "worktree_status",
         "review_pull_request",
       ]),
     );
@@ -65,37 +58,16 @@ describe("claude-rules matrix", () => {
       "restore_document",
       "save_repo_skill",
       "manage_roots",
-      "epic_run",
       "request_approval",
     ]);
-    expect(tools(worker.allow)).toEqual([
-      "get_project_context",
-      "get_ready_tasks",
-      "claim_task",
-      "release_task",
-      "report_blocker",
-      "complete_handoff",
-      "review_pull_request",
-      "get_document",
-      "search_context",
-      "load_skill",
-      "graph_neighbors",
-      "symbol_search",
-      "symbol_references",
-      "graph_summary",
-      "graph_impact",
-      "code_map",
-      "find_files",
-      "read_symbol",
-    ]);
-    expect(CLAUDE_ALLOW_RULES).toEqual([...main.allow, ...worker.allow]);
+    expect(CLAUDE_ALLOW_RULES).toEqual([...main.allow]);
     expect(CLAUDE_ASK_RULES).toEqual([...main.ask, ...CLAUDE_ASK_BASH_RULES]);
     expect(CLAUDE_ASK_BASH_RULES).toEqual([
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
     ]);
     expect(CLAUDE_SHARED_ASK_RULES).toEqual([...CLAUDE_ASK_BASH_RULES]);
-    expect(CLAUDE_ENABLED_SERVERS).toEqual(["catenext", "catenext-worker"]);
+    expect(CLAUDE_ENABLED_SERVERS).toEqual(["catenext"]);
   });
 
   it("keeps every generated MCP rule exact and inside its server role", () => {
@@ -108,44 +80,33 @@ describe("claude-rules matrix", () => {
     for (const rule of CLAUDE_ASK_RULES) {
       expect(isManagedAskRule(rule)).toBe(true);
     }
-    // Deny entries are exact names too, but may name tools the server's role never exposes.
-    for (const rule of MCP_DENY) expect(parseMcpRule(rule)?.server).toBe("catenext");
-    for (const rule of ORCHESTRATOR_DISALLOWED_TOOLS) expect(ruleMatchesRole(rule)).toBe(true);
-    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(19 + 12 + 2 + 18);
-    expect(ruleMatchesRole("mcp__catenext-worker__create_tasks")).toBe(false);
+    expect(new Set([...CLAUDE_ALLOW_RULES, ...CLAUDE_ASK_RULES]).size).toBe(18 + 11 + 2);
+    expect(ruleMatchesRole("mcp__catenext-worker__claim_task")).toBe(false);
     expect(ruleMatchesRole("mcp__catenext__claim_task")).toBe(false);
     expect(ruleMatchesRole("mcp__other__get_document")).toBe(false);
     expect(ruleMatchesRole("mcp__catenext__*")).toBe(false);
     expect(roleOfServer("catenext")).toBe("orchestrator");
-    expect(roleOfServer("catenext-worker")).toBe("worker");
+    expect(roleOfServer("catenext-worker")).toBeNull();
     expect(roleOfServer("toString")).toBeNull();
   });
 
-  it("denies the 21 non-readOnly catenext tools in MCP_TOOL_NAMES order", () => {
-    expect(MCP_DENY).toHaveLength(21);
-    expect(tools(MCP_DENY)).toEqual(
-      MCP_TOOL_NAMES.filter((tool) => !TOOL_ANNOTATIONS[tool].readOnlyHint),
-    );
-    expect(MCP_DENY.every((rule) => rule.startsWith("mcp__catenext__"))).toBe(true);
-    expect(personaDisallowedTools(false)).toEqual([...MCP_DENY]);
-    expect(personaDisallowedTools(true)).toEqual(["Edit", "Write", "NotebookEdit", ...MCP_DENY]);
-    expect(ORCHESTRATOR_DISALLOWED_TOOLS).toEqual([
-      "mcp__catenext-worker__claim_task",
-      "mcp__catenext-worker__release_task",
-      "mcp__catenext-worker__report_blocker",
-      "mcp__catenext-worker__complete_handoff",
-    ]);
+  it("gives personas a built-in tool allowlist with no MCP", () => {
+    expect(personaTools(false)).toEqual(["Read", "Edit", "Write", "Grep", "Glob", "Bash"]);
+    expect(personaTools(true)).toEqual(["Read", "Grep", "Glob", "Bash"]);
+    for (const tool of [...personaTools(false), ...personaTools(true)]) {
+      expect(tool.startsWith("mcp__")).toBe(false);
+    }
   });
 
-  it("lists the fixed shared deny rules and retired approve deny rules", () => {
-    expect(CLAUDE_DENY_RULES).toHaveLength(8);
+  it("lists the fixed shared deny rules and retired deny rules", () => {
+    expect(CLAUDE_DENY_RULES).toHaveLength(7);
     expect(CLAUDE_DENY_RULES).not.toContain("Bash(catenext task approve *)");
-    expect(CLAUDE_DENY_RULES).not.toContain("Bash(catenext review approve *)");
-    expect(CLAUDE_DENY_RULES).toContain("Bash(catenext epic run start *)");
+    expect(CLAUDE_DENY_RULES).not.toContain("Bash(catenext epic run start *)");
     expect(CLAUDE_DENY_RULES).toContain("Read(**/.env.*)");
     expect(CLAUDE_DENY_RULES_RETIRED).toEqual([
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
+      "Bash(catenext epic run start *)",
     ]);
   });
 

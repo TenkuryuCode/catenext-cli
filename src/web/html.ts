@@ -1826,12 +1826,12 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
 
       const leases = state.snapshot.leases || [];
       document.getElementById("leases-list").innerHTML = leases.length === 0
-        ? '<div class="muted">Tidak ada lease aktif.</div>'
+        ? '<div class="muted">Tidak ada task yang sedang didelegasikan.</div>'
         : leases.map((l) =>
             '<button type="button" class="card-btn" data-task-id="' + esc(l.task_id) + '">' +
               '<div class="card-title">' + esc(l.title) + '</div>' +
-              '<div class="meta"><span class="badge">@' + esc(l.persona || "-") + '</span><span class="badge">' + esc(l.repo) + '</span>' + (l.branch ? '<span class="badge mono">' + esc(l.branch) + '</span>' : '') + '</div>' +
-              (l.worktree_path ? '<div class="mono muted" style="margin-top:4px;">' + esc(l.worktree_path) + '</div>' : '') +
+              '<div class="meta"><span class="badge">@' + esc(l.persona || "-") + '</span><span class="badge">' + esc(l.repo) + '</span></div>' +
+              '<div class="muted" style="margin-top:4px;">Sejak ' + esc(fmtTime(l.started_at)) + '</div>' +
             '</button>'
           ).join("");
     }
@@ -2188,7 +2188,6 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
           '</div>' +
           '<div class="muted">' + esc(p.description) + '</div>' +
           '<div class="meta">' +
-            '<span class="badge">isolation=' + esc(p.isolation.mode) + '</span>' +
             '<span class="badge">mcp=' + esc(p.mcp.profile) + '</span>' +
             (p.work_style ? '<span class="badge">style=' + esc(p.work_style) + '</span>' : '') +
             '<span class="badge">seed=' + esc(p.persona_seed) + '</span>' +
@@ -2417,11 +2416,10 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
         if (t.lease || t.branch || t.integrated_commit) {
           const info = [
             t.branch ? "Branch: " + t.branch.name + " (" + t.branch.repo + ")" : null,
-            t.lease && t.lease.worktree_path ? "Worktree: " + t.lease.worktree_path : null,
-            t.lease ? "Lease expires: " + fmtTime(t.lease.expires_at) : null,
+            t.lease ? "Delegated: @" + (t.lease.persona || "-") + " since " + fmtTime(t.lease.started_at) : null,
             t.integrated_commit ? "Integrated: " + t.integrated_commit.branch + " @ " + t.integrated_commit.sha : null
           ].filter(Boolean).join("\\n");
-          parts.push('<div class="detail-section"><h3>Worktree, Branch &amp; Lease</h3><pre>' + esc(info) + '</pre></div>');
+          parts.push('<div class="detail-section"><h3>Branch &amp; Delegation</h3><pre>' + esc(info) + '</pre></div>');
         }
         if (t.handoff) parts.push('<div class="detail-section"><h3>Handoff</h3><pre>' + esc(JSON.stringify(t.handoff, null, 2)) + '</pre></div>');
 
@@ -2619,7 +2617,7 @@ export function renderDashboardHtml(options: RenderDashboardHtmlOptions): string
               include_tools: [],
               exclude_tools: []
             },
-            isolation: found.isolation,
+            isolation: state.settingsData.settings.isolation,
             approval: found.approval
           });
           showFeedback("ok", "✓ Preset " + found.label + " dimuat ke form. Klik Pratinjau Perubahan untuk melihat diff sebelum menyimpan.");

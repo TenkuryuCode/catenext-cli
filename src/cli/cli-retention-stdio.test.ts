@@ -106,13 +106,10 @@ describe("CLI & MCP stdio — docs lifecycle, epic archive, and GC retention", (
         });
         const doneTaskId = doneTasks.created[0]?.task_id ?? "";
         await h.approveInProcess("approve_plan", doneTaskId);
-        const claimed = await h.mcp(client, "claim_task", {
+        await h.mcp(client, "manage_task", { action: "start", task_id: doneTaskId });
+        await h.mcp(client, "manage_task", {
+          action: "record",
           task_id: doneTaskId,
-          isolation: "task",
-        });
-        await h.mcp(client, "complete_handoff", {
-          task_id: doneTaskId,
-          lease_id: claimed.lease_id,
           handoff_summary: {
             files_modified: ["src\\archived.ts".replace(/\\/g, "/")],
             key_decisions: ["STDIO-ARCHIVED-DECISION-42"],

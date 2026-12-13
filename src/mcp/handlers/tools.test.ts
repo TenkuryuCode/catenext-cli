@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ROLE_TOOLS } from "../catalog.js";
 import { createCatenextMcpServer, LOCAL_TOOLS } from "../server.js";
 import type { McpTransport } from "../stdio.js";
-import { createMcpTestHarness, HANDOFF, HANDOFF_SHA, TASK, textOf } from "./test-helpers.js";
+import { createMcpTestHarness, HANDOFF, TASK, textOf } from "./test-helpers.js";
 
 /** Follow MCP `tools/list` cursors until absent so role catalogs are read in full. */
 async function listAllTools(client: {
@@ -40,8 +40,8 @@ describe("MCP server — tools & role RBAC", () => {
 
   it("meneruskan nama tool dan input tervalidasi ke layanan lokal", async () => {
     const { client, calls } = await setup();
-    await client.callTool({ name: "get_ready_tasks", arguments: {} });
-    expect(calls).toEqual([{ name: "get_ready_tasks", body: { limit: 10 } }]);
+    await client.callTool({ name: "find_files", arguments: {} });
+    expect(calls).toEqual([{ name: "find_files", body: { limit: 50 } }]);
   });
 
   it.each([
@@ -68,18 +68,18 @@ describe("MCP server — tools & role RBAC", () => {
   it("tidak meneruskan project_id dari agen", async () => {
     const { client, calls } = await setup();
     await client.callTool({
-      name: "claim_task",
+      name: "get_project_context",
       arguments: { task_id: TASK, project_id: "00000000-0000-4000-8000-000000000000" },
     });
-    expect(calls).toEqual([{ name: "claim_task", body: { task_id: TASK } }]);
+    expect(calls).toEqual([{ name: "get_project_context", body: { task_id: TASK } }]);
   });
 
   it("menyensor secret di handoff sebelum disimpan dan memberi tahu agen", async () => {
     const { client, calls, logs } = await setup();
     const res = await client.callTool({
-      name: "complete_handoff",
+      name: "manage_task",
       arguments: {
-        lease_id: TASK,
+        action: "record",
         task_id: TASK,
         handoff_summary: {
           ...HANDOFF,
@@ -97,9 +97,9 @@ describe("MCP server — tools & role RBAC", () => {
   it("menolak handoff yang melebihi batas ukuran tanpa memanggil layanan lokal", async () => {
     const { client, calls } = await setup();
     const res = await client.callTool({
-      name: "complete_handoff",
+      name: "manage_task",
       arguments: {
-        lease_id: TASK,
+        action: "record",
         task_id: TASK,
         handoff_summary: {
           ...HANDOFF,
@@ -115,7 +115,10 @@ describe("MCP server — tools & role RBAC", () => {
     const { client } = await setup(() => {
       throw new Error("Repo backend sedang mengerjakan task lain.");
     });
-    const res = await client.callTool({ name: "claim_task", arguments: { task_id: TASK } });
+    const res = await client.callTool({
+      name: "get_project_context",
+      arguments: { task_id: TASK },
+    });
     expect(res.isError).toBe(true);
     expect(textOf(res)).toContain("Repo backend sedang mengerjakan task lain.");
   });
@@ -300,30 +303,6 @@ describe("MCP server — tools & role RBAC", () => {
     expect(textOf(res)).toContain("tidak ada");
   });
 
-  it("meneruskan keputusan review lokal dan menyensor feedback", async () => {
-    const { client, calls } = await setup();
-    const result = await client.callTool({
-      name: "review_pull_request",
-      arguments: {
-        request: {
-          action: "submit",
-          task_id: TASK,
-          lease_id: TASK,
-          head_sha: HANDOFF_SHA,
-          decision: "approve",
-          feedback: "API_KEY=sk_live_abcdefghijklmnop",
-        },
-      },
-    });
-    expect(result.isError).toBeFalsy();
-    expect(calls[0]).toMatchObject({
-      name: "review_pull_request",
-      body: { request: { action: "submit", task_id: TASK, decision: "approve" } },
-    });
-    expect(JSON.stringify(calls[0])).not.toContain("sk_live_abcdefghijklmnop");
-    expect(textOf(result)).toMatch(/secret scrubber menyensor/i);
-  });
-
   it("mempertahankan field path dan query dari SCRUB_TOOL_FIELDS tanpa menyensornya", async () => {
     const { client, calls } = await setup();
     const secretLikePath = "/tmp/token_sk_live_abcdefghijklmnop/repo";
@@ -359,7 +338,7 @@ describe("MCP server — tools & role RBAC", () => {
       expect(JSON.stringify(t.inputSchema)).not.toContain("[0-9a-fA-F]{8}");
     }
     const invalid = await client.callTool({
-      name: "claim_task",
+      name: "get_project_context",
       arguments: { task_id: "not-a-uuid" },
     });
     expect(invalid.isError).toBe(true);
@@ -379,13 +358,13 @@ describe("MCP server — tools & role RBAC", () => {
     }
 
     const byName = new Map(tools.map((t) => [t.name, t]));
-    expect(byName.get("get_ready_tasks")?.annotations).toEqual({
+    expect(byName.get("get_project_board")?.annotations).toEqual({
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
     });
-    expect(byName.get("claim_task")?.annotations).toEqual({
+    expect(byName.get("manage_task")?.annotations).toEqual({
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
@@ -399,8 +378,8 @@ describe("MCP server — tools & role RBAC", () => {
     });
   });
 
-  it("memfilter tool tools/list saat role orchestrator atau worker diset", async () => {
-    for (const role of ["orchestrator", "worker", "reviewer"] as const) {
+  it("memfilter tool tools/list saat role orchestrator diset", async () => {
+    for (const role of ["orchestrator"] as const) {
       const { client } = await setup(undefined, undefined, role);
       const list = await listAllTools(client);
       expect(list.tools.map((t) => t.name).sort()).toEqual([...ROLE_TOOLS[role]].sort());
@@ -409,42 +388,15 @@ describe("MCP server — tools & role RBAC", () => {
     }
   });
 
-  it("enforces role boundaries on tools/call across orchestrator, worker, and reviewer", async () => {
-    const cases: Array<{
-      role: "reviewer" | "worker" | "orchestrator";
-      forbidden: string[];
-    }> = [
-      {
-        role: "reviewer",
-        forbidden: [
-          "claim_task",
-          "complete_handoff",
-          "report_blocker",
-          "create_tasks",
-          "manage_task",
-          "save_document",
-          "upsert_persona",
-        ],
-      },
-      {
-        role: "worker",
-        forbidden: ["create_tasks", "manage_task", "save_document", "upsert_persona"],
-      },
-      {
-        role: "orchestrator",
-        forbidden: ["claim_task", "complete_handoff", "report_blocker"],
-      },
-    ];
-    for (const entry of cases) {
-      const { client } = await setup(undefined, undefined, entry.role);
-      for (const forbidden of entry.forbidden) {
-        await expect(client.callTool({ name: forbidden, arguments: {} })).rejects.toThrow(
-          `Tool ${forbidden} not found`,
-        );
-      }
-      await h.close?.();
-      h.close = undefined;
+  it("hides the removed worker tools from the orchestrator role", async () => {
+    const { client } = await setup(undefined, undefined, "orchestrator");
+    for (const forbidden of ["claim_task", "complete_handoff", "report_blocker", "epic_run"]) {
+      await expect(client.callTool({ name: forbidden, arguments: {} })).rejects.toThrow(
+        `Tool ${forbidden} not found`,
+      );
     }
+    await h.close?.();
+    h.close = undefined;
   });
 
   it("menangani onframeerror, onparseerror, dan kegagalan transport.send tanpa unhandled rejection", async () => {

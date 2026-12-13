@@ -139,22 +139,10 @@ describe("buildUiSnapshot & renderDashboardHtml", () => {
           title: "In progress task",
           status: "IN_PROGRESS",
           position: 1,
-          lease: {
-            id: "lease-hash",
+          delegation: {
             repo: "cli",
             alias: "dx",
-            expiresAt: new Date(NOW + 60_000).toISOString(),
-            worktree: {
-              session: "sess-1",
-              worktree_path: "/tmp/wt-1",
-              base_branch: "main",
-            },
-          },
-          branch: {
-            repo: "cli",
-            name: "catenext/task-2",
-            worktree_path: "/tmp/wt-1",
-            base_branch: "main",
+            startedAt: new Date(NOW - 60_000).toISOString(),
           },
         }),
         makeTask({
@@ -273,9 +261,9 @@ describe("buildUiSnapshot & renderDashboardHtml", () => {
 
   it("listMcpToolCatalogSummary exposes read-only metadata with owning modules and default profiles", () => {
     const summary = listMcpToolCatalogSummary();
-    expect(summary.length).toBe(36);
+    expect(summary.length).toBe(29);
     const withCrud = listMcpToolCatalogSummary({ includeCrud: true });
-    expect(withCrud.length).toBe(40);
+    expect(withCrud.length).toBe(33);
 
     const graphImpact = summary.find((t) => t.name === "graph_impact");
     expect(graphImpact).toBeDefined();
@@ -899,7 +887,7 @@ describe("HTTP server (read-only enforcement & endpoints)", () => {
         tool_catalog: Array<{ name: string; module: string; default_profiles: string[] }>;
       };
       expect(getJson.settings.work_style).toEqual({ value: null, available: false });
-      expect(getJson.tool_catalog.length).toBeGreaterThanOrEqual(30);
+      expect(getJson.tool_catalog.length).toBeGreaterThanOrEqual(29);
       expect(
         getJson.tool_catalog.some((t) => t.name === "graph_impact" && t.module === "graph"),
       ).toBe(true);

@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { keywordFallback } from "../search/index.js";
 import { savePath, setPath } from "../test-helpers/env-path.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { git } from "../worktrees/git-parsers.js";
 import {
   BinaryNotFoundError,
   clearBinCache,
@@ -14,6 +13,7 @@ import {
   requireBin,
   resolveBin,
 } from "./bin-resolve.js";
+import { git } from "./git-parsers.js";
 
 const identity = (p: string) => p;
 

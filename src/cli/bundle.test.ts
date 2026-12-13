@@ -140,7 +140,7 @@ describe("zero-runtime-dep CLI bundle", () => {
   );
 
   it(
-    "menjalankan init, doctor, backup, restore, dan worktree list pada dist/index.js secara lintas platform",
+    "menjalankan init, doctor, backup, dan restore pada dist/index.js secara lintas platform",
     async () => {
       const distBin = join(CLI_DIR, "dist", "index.js");
       if (!existsSync(distBin)) {
@@ -227,18 +227,13 @@ describe("zero-runtime-dep CLI bundle", () => {
         expect(restoreResult.safetyBackup).toBeTruthy();
         expect(existsSync(restoreResult.safetyBackup as string)).toBe(true);
 
-        const worktreeResult = JSON.parse(
-          execFileSync(process.execPath, [distBin, "worktree", "list", "--json"], {
-            cwd: repo,
-            encoding: "utf8",
-          }),
-        ) as { worktrees: Array<{ primary: boolean; status: string; branch: string | null }> };
-        expect(worktreeResult.worktrees).toHaveLength(1);
-        expect(worktreeResult.worktrees[0]).toMatchObject({
-          primary: true,
-          status: "primary",
-          branch: "main",
+        // Catenext no longer manages worktrees: the command is gone from the bundle.
+        const removed = spawnSync(process.execPath, [distBin, "worktree", "list", "--json"], {
+          cwd: repo,
+          encoding: "utf8",
         });
+        expect(removed.status).not.toBe(0);
+        expect(removed.stderr).toContain("unknown command");
       } finally {
         await rmTemp(isolated);
       }

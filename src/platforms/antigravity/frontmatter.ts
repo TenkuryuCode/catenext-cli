@@ -44,11 +44,13 @@ export const ANTIGRAVITY_CODING_REQUIRED_TOOLS = [
 export const ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY = "auto" as const;
 
 /** Disallowed write/shell tools for read/verify-only Antigravity personas (architect, reviewer, scribe, docs). */
-export const ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS = [
-  "write_file",
-  "edit_file",
-  "run_command",
-] as const;
+export const ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS = ["write_file", "edit_file"] as const;
+
+/** Default tools for read/verify Antigravity personas: inspect files and run VERIFY, no edits. */
+export const ANTIGRAVITY_READ_VERIFY_TOOLS = ["read_file", "run_command", "send_message"] as const;
+
+/** Command policy for read/verify personas (documented default, sandboxed). */
+export const ANTIGRAVITY_READ_VERIFY_COMMAND_EXECUTION_POLICY = "sandbox" as const;
 
 function formatYamlList(key: string, items: readonly string[]): string {
   return `${key}: [${items.map((item) => yamlScalar(item)).join(", ")}]`;
@@ -75,12 +77,15 @@ export function buildAntigravityFrontmatter(
   if (persona) {
     const subagent = globalConfig?.subagent ?? true;
     const mainAgent = globalConfig?.mainAgent ?? false;
-    const inheritMcp = globalConfig?.inheritMcp ?? true;
+    // Subagents never call Catenext: no inherited MCP servers unless the global agent opts in.
+    const inheritMcp = globalConfig?.inheritMcp ?? false;
 
     const tools = (() => {
       if (readVerify) {
-        if (!globalConfig?.tools?.length) return [];
-        return globalConfig.tools.filter((tool) => !disallowedSet.has(tool));
+        const base = globalConfig?.tools?.length
+          ? globalConfig.tools
+          : ANTIGRAVITY_READ_VERIFY_TOOLS;
+        return base.filter((tool) => !disallowedSet.has(tool));
       }
       if (globalConfig?.tools?.length) {
         return [...new Set([...globalConfig.tools, ...ANTIGRAVITY_CODING_REQUIRED_TOOLS])].filter(
@@ -90,9 +95,11 @@ export function buildAntigravityFrontmatter(
       return ANTIGRAVITY_CODING_TOOLS.filter((tool) => !disallowedSet.has(tool));
     })();
 
-    const commandExecutionPolicy = readVerify
-      ? undefined
-      : (globalConfig?.commandExecutionPolicy ?? ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY);
+    const commandExecutionPolicy =
+      globalConfig?.commandExecutionPolicy ??
+      (readVerify
+        ? ANTIGRAVITY_READ_VERIFY_COMMAND_EXECUTION_POLICY
+        : ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY);
 
     return markdownFrontmatterLines(name, description, [
       `model: ${yamlScalar(model)}`,

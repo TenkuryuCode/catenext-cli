@@ -205,31 +205,16 @@ describe("antigravity orchestrator stub (balanced & lean profiles)", () => {
     }
   });
 
-  it("prints only the active isolation mode (inplace, epic, or task)", () => {
+  it("describes host-managed isolation identically for every mode", () => {
     for (const profile of ["balanced", "lean"] as const) {
-      const inplace = renderAntigravityOrchestratorBody(
-        makeCtx({ isolation: { mode: "inplace", max_worktrees: 2 } }),
-        { profile },
+      const bodies = (["inplace", "epic", "task"] as const).map((mode) =>
+        renderAntigravityOrchestratorBody(makeCtx({ isolation: { mode, max_worktrees: 2 } }), {
+          profile,
+        }),
       );
-      expect(inplace).toContain("`inplace`");
-      expect(inplace).not.toContain("`epic`");
-      expect(inplace).not.toContain("`task`");
-
-      const epic = renderAntigravityOrchestratorBody(
-        makeCtx({ isolation: { mode: "epic", max_worktrees: 2 } }),
-        { profile },
-      );
-      expect(epic).toContain("`epic`");
-      expect(epic).not.toContain("`inplace`");
-      expect(epic).not.toContain("`task`");
-
-      const task = renderAntigravityOrchestratorBody(
-        makeCtx({ isolation: { mode: "task", max_worktrees: 4 } }),
-        { profile },
-      );
-      expect(task).toContain("`task`");
-      expect(task).not.toContain("`inplace`");
-      expect(task).not.toContain("`epic`");
+      expect(new Set(bodies).size).toBe(1);
+      expect(bodies[0]).toContain("Catenext manages no");
+      expect(bodies[0]).not.toContain("`epic`");
     }
   });
 
@@ -285,37 +270,18 @@ describe("antigravity persona stubs (deduplication, active isolation, token budg
     }
   });
 
-  it("renders only the active isolation mode for implementer personas", () => {
+  it("renders the same execution-only persona body for every isolation mode", () => {
     for (const profile of ["balanced", "lean"] as const) {
-      const inplace = renderAntigravityPersonaBody(
-        bePersona,
-        makeCtx({ work_style: profile, isolation: { mode: "inplace", max_worktrees: 2 } }),
-        { profile },
+      const bodies = (["inplace", "epic", "task"] as const).map((mode) =>
+        renderAntigravityPersonaBody(
+          bePersona,
+          makeCtx({ work_style: profile, isolation: { mode, max_worktrees: 2 } }),
+          { profile },
+        ),
       );
-      expect(inplace).toContain("`inplace`");
-      expect(inplace).not.toContain("--create-worktree");
-      expect(inplace).not.toContain("`epic`");
-      expect(inplace).not.toContain("`task`");
-
-      const epic = renderAntigravityPersonaBody(
-        bePersona,
-        makeCtx({ work_style: profile, isolation: { mode: "epic", max_worktrees: 2 } }),
-        { profile },
-      );
-      expect(epic).toContain("`epic`");
-      expect(epic).not.toContain("--create-worktree");
-      expect(epic).not.toContain("`inplace`");
-      expect(epic).not.toContain("`task`");
-
-      const task = renderAntigravityPersonaBody(
-        bePersona,
-        makeCtx({ work_style: profile, isolation: { mode: "task", max_worktrees: 4 } }),
-        { profile },
-      );
-      expect(task).toContain("`task`");
-      expect(task).toContain("--create-worktree");
-      expect(task).not.toContain("`inplace`");
-      expect(task).not.toContain("`epic`");
+      expect(new Set(bodies).size).toBe(1);
+      expect(bodies[0]).toMatch(/(?:No|Do not run) `catenext`/);
+      expect(bodies[0]).not.toContain("--create-worktree");
     }
   });
 
@@ -334,7 +300,7 @@ describe("antigravity persona stubs (deduplication, active isolation, token budg
       expect(balanced).toContain(SUBAGENT_MARKER);
       expect(lean).toContain(SUBAGENT_MARKER);
       expect(lean).toContain("subagent: true");
-      expect(lean).toContain("inheritMcp: true");
+      expect(lean).toContain("inheritMcp: false");
       if (persona.alias === "be") {
         expect(lean).toContain(
           "tools: [read_file, write_file, edit_file, run_command, send_message]",
@@ -342,8 +308,8 @@ describe("antigravity persona stubs (deduplication, active isolation, token budg
         expect(lean).toContain("commandExecutionPolicy: auto");
         expect(lean).not.toContain("disallowedTools:");
       } else {
-        expect(lean).toContain("disallowedTools: [write_file, edit_file, run_command]");
-        expect(lean).not.toContain("commandExecutionPolicy:");
+        expect(lean).toContain("disallowedTools: [write_file, edit_file]");
+        expect(lean).toContain("commandExecutionPolicy: sandbox");
       }
       expect(estimateTokens(lean)).toBeLessThan(estimateTokens(balanced));
       expect(renderSubagent(persona, leanCtx, "antigravity")).toBe(lean);

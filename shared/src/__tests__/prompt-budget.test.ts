@@ -52,7 +52,7 @@ describe("canonical prompt budgets", () => {
       bootstrap: 600,
       core: 1200,
       repo_context: 600,
-      persona_stub: 400,
+      persona_stub: 550,
       persona_slice: 150,
       skill_trigger: 25,
     });
@@ -78,32 +78,15 @@ describe("canonical prompt budgets", () => {
           renderPersonaStub("reviewer", { mode: "reviewer" }),
           renderPersonaStub("arch", { mode: "read-verify" }),
         ]) {
-          expect(stub).toContain("grep/rg");
-          expect(stub).toContain("worktree root");
-          expect(stub).toContain("git stash");
-          expect(stub).toContain("code_map");
-          expect(stub).toContain("find_files");
-          expect(stub).toContain("symbol_search");
-          expect(stub).toContain("graph_neighbors");
-          expect(stub).toContain("search_context(code)");
-          expect(stub).toContain("get_document(outline_only/section)");
+          expect(stub).toContain("whole brief");
+          expect(stub).toContain("Do not run catenext");
+          expect(stub).toContain("never stash");
           expect(stub).toContain("GRAPH_HINTS");
+          expect(stub).toContain("REPORT: BRANCH, SHA, FILES, VERIFY");
+          expect(stub).not.toContain("claim_task");
+          expect(stub).not.toContain("context_pack");
         }
-        for (const workerStub of [
-          renderPersonaStub("be"),
-          renderPersonaStub("arch", { mode: "read-verify" }),
-        ]) {
-          expect(workerStub).toContain("claim_task (include_context: true, compact: true)");
-          expect(workerStub).not.toContain(
-            "get_ready_tasks (agent_alias, compact, include_context)",
-          );
-          expect(workerStub).toContain(
-            "context_pack (graph_slice, test_files, sync_board_excerpt, doc_hints)",
-          );
-        }
-        const reviewerStub = renderPersonaStub("reviewer", { mode: "reviewer" });
-        expect(reviewerStub).toContain("review_context_pack");
-        expect(reviewerStub).toContain("graph_impact");
+        expect(renderPersonaStub("reviewer", { mode: "reviewer" })).toContain("no edits");
         // Headroom check: even with confirmed Claude Code wrapper + rule (~412 chars), stays <= 400 tokens.
         verifyBudget("persona_stub", `${renderPersonaStub("security")}\n${"x".repeat(412)}`);
       },
@@ -111,7 +94,7 @@ describe("canonical prompt budgets", () => {
   }
 
   it("limits each skill trigger and keeps bodies on demand", () => {
-    expect(SKILL_TRIGGERS).toHaveLength(6);
+    expect(SKILL_TRIGGERS).toHaveLength(4);
     for (const line of SKILL_TRIGGERS) {
       expect(line).not.toContain("\n");
       verifyBudget("skill_trigger", line);
@@ -163,7 +146,8 @@ describe("canonical prompt budgets", () => {
     expect(core).toContain("overrides.max_scope_files");
     expect(core).toContain("targeted tests");
     expect(core).toContain("`session_brief` + `sync-board`");
-    expect(core).toContain("compacting");
+    expect(core).toContain("catenext task brief <id>");
+    expect(core).toContain("catenext task record <id>");
   });
 
   it("checks exact measurePromptBudget boundaries and legacy/variant prompt slices", () => {

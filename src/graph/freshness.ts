@@ -3,9 +3,9 @@ import { type Dirent, lstatSync, readdirSync, readFileSync, realpathSync, statSy
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveBin } from "../core/bin-resolve.js";
+import { cleanGitEnv, SAFE_GIT_ARGS } from "../core/git-parsers.js";
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_SKIP_DIRS, isWithinRoot } from "../workspace/index.js";
 import { computeNestedRootExcludesSync, isInsideAnyDir } from "../workspace/roots.js";
-import { cleanGitEnv, SAFE_GIT_ARGS } from "../worktrees/git-parsers.js";
 import { type GraphRootDirs, isGraphParserCurrent, withDatabase } from "./db-helpers.js";
 import { CODE_EXT } from "./parser-constants.js";
 import { safeRealpathSync, toRelInsideRoot } from "./resolvers/shared.js";

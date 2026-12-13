@@ -249,7 +249,7 @@ export function upsertVersionedEpicSummary(
 }
 
 /**
- * Format a compact epic summary excerpt for `claim_task` (`context_pack.epic_summary`) or
+ * Format a compact epic summary excerpt for `task brief` (`goal.epic_summary`) or
  * `get_project_context` (`epic_summary`), falling back safely when summary is stale or missing.
  */
 export function resolveEpicSummaryText(

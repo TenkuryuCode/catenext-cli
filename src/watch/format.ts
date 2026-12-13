@@ -52,23 +52,17 @@ export function formatWatchSnapshot(
   if (totals) lines.push(styler.dim(`  totals: ${totals}`));
 
   lines.push("");
-  lines.push(styler.bold("## Active leases / worktrees"));
+  lines.push(styler.bold("## Delegated (IN_PROGRESS)"));
   if (snapshot.leases.length === 0) {
     lines.push(styler.dim("  (none)"));
   } else {
     const leaseRows = snapshot.leases.map((lease) => {
       const who = lease.persona ?? "?";
-      const branch = lease.branch
-        ? lease.base_branch
-          ? `${lease.branch} (base=${lease.base_branch})`
-          : lease.branch
-        : "no-branch";
       return {
         task: lease.task_id.slice(0, 8),
         who: `@${who}`,
-        branch,
-        worktree: lease.worktree_path ?? "-",
-        expires: formatRelativeTime(lease.expires_at),
+        repo: lease.repo,
+        since: formatRelativeTime(lease.started_at),
         title: briefText(lease.title, 40),
       };
     });
@@ -77,9 +71,8 @@ export function formatWatchSnapshot(
         [
           { key: "task", label: "TASK" },
           { key: "who", label: "WHO" },
-          { key: "branch", label: "BRANCH" },
-          { key: "worktree", label: "WORKTREE" },
-          { key: "expires", label: "EXPIRES" },
+          { key: "repo", label: "REPO" },
+          { key: "since", label: "SINCE" },
           { key: "title", label: "TITLE" },
         ],
         leaseRows,

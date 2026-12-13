@@ -349,7 +349,6 @@ export async function gcProjectService(
         compact_history: options.compact_history,
         active_embedding_model: activeModel,
         db_file_path: ctx.stateFile,
-        repo_root: ctx.repoRoot,
       }),
     );
     return preview ?? fail("not_found", "Current project database required for read-only preview.");
@@ -361,7 +360,6 @@ export async function gcProjectService(
       compact_history: options.compact_history,
       active_embedding_model: activeModel,
       db_file_path: file,
-      repo_root: ctx.repoRoot,
     }),
   );
   await ensurePrivateStateFile(existed, ctx.stateFile);

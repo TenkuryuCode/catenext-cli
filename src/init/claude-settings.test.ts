@@ -187,7 +187,7 @@ describe("editClaudeSettings (pure)", () => {
       ...CLAUDE_ENABLED_SERVERS,
     ]);
     expect(result.stale).toEqual(["enabledMcpjsonServers catenext-old"]);
-    expect(result.added).toContain("enabledMcpjsonServers catenext-worker");
+    expect(result.added).not.toContain("enabledMcpjsonServers catenext-worker");
   });
 
   it("manages only exact deny and Bash approve ask strings in shared settings", () => {
@@ -295,9 +295,7 @@ describe("removeClaudeSettings (pure)", () => {
     // A plain inline list is expanded one value per line on write and stays expanded.
     const inline = '{\n  "permissions": {\n    "deny": ["Bash(rm *)"]\n  }\n}\n';
     const written = shared(inline).after;
-    expect(written).toContain(
-      '"deny": [\n      "Bash(rm *)",\n      "Bash(catenext epic run start *)",',
-    );
+    expect(written).toContain('"deny": [\n      "Bash(rm *)",\n      "Edit(/.mcp.json)",');
     expect(removeClaudeSettings(written, "shared")).toBe(
       '{\n  "permissions": {\n    "deny": [\n      "Bash(rm *)"\n    ]\n  }\n}\n',
     );
@@ -359,7 +357,10 @@ describe("repo planning", () => {
   it("reports stale values as pending without prune and prunes them with prune", async () => {
     await write(
       CLAUDE_LOCAL_SETTINGS,
-      FRESH_LOCAL.replace('"catenext",', '"catenext-old",\n    "catenext",'),
+      FRESH_LOCAL.replace(
+        '"enabledMcpjsonServers": [\n',
+        '"enabledMcpjsonServers": [\n    "catenext-old",\n',
+      ),
     );
     await write(CLAUDE_SHARED_SETTINGS, FRESH_SHARED);
     const pending = await planClaudeSettings(root, { prune: false });
@@ -419,10 +420,9 @@ describe("repo planning", () => {
       JSON.stringify({ permissions: { allow: ["mcp__catenext__session_brief", "Read"] } }),
     );
     const plan = await planClaudeSettings(root, { prune: true });
+    // The retired catenext-worker server no longer conflicts with anything Catenext writes.
     expect(plan.warnings).toEqual([
-      expect.stringContaining('"mcp__catenext" memblokir 19 izin allow'),
-      expect.stringContaining('"mcp__catenext-worker__claim_task" memblokir 1 izin allow'),
-      expect.stringContaining('disabledMcpjsonServers berisi "catenext-worker"'),
+      expect.stringContaining('"mcp__catenext" memblokir 18 izin allow'),
       expect.stringContaining(`${CLAUDE_SHARED_SETTINGS}: permissions.allow berisi 1 aturan`),
     ]);
     expect((await inspectClaudeSettings(root)).conflicts).toEqual(plan.warnings);

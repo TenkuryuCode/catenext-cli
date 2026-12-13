@@ -67,6 +67,37 @@ describe("local sync", () => {
     expect((await planSync(opts)).edits).toEqual([]);
   });
 
+  it("removes obsolete pre-1.0 config keys only with --fix and keeps comments", async () => {
+    const original = await read(CONFIG_PATH);
+    const legacy =
+      `${original.replace(/\n$/, "")}\n` +
+      "isolation:\n  mode: inplace\n  max_worktrees: 2\n" +
+      "lease:\n  ttl_minutes: 10\n" +
+      "# team note: keep me\nmcp:\n  profile: minimal\n  modules:\n    graph: true\n    worktree: true\n";
+    await write(CONFIG_PATH, legacy);
+    const preview = await planSync({ root, fix: false, defaultCommand: NEW });
+    expect(preview.edits.find((edit) => edit.path === CONFIG_PATH)).toBeUndefined();
+    expect(
+      preview.findings.some(
+        (finding) =>
+          finding.level === "fixable" &&
+          finding.message.includes("isolation, lease, mcp.modules.worktree"),
+      ),
+    ).toBe(true);
+
+    const fixed = await planSync({ root, fix: true, defaultCommand: NEW });
+    await applyFileEdits(root, fixed.edits);
+    const after = await read(CONFIG_PATH);
+    expect(after).not.toContain("isolation:");
+    expect(after).not.toContain("lease:");
+    expect(after).not.toContain("worktree: true");
+    expect(after).toContain("graph: true");
+    expect(after).toContain("# team note: keep me");
+    expect((await readConfig(root)).mcp?.profile).toBe("minimal");
+    const again = await planSync({ root, fix: true, defaultCommand: NEW });
+    expect(again.edits.find((edit) => edit.path === CONFIG_PATH)).toBeUndefined();
+  });
+
   it("repairs duplicates and stale commands only with --fix and keeps comments", async () => {
     const source =
       '{"mcpServers": {\n  "catenext":{"command":"catenext","args":["mcp"]},\n  // neighbor comment\n  "x"  : {"command":"x","args":[]},\n  "catenext":{"command":"/gone/node","args":["/gone/script.js","mcp"]},\n}}\n';
@@ -271,7 +302,7 @@ describe("local sync", () => {
   });
 });
 
-describe("Claude Code catenext-worker entry", () => {
+describe("Claude Code single catenext server (retired catenext-worker)", () => {
   const opts = { platforms: ["claude-code"] as const, defaultCommand: NEW };
   const args = (role: string, base: string[] = []) => [
     ...base,
@@ -284,60 +315,42 @@ describe("Claude Code catenext-worker entry", () => {
     root,
   ];
 
-  it("is written by init next to catenext and re-sync is a no-op", async () => {
+  it("init writes only catenext and re-sync is a no-op", async () => {
     const servers = json(await read(".mcp.json")).mcpServers;
-    expect(Object.keys(servers)).toEqual(["gh", "catenext", "catenext-worker"]);
-    expect(servers["catenext-worker"]).toEqual({
-      command: CMD.command,
-      args: args("worker", CMD.args),
-    });
+    expect(Object.keys(servers)).toEqual(["gh", "catenext"]);
     expect(await read(".mcp.json")).toContain("// user comment");
     expect((await planSync({ root, ...opts, fix: true })).edits).toEqual([]);
     expect(Object.keys(json(await read(".cursor/mcp.json")).mcpServers)).toEqual(["catenext"]);
   });
 
-  it("migrates a legacy single-entry config only with --fix", async () => {
+  it("removes a managed catenext-worker entry only with --fix", async () => {
     const legacy = `{\n  // user comment\n  "mcpServers": {\n    "catenext": ${JSON.stringify({
       command: "catenext",
       args: args("orchestrator"),
+    })},\n    "catenext-worker": ${JSON.stringify({
+      command: "catenext",
+      args: args("worker"),
     })}\n  }\n}\n`;
     await write(".mcp.json", legacy);
     const plan = await planSync({ root, ...opts, fix: false });
     expect(plan.edits).toEqual([]);
     expect(plan.findings).toMatchObject([
-      { level: "fixable", message: expect.stringContaining("catenext-worker belum ada") },
+      { level: "fixable", message: expect.stringContaining("catenext-worker sudah tidak dipakai") },
     ]);
     const fix = await planSync({ root, ...opts, fix: true });
     expect(fix.findings).toMatchObject([
-      { level: "ok", message: ".mcp.json: entri catenext-worker ditambahkan." },
+      { level: "ok", message: ".mcp.json: entri catenext-worker dihapus." },
     ]);
     await applyFileEdits(root, fix.edits);
     const text = await read(".mcp.json");
     expect(text).toContain("// user comment");
     expect(json(text).mcpServers).toEqual({
       catenext: { command: "catenext", args: args("orchestrator") },
-      "catenext-worker": { command: "catenext", args: args("worker") },
     });
     expect((await planSync({ root, ...opts, fix: false })).edits).toEqual([]);
   });
 
-  it("dedupes managed worker entries and rewrites the role with --fix", async () => {
-    const main = JSON.stringify({ command: "catenext", args: args("orchestrator") });
-    const worker = (role: string) => JSON.stringify({ command: "catenext", args: args(role) });
-    await write(
-      ".mcp.json",
-      `{"mcpServers":{"catenext":${main},"catenext-worker":${worker("worker")},"catenext-worker":${worker("reviewer")}}}`,
-    );
-    const plan = await planSync({ root, ...opts, fix: false });
-    expect(plan.edits).toEqual([]);
-    expect(plan.findings).toMatchObject([{ level: "fixable" }]);
-    await applyFileEdits(root, (await planSync({ root, ...opts, fix: true })).edits);
-    const text = await read(".mcp.json");
-    expect(text.match(/"catenext-worker"/g)).toHaveLength(1);
-    expect(json(text).mcpServers["catenext-worker"].args).toEqual(args("worker"));
-  });
-
-  it("warns on an unmanaged worker entry and keeps it through sync and remove", async () => {
+  it("keeps an unmanaged catenext-worker entry through sync and remove", async () => {
     const foreign = { command: "other-tool", args: ["serve"] };
     await write(
       ".mcp.json",
@@ -346,7 +359,6 @@ describe("Claude Code catenext-worker entry", () => {
     const plan = await planSync({ root, ...opts, fix: true });
     expect(plan.findings).toMatchObject([
       { level: "ok", message: ".mcp.json: entri catenext ditambahkan." },
-      { level: "warn", message: expect.stringContaining("tidak diambil alih") },
     ]);
     await applyFileEdits(root, plan.edits);
     expect(json(await read(".mcp.json")).mcpServers).toEqual({
@@ -453,7 +465,6 @@ describe("local remove", () => {
     await write(".catenext/skills/dev.md", "keep skill");
     const edits = await planRemove({ root, platforms: ["claude-code"] });
     expect(json(await read(".mcp.json")).mcpServers.catenext).toBeTruthy();
-    expect(json(await read(".mcp.json")).mcpServers["catenext-worker"]).toBeTruthy();
     await applyFileEdits(root, edits);
     expect(await read(".mcp.json")).toContain("// user comment");
     expect(json(await read(".mcp.json"))).toEqual({

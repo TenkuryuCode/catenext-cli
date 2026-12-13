@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isReadVerifyPersona, RUN_STEP } from "@catenext/shared";
 import { ConfigError, isMissingFile } from "../../core/config.js";
 import { renameWithRetry, unlinkWithRetry } from "../../core/fs-retry.js";
 import { DEFAULT_PERSONAS } from "../../init/seed.js";
 import { DEFAULT_SKILLS, type SeedSkill } from "../../skills/seed-skills.js";
+import { renderExecutionBody } from "../shared/execution-body.js";
+import { personaDescription } from "../shared/persona-meta.js";
 import { markdownFrontmatterLines } from "../shared/serialize.js";
-import { isReviewerPersona, personaDescription } from "../shared/subagent-body.js";
 import type { PersonaItem } from "../types.js";
 import { buildAntigravityFrontmatter } from "./frontmatter.js";
 import {
@@ -182,10 +182,10 @@ export function renderGlobalAntigravityOrchestrator(): string {
     "",
     "## Workflow",
     "",
-    "- Follow the isolation mode returned by `session_brief` (`inplace`, `epic`, or `task`).",
+    "- Isolation is host-managed (IDE worktree or current checkout); Catenext manages no worktrees.",
     "- Read `runtime.platform` and `personas[].platform_models` from `session_brief` / `get_project_context` (default `inherit`).",
     "- Before `create_tasks`, locate targets via `code_map` / `symbol_search` / `graph_impact` and populate `scope_files`, `doc_refs`, and `verify_command`.",
-    "- Delegate with `TASK_ID`, `WORKTREE`, `GOAL`, `FILES`, `GRAPH_HINTS`, `CONTRACTS`, `VERIFY`, `CONSTRAINTS`, `DONE WHEN`. Do not implement persona tasks unless asked.",
+    "- Delegate: `catenext task start <id>`, send `catenext task brief <id>` verbatim, then on the subagent's REPORT run `catenext task record <id> ...`. Do not implement persona tasks unless asked.",
     "",
     "## Human approval",
     "",
@@ -199,46 +199,10 @@ export function renderGlobalAntigravityOrchestrator(): string {
 
 /**
  * Render a project-agnostic global persona stub for `~/.gemini/config/agents/<alias>.md`.
- * Deliberately omits repo-specific `Stack`, `Owned repos`, `repoName`, and `layout`; runtime facts come from `claim_task`.
+ * Deliberately omits repo-specific facts: they arrive in the orchestrator's delegated brief.
  */
 export function renderGlobalAntigravityPersona(persona: PersonaItem): string {
   assertSafeSlug(persona.alias, "Alias persona");
-  const isReviewer = isReviewerPersona(persona);
-  const isReadVerify = isReadVerifyPersona(persona);
-  const aliasJson = JSON.stringify(persona.alias);
-  const rules =
-    persona.rules.length > 0
-      ? persona.rules.map((r) => `- ${r}`)
-      : ["- Follow task scope, contracts, and verification commands from claim."];
-
-  const workflow = isReviewer
-    ? [
-        "## Workflow (one review per call, read-only)",
-        "",
-        `1. Call \`review_pull_request\` (\`action: "claim"\`, \`task_id\`, \`agent_alias: ${aliasJson}\`, \`compact: true\`, \`include_context: true\`); if no \`TASK_ID\` was provided, call \`action: "list"\` first.`,
-        "2. Inspect `review_context_pack` (`diff_meta`, `handoff_decisions`, `verification_command`, `sync_board_excerpt`) before fetching extra docs or diffs.",
-        "3. Run read-only verification if needed; do **not** edit files, create worktrees, or merge default/`main`.",
-        '4. Submit local recommendation via `review_pull_request` (`action: "submit"`, `decision: "approve" | "request_changes"`, `feedback`) or `report_blocker`. (`approve` is a recommendation only; human runs `catenext review approve`.)',
-        "5. Report back concisely: task UUID, `head_sha`, `decision`, key findings, and verify output.",
-      ]
-    : isReadVerify
-      ? [
-          "## Workflow (one task per call, read/verify only)",
-          "",
-          `1. Call \`claim_task\` (\`task_id\`, \`agent_alias: ${aliasJson}\`, \`compact: true\`, \`include_context: true\`); if no \`TASK_ID\` was provided, call \`get_ready_tasks\` first.`,
-          "2. Read runtime project facts, `scope_files`, `doc_refs`, `verify_command`, and `context_pack` from the claim response.",
-          "3. Run read-only inspection/verification; do **not** edit application code or merge default/`main`.",
-          "4. Finish with `complete_handoff` (concise decisions, contracts, file paths) or `report_blocker`, then report to the orchestrator.",
-        ]
-      : [
-          "## Workflow (one task per call, claimed checkout)",
-          "",
-          `1. Call \`claim_task\` (\`task_id\`, \`agent_alias: ${aliasJson}\`, \`compact: true\`, \`include_context: true\`); if no \`TASK_ID\` was provided, call \`get_ready_tasks\` first.`,
-          "2. Read runtime project facts, `scope_files`, `doc_refs`, `verify_command`, and `context_pack` from the claim response.",
-          "3. Work only in the claimed checkout/branch and `scope_files` and commit there. Never run `git stash` or merge to default/`main`.",
-          `4. ${RUN_STEP} Handoff: concise decisions, changed contracts, file paths. Blocked: \`report_blocker\`. Then report to the orchestrator.`,
-        ];
-
   return [
     ...buildAntigravityFrontmatter(
       persona.alias,
@@ -249,25 +213,7 @@ export function renderGlobalAntigravityPersona(persona: PersonaItem): string {
     ANTIGRAVITY_GLOBAL_PERSONA_MARKER,
     "<!-- Generated by `catenext` global sync (opt-in). Workspace `.agents/agents/` overrides per repo. -->",
     "",
-    `You are Catenext persona **${persona.alias}** (role: ${persona.role}).`,
-    "",
-    "## Runtime context",
-    "",
-    "- This is a project-agnostic global agent stub. Load all repo-specific facts, stack, scope, and contracts from `session_brief` / `claim_task` (`context_pack`).",
-    "- If you need another persona's area, report `ASK: <persona> · NEED: <one line> · BLOCKS: <task id>` to the orchestrator.",
-    "",
-    ...workflow,
-    "",
-    "## Boundaries",
-    "",
-    "- Do not call `create_tasks`, `manage_task`, or `upsert_persona`, and never run approve.",
-    "- Never run `git stash` (shared across worktrees) and never merge to default/`main`.",
-    "- Never publish credentials, tokens, or `.env` secrets in handoffs, docs, commits, or PRs.",
-    "",
-    "## Rules",
-    "",
-    ...rules,
-    "",
+    renderExecutionBody(persona, { stack: [], personas: [] }, "antigravity", { project: false }),
   ].join("\n");
 }
 

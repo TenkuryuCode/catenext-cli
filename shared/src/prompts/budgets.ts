@@ -4,7 +4,7 @@ export const PROMPT_BUDGETS = {
   bootstrap: 600,
   core: 1200,
   repo_context: 600,
-  persona_stub: 400,
+  persona_stub: 550,
   persona_slice: 150,
   skill_trigger: 25,
 } as const;

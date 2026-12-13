@@ -6,31 +6,25 @@ import {
   type McpToolOutput,
   type ReviewResult,
 } from "@catenext/shared";
-import { requireHumanApproval, requireHumanEpicRunApproval } from "../core/approval-policy.js";
+import { requireHumanApproval } from "../core/approval-policy.js";
 import { LocalServiceError } from "../core/errors.js";
 import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep } from "../core/scrubber.js";
 import { loadSessionBriefSlice } from "../db/project-codec.js";
 import { insertTaskEvents } from "../db/task-events.js";
-import { saveRun } from "../epic-run/index.js";
 import { checkGraphFreshness } from "../graph/freshness.js";
 import { microReindexModifiedFiles } from "../graph/micro-reindex.js";
 import { readSymbol } from "../graph/read-symbol.js";
 import { enrichReviewResult, type PreparedReviewResult } from "../review/workflow.js";
-import { cleanupAfterEpicApproval } from "../worktrees/lifecycle.js";
 import { formatBoardSlice } from "./board.js";
 import { buildSessionBriefFromSlice } from "./brief.js";
 import { sessionBriefHints } from "./brief-hints.js";
-import type { PreparedEpicClaim } from "./claim.js";
-import { type ClaimContextSnapshot, enrichClaimContext } from "./claim-context.js";
-import { rerankClaimContextPack } from "./claim-response.js";
 import { requireCrudPermission } from "./permissions.js";
 import { resolveEmbeddingClient } from "./search.js";
-import { callCrudTool, callSingleTaskMutation } from "./task-mutations.js";
+import { callCrudTool } from "./task-mutations.js";
 import {
   ensurePrivateStateFile,
   fail,
   isReadOnlyMcpTool,
-  isSingleTaskMutationTool,
   type ReadOnlyMcpToolName,
   type ServiceContext,
 } from "./types.js";
@@ -69,8 +63,6 @@ export async function callServiceTool<K extends McpToolName>(
   name: K,
   input: unknown,
   local?: {
-    beforeClaim?: K extends "claim_task" ? (() => Promise<void>) | undefined : never;
-    epicClaim?: K extends "claim_task" ? PreparedEpicClaim | undefined : never;
     approvalSnapshot?: K extends "manage_task" ? string : never;
   },
 ): Promise<McpToolOutput<K>> {
@@ -88,21 +80,13 @@ export async function callServiceTool<K extends McpToolName>(
     const result = await callCrudTool(ctx, toolName, parsed.data);
     return contract.output.parse(result) as McpToolOutput<K>;
   }
-  if (isSingleTaskMutationTool(toolName)) {
-    const result = await callSingleTaskMutation(ctx, toolName, parsed.data);
-    return contract.output.parse(result) as McpToolOutput<K>;
-  }
   if (name === "manage_task") {
     requireHumanApproval(ctx.caller, MCP_TOOLS.manage_task.input.parse(parsed.data));
   }
-  if (name === "epic_run") {
-    requireHumanEpicRunApproval(ctx.caller, MCP_TOOLS.epic_run.input.parse(parsed.data));
-  }
-  const leaseId = "lease_id" in parsed.data ? parsed.data.lease_id : undefined;
   const isCodeSearch =
     toolName === "search_context" &&
     (parsed.data as { sources?: readonly string[] }).sources?.includes("code");
-  if (isServiceReadOnlyTool(toolName) && leaseId === undefined && !isCodeSearch) {
+  if (isServiceReadOnlyTool(toolName) && !isCodeSearch) {
     if (toolName === "list_epics") {
       const parsedInput = MCP_TOOLS.list_epics.input.parse(parsed.data);
       const epics = await ctx.store.readEpicSummaries(
@@ -133,7 +117,6 @@ export async function callServiceTool<K extends McpToolName>(
           repo: ctx.config.repo_name,
           runtime: ctx.resolveRuntime(),
           slice,
-          nowMs: Date.now(),
           verbose: Boolean(verbose),
         });
         return { out: contract.output.parse(brief) as McpToolOutput<K>, hintSnapshot };
@@ -244,104 +227,51 @@ export async function callServiceTool<K extends McpToolName>(
     });
   }
   const existed = existsSync(ctx.stateFile);
-  const { out, hintSnapshot, claimContext, reviewContext, epicApproval } =
-    await ctx.store.transaction(
-      ctx.config.project_id,
-      ctx.config.repo_name,
-      async (project, dirty, db, afterSave) => {
-        if (name === "claim_task") await local?.beforeClaim?.();
-        const tools = new LocalWorkflow(
-          project,
-          ctx.config,
-          ctx.repoRoot,
-          db,
-          Date.now(),
-          dirty,
-          ctx.caller,
-          resolveEmbeddingClient(ctx),
-          ctx.resolveRuntime(),
+  const { out, reviewContext } = await ctx.store.transaction(
+    ctx.config.project_id,
+    ctx.config.repo_name,
+    async (project, dirty, db, afterSave) => {
+      const tools = new LocalWorkflow(
+        project,
+        ctx.config,
+        ctx.repoRoot,
+        db,
+        Date.now(),
+        dirty,
+        ctx.caller,
+        resolveEmbeddingClient(ctx),
+        ctx.resolveRuntime(),
+      );
+      let result: unknown;
+      let reviewContext: PreparedReviewResult | undefined;
+      if (toolName === "review_pull_request") {
+        const prepared = tools.reviewPullRequest(
+          MCP_TOOLS.review_pull_request.input.parse(parsed.data),
         );
-        tools.tick(leaseId, name);
-        if (toolName === "session_brief") {
-          const { verbose } = MCP_TOOLS.session_brief.input.parse(parsed.data);
-          const { brief, hintSnapshot } = tools.sessionBrief(Boolean(verbose));
-          return { out: contract.output.parse(brief) as McpToolOutput<K>, hintSnapshot };
+        result = prepared.result;
+        if (prepared.contextSnapshot || prepared.includeByteLength) {
+          reviewContext = prepared;
         }
-        let result: unknown;
-        let claimContext: ClaimContextSnapshot | undefined;
-        let reviewContext: PreparedReviewResult | undefined;
-        if (toolName === "claim_task") {
-          ({ result, context: claimContext } = tools.claim(
-            MCP_TOOLS.claim_task.input.parse(parsed.data),
-            local?.epicClaim,
-          ));
-        } else if (toolName === "review_pull_request") {
-          const prepared = tools.reviewPullRequest(
-            MCP_TOOLS.review_pull_request.input.parse(parsed.data),
-          );
-          result = prepared.result;
-          if (prepared.contextSnapshot || prepared.includeByteLength) {
-            reviewContext = prepared;
-          }
-        } else if (name === "manage_task" && local?.approvalSnapshot !== undefined) {
-          result = await tools.manageTask(
-            MCP_TOOLS.manage_task.input.parse(parsed.data),
-            local.approvalSnapshot,
-          );
-        } else if (toolName === "read_symbol") {
-          result = await readSymbol(
-            ctx.repoRoot,
-            db,
-            MCP_TOOLS.read_symbol.input.parse(parsed.data),
-            { projectId: ctx.config.project_id },
-          );
-        } else {
-          const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
-          result = await run(parsed.data);
-        }
-        const validated = contract.output.parse(result) as McpToolOutput<K>;
-        const events = tools.drainEvents();
-        const runs = tools.drainRuns();
-        if (events.length > 0 || runs.length > 0) {
-          afterSave((txDb) => {
-            for (const run of runs) saveRun(txDb, ctx.config.project_id, run);
-            insertTaskEvents(txDb, ctx.config.project_id, events);
-          });
-        }
-        const epicApproval = tools.drainEpicApproval();
-        if (epicApproval) afterSave(epicApproval.apply);
-        return { out: validated, claimContext, reviewContext, epicApproval };
-      },
-    );
-  await ensurePrivateStateFile(existed, ctx.stateFile);
-  if (epicApproval) {
-    const warning = await cleanupAfterEpicApproval(ctx.repoRoot, ctx.config, epicApproval);
-    if (warning) return { ...out, cleanup_warning: warning };
-  }
-  if (hintSnapshot) {
-    const hints = await sessionBriefHints(ctx, hintSnapshot);
-    if (hints.length > 0) return { ...out, hints };
-  }
-  if (claimContext) {
-    let pack = await enrichClaimContext(claimContext, ctx.repoRoot, ctx.config.platforms);
-    if (pack) {
-      const embClient = resolveEmbeddingClient(ctx);
-      if (embClient) {
-        const promptInstruction = (out as McpToolOutput<"claim_task">).task.prompt_instruction;
-        const initialPack = pack;
-        pack = await ctx.store.read(ctx.config.project_id, (_project, db) =>
-          rerankClaimContextPack({
-            pack: initialPack,
-            promptInstruction,
-            db,
-            projectId: ctx.config.project_id,
-            embeddingClient: embClient,
-          }),
+      } else if (name === "manage_task" && local?.approvalSnapshot !== undefined) {
+        result = await tools.manageTask(
+          MCP_TOOLS.manage_task.input.parse(parsed.data),
+          local.approvalSnapshot,
         );
+      } else {
+        const run = tools.handlers[toolName] as (data: typeof parsed.data) => unknown;
+        result = await run(parsed.data);
       }
-      return { ...out, context_pack: pack };
-    }
-  }
+      const validated = contract.output.parse(result) as McpToolOutput<K>;
+      const events = tools.drainEvents();
+      if (events.length > 0) {
+        afterSave((txDb) => {
+          insertTaskEvents(txDb, ctx.config.project_id, events);
+        });
+      }
+      return { out: validated, reviewContext };
+    },
+  );
+  await ensurePrivateStateFile(existed, ctx.stateFile);
   if (reviewContext) {
     const enriched = await enrichReviewResult(
       { ...reviewContext, result: out as ReviewResult },

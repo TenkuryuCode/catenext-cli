@@ -137,7 +137,7 @@ describe("boardNextStep", () => {
       boardNextStep([task({ status: "DRAFT" }), task({ status: "NEEDS_REVIEW" }), ready]),
     ).toBe("2 task menunggu persetujuan manusia (catenext brief)");
     expect(boardNextStep([blocked, ready])).toBe(
-      `delegasikan ${ready.id.slice(0, 8)} ke @be (catenext claim ${ready.id} --as be)`,
+      `delegasikan ${ready.id.slice(0, 8)} ke @be (catenext task start ${ready.id} --as be; kirim catenext task brief)`,
     );
     expect(boardNextStep([task({ status: "TODO", is_ready: true })])).toMatch(/--as <alias>/);
     expect(boardNextStep([blocked, task({ status: "IN_PROGRESS" })])).toContain(

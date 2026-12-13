@@ -4,19 +4,15 @@
  * Rule format: `mcp__<server>__<tool>`; every generated name satisfies
  * `tool ∈ toolsForRole(roleOfServer(server))` and no wildcard is ever generated.
  */
-import { MCP_TOOL_NAMES, type McpToolName } from "@catenext/shared";
+import type { McpToolName } from "@catenext/shared";
 import { MCP_SERVER_KEYS, type McpServerKey } from "../../init/mcp-entry.js";
 import { type McpRole, ROLE_TOOLS, TOOL_ANNOTATIONS, toolsForRole } from "../../mcp/catalog.js";
 
-/** Servers Catenext manages in `.mcp.json` for Claude Code, in canonical order. */
-export const CLAUDE_MCP_SERVERS: readonly McpServerKey[] = [
-  MCP_SERVER_KEYS.orchestrator,
-  MCP_SERVER_KEYS.worker,
-];
+/** Servers Catenext manages in `.mcp.json` for Claude Code: only the orchestrator's. */
+export const CLAUDE_MCP_SERVERS: readonly McpServerKey[] = [MCP_SERVER_KEYS.orchestrator];
 
 const SERVER_ROLES: Record<McpServerKey, McpRole> = {
   [MCP_SERVER_KEYS.orchestrator]: "orchestrator",
-  [MCP_SERVER_KEYS.worker]: "worker",
 };
 
 /** `--role` a managed Claude server runs with; null for any other server name. */
@@ -64,16 +60,12 @@ export const CLAUDE_SERVER_RULES: Readonly<Record<McpServerKey, ServerRules>> = 
     allow: ORCHESTRATOR_ALLOW_TOOLS.map((tool) => mcpRule(MCP_SERVER_KEYS.orchestrator, tool)),
     ask: ORCHESTRATOR_ASK_TOOLS.map((tool) => mcpRule(MCP_SERVER_KEYS.orchestrator, tool)),
   },
-  [MCP_SERVER_KEYS.worker]: {
-    allow: ROLE_TOOLS.worker.map((tool) => mcpRule(MCP_SERVER_KEYS.worker, tool)),
-    ask: [],
-  },
 };
 
 /** Local `enabledMcpjsonServers` values. */
 export const CLAUDE_ENABLED_SERVERS: readonly string[] = [...CLAUDE_MCP_SERVERS];
 
-/** Local `permissions.allow` (catenext 18 + catenext-worker 17). */
+/** Local `permissions.allow` (read-only `catenext` tools + `review_pull_request`). */
 export const CLAUDE_ALLOW_RULES: readonly string[] = CLAUDE_MCP_SERVERS.flatMap(
   (server) => CLAUDE_SERVER_RULES[server].allow,
 );
@@ -84,7 +76,7 @@ export const CLAUDE_ASK_BASH_RULES: readonly string[] = [
   "Bash(catenext review approve *)",
 ];
 
-/** Local `permissions.ask` (catenext 12 + Bash approve 2). */
+/** Local `permissions.ask` (`catenext` write tools + Bash approve 2). */
 export const CLAUDE_ASK_RULES: readonly string[] = [
   ...CLAUDE_MCP_SERVERS.flatMap((server) => CLAUDE_SERVER_RULES[server].ask),
   ...CLAUDE_ASK_BASH_RULES,
@@ -104,7 +96,6 @@ export function isManagedSharedAskRule(rule: string): boolean {
 
 /** Shared `.claude/settings.json` `permissions.deny`, exact strings (matrix order). */
 export const CLAUDE_DENY_RULES: readonly string[] = [
-  "Bash(catenext epic run start *)",
   "Edit(/.mcp.json)",
   "Edit(/.claude/settings.json)",
   "Edit(/.claude/settings.local.json)",
@@ -115,32 +106,31 @@ export const CLAUDE_DENY_RULES: readonly string[] = [
 ];
 
 /** Deny strings Catenext once wrote; pruned by `sync --fix` / `init`. */
-export const CLAUDE_DENY_RULES_RETIRED: readonly string[] = [...CLAUDE_ASK_BASH_RULES];
+export const CLAUDE_DENY_RULES_RETIRED: readonly string[] = [
+  ...CLAUDE_ASK_BASH_RULES,
+  "Bash(catenext epic run start *)",
+];
 
 /**
- * Persona `disallowedTools`: exact `mcp__catenext__<tool>` for every non-readOnly tool in
- * `MCP_TOOL_NAMES` order. Never a server-wide form (it would prefix-hit `catenext-worker`).
+ * Persona `tools:` allowlists. Subagents execute the orchestrator's brief with built-in tools
+ * only: no MCP server (an allowlist also blocks every connector) and no Catenext calls.
  */
-export const MCP_DENY: readonly string[] = MCP_TOOL_NAMES.filter((tool) => !isReadOnly(tool)).map(
-  (tool) => mcpRule(MCP_SERVER_KEYS.orchestrator, tool),
-);
+export const IMPLEMENTER_PERSONA_TOOLS: readonly string[] = [
+  "Read",
+  "Edit",
+  "Write",
+  "Grep",
+  "Glob",
+  "Bash",
+];
 
-/**
- * Extra built-in tools denied to read-only personas (architect, reviewer, scribe, docs).
- * Scribe persists managed docs via `save_document` (never direct Edit/Write); Bash remains
- * available for read-only verification commands per `claude-rules.test.ts`.
- */
-export const READ_ONLY_PERSONA_DENY: readonly string[] = ["Edit", "Write", "NotebookEdit"];
+/** Read-only personas (architect, reviewer, scribe, docs): Bash stays for read-only verify. */
+export const READ_ONLY_PERSONA_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "Bash"];
 
-/** `disallowedTools` for a persona stub. */
-export function personaDisallowedTools(readOnly: boolean): string[] {
-  return readOnly ? [...READ_ONLY_PERSONA_DENY, ...MCP_DENY] : [...MCP_DENY];
+/** `tools:` allowlist for a persona stub. */
+export function personaTools(readOnly: boolean): string[] {
+  return readOnly ? [...READ_ONLY_PERSONA_TOOLS] : [...IMPLEMENTER_PERSONA_TOOLS];
 }
-
-/** Orchestrator stub `disallowedTools`: worker lease tools stay with subagents. */
-export const ORCHESTRATOR_DISALLOWED_TOOLS: readonly string[] = (
-  ["claim_task", "release_task", "report_blocker", "complete_handoff"] as const
-).map((tool) => mcpRule(MCP_SERVER_KEYS.worker, tool));
 
 const MANAGED_SERVER_RE = /^catenext(-[a-z0-9]+)*$/;
 const MANAGED_RULE_RE = /^mcp__catenext(-[a-z0-9]+)*(__.*)?$/;

@@ -23,7 +23,6 @@ import {
 } from "@catenext/shared";
 import { parse } from "jsonc-parser";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { parseDocument } from "yaml";
 import { CONFIG_PATH, readConfig } from "../core/config.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { getTestBundlePath } from "../test-helpers/stdio-helpers.js";
@@ -88,15 +87,12 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
   ]);
   expect(await readdir(root)).toEqual(["package.json"]);
   expect(renderDiff(changes)).toContain("+repo_name: repo-spaces");
-  expect(renderDiff(changes)).toContain(
-    "+isolation:\n+  mode: inplace\n+  max_parallel: 2\n+  epic_branch: true",
-  );
+  expect(renderDiff(changes)).not.toContain("+isolation:");
   await applyInit(root, changes);
   const config = await readConfig(root);
   expect(config).toMatchObject({
     repo_name: "repo-spaces",
     project_name: REPO_DIR,
-    isolation: { mode: "inplace", max_worktrees: 2, max_parallel: 2, epic_branch: true },
     stack: ["node", "hono"],
     platforms: DEFAULT_PLATFORMS,
   });
@@ -131,31 +127,16 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
   expect(await planInit({ root, mcpCommand: CMD })).toEqual([]);
 });
 
-it("honors the fresh isolation choice, but never switches or adds isolation on re-init", async () => {
+it("never writes or changes isolation on fresh init or re-init", async () => {
   const init = { root, platforms: ["cursor"] as const, mcpCommand: CMD };
-  await applyInit(root, await planInit({ ...init, isolationMode: "task" }));
-  expect((await readConfig(root)).isolation).toEqual({
-    mode: "task",
-    max_worktrees: 2,
-    max_parallel: 2,
-    epic_branch: true,
-  });
-  await applyInit(root, await planInit({ ...init, isolationMode: "epic", repoName: "updated" }));
-  expect((await readConfig(root)).isolation).toEqual({
-    mode: "task",
-    max_worktrees: 2,
-    max_parallel: 2,
-    epic_branch: true,
-  });
-
-  // Simulate a config from before isolation was introduced.
-  const source = await readFile(join(root, CONFIG_PATH), "utf8");
-  await write(
-    CONFIG_PATH,
-    source.replace(/isolation:\n {2}mode: task\n {2}max_worktrees: 2\n/, ""),
-  );
-  await applyInit(root, await planInit({ ...init, isolationMode: "epic", repoName: "legacy" }));
+  await applyInit(root, await planInit(init));
   expect((await readConfig(root)).isolation).toBeUndefined();
+
+  // A legacy isolation block from an older version is kept as-is (ignored at runtime).
+  const source = await readFile(join(root, CONFIG_PATH), "utf8");
+  await write(CONFIG_PATH, `${source.trimEnd()}\nisolation:\n  mode: task\n`);
+  await applyInit(root, await planInit({ ...init, repoName: "updated" }));
+  expect((await readConfig(root)).isolation?.mode).toBe("task");
 });
 
 it("supports OpenCode workspace JSONC and VS Code editor-managed workspace config", async () => {
@@ -331,7 +312,7 @@ it("writes Claude settings and the .gitignore line only when claude-code is sele
   await applyInit(root, changes);
   const local = parse(await readFile(join(root, ".claude/settings.local.json"), "utf8"));
   expect(Object.keys(local)).toEqual(["enabledMcpjsonServers", "permissions"]);
-  expect(local.enabledMcpjsonServers).toEqual(["catenext", "catenext-worker"]);
+  expect(local.enabledMcpjsonServers).toEqual(["catenext"]);
   expect(await readFile(join(root, ".gitignore"), "utf8")).toContain(
     "\n.claude/settings.local.json\n",
   );
@@ -423,7 +404,7 @@ const claudeArgs = (role: string, base: string[] = ["cli.js"]) => [
   root,
 ];
 
-it("writes catenext + catenext-worker for Claude Code only and is a no-op on re-run", async () => {
+it("writes a single catenext server for Claude Code and is a no-op on re-run", async () => {
   await applyInit(
     root,
     await planInit({ root, platforms: ["claude-code", "cursor"], mcpCommand: CMD }),
@@ -432,12 +413,11 @@ it("writes catenext + catenext-worker for Claude Code only and is a no-op on re-
   expect(JSON.parse(source)).toEqual({
     mcpServers: {
       catenext: { command: "node", args: claudeArgs("orchestrator") },
-      "catenext-worker": { command: "node", args: claudeArgs("worker") },
     },
   });
   const [claude] = await selectedAdapters(root, ["claude-code"]);
   if (!claude) throw new Error("missing adapter");
-  expect(inspectMcp(source, claude, MCP_SERVER_KEYS.worker)).toMatchObject({
+  expect(inspectMcp(source, claude, MCP_SERVER_KEYS.orchestrator)).toMatchObject({
     count: 1,
     managed: true,
     compatible: true,
@@ -445,65 +425,59 @@ it("writes catenext + catenext-worker for Claude Code only and is a no-op on re-
   const cursor = JSON.parse(await readFile(join(root, ".cursor/mcp.json"), "utf8"));
   expect(Object.keys(cursor.mcpServers)).toEqual(["catenext"]);
   expect(await planInit({ root, mcpCommand: CMD })).toEqual([]);
-  expect(serverKeysFor("claude-code")).toEqual(["catenext", "catenext-worker"]);
+  expect(serverKeysFor("claude-code")).toEqual(["catenext"]);
   for (const platform of ["cursor", "codex", "vscode", "opencode", "antigravity"] as const) {
     expect(serverKeysFor(platform)).toEqual([MCP_SERVER_KEY]);
   }
 });
 
-it("adds the worker to a legacy single-entry config using the existing launcher", async () => {
-  const legacy = `{\n  "mcpServers": {\n    "catenext": ${JSON.stringify({
-    command: "catenext",
-    args: claudeArgs("orchestrator", []),
-  })}\n  }\n}\n`;
+it("prunes the retired catenext-worker entry from a legacy Claude Code config", async () => {
+  const legacy = `${JSON.stringify(
+    {
+      mcpServers: {
+        catenext: { command: "catenext", args: claudeArgs("orchestrator", []) },
+        "catenext-worker": { command: "catenext", args: claudeArgs("worker", []) },
+      },
+    },
+    null,
+    2,
+  )}\n`;
   await write(".mcp.json", legacy);
   const changes = await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD });
   const mcp = changes.find(({ path }) => path === ".mcp.json");
-  expect(mcp?.after.startsWith(legacy.slice(0, legacy.lastIndexOf("\n  }")))).toBe(true);
-  expect(JSON.parse(mcp?.after ?? "")).toEqual({
-    mcpServers: {
-      catenext: { command: "catenext", args: claudeArgs("orchestrator", []) },
-      "catenext-worker": { command: "catenext", args: claudeArgs("worker", []) },
-    },
-  });
+  expect(Object.keys(JSON.parse(mcp?.after ?? "{}").mcpServers)).toEqual(["catenext"]);
 });
 
-it("rewrites a recognized worker entry to --role worker and never takes over a foreign one", async () => {
+it("removes a managed catenext-worker entry and never touches a foreign one", async () => {
   await write(
     ".mcp.json",
     JSON.stringify({
       mcpServers: {
-        "catenext-worker": { command: "node", args: claudeArgs("orchestrator") },
+        "catenext-worker": { command: "node", args: claudeArgs("worker") },
       },
     }),
   );
-  await applyInit(root, await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD }));
+  const pruneWarnings: string[] = [];
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      platforms: ["claude-code"],
+      mcpCommand: CMD,
+      onWarning: (message) => pruneWarnings.push(message),
+    }),
+  );
   const fixed = JSON.parse(await readFile(join(root, ".mcp.json"), "utf8"));
-  expect(fixed.mcpServers["catenext-worker"].args).toEqual(claudeArgs("worker"));
+  expect(fixed.mcpServers["catenext-worker"]).toBeUndefined();
   expect(fixed.mcpServers.catenext.args).toEqual(claudeArgs("orchestrator"));
+  expect(pruneWarnings).toEqual([expect.stringMatching(/catenext-worker dihapus/)]);
 
   const foreign = { url: "https://other.example" };
   await write(".mcp.json", JSON.stringify({ mcpServers: { "catenext-worker": foreign } }));
-  const warnings: string[] = [];
-  const changes = await planInit({
-    root,
-    platforms: ["claude-code"],
-    mcpCommand: CMD,
-    onWarning: (message) => warnings.push(message),
-  });
-  expect(warnings).toEqual([expect.stringMatching(/catenext-worker.*tidak diambil alih/)]);
+  const changes = await planInit({ root, platforms: ["claude-code"], mcpCommand: CMD });
   const after = JSON.parse(changes.find(({ path }) => path === ".mcp.json")?.after ?? "");
   expect(after.mcpServers["catenext-worker"]).toEqual(foreign);
   expect(after.mcpServers.catenext.args).toEqual(claudeArgs("orchestrator"));
-
-  const entry = JSON.stringify({ command: "node", args: claudeArgs("worker") });
-  await write(
-    ".mcp.json",
-    `{"mcpServers":{"catenext-worker":${entry},"catenext-worker":${entry}}}`,
-  );
-  await expect(planInit({ root, platforms: ["claude-code"], mcpCommand: CMD })).rejects.toThrow(
-    /catenext-worker ganda/,
-  );
 });
 
 function runCli(cwd: string, args: string[], status = 0) {
@@ -604,7 +578,6 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
       commands: { test_scoped: ["go", "test", "./api/..."] },
       folder_map: [{ glob: "api/**", persona: "be" }],
     }),
-    "task",
   ];
   const declined = await ttyInit(root, [...responses, ""], assertUnchanged);
   expect(declined.status, declined.stderr).toBe(1);
@@ -625,9 +598,9 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
     platforms: ["cursor"],
     stack: ["go"],
     persona_seed: "minimal",
-    isolation: { mode: "task", max_worktrees: 2, max_parallel: 2, epic_branch: true },
     confirmed: true,
   });
+  expect(answers.isolation).toBeUndefined();
   const ttyConfig = await readConfig(root);
   expect(ttyConfig.verify?.task).toEqual(answers.commands.test_scoped);
   expect(JSON.parse(runCli(root, ["brief", "--json"]).stdout)).toMatchObject({ locale: "pt-BR" });
@@ -640,7 +613,7 @@ it("previews before TTY consent, writes no files on cancel, and replays v1 answe
   expect(await readdir(replayRoot)).toEqual(before);
   runCli(replayRoot, ["init", "--answers", path, "--yes", "--json"]);
   const fileConfig = await readConfig(replayRoot);
-  expect(fileConfig.isolation).toEqual(ttyConfig.isolation);
+  expect(fileConfig.isolation).toBeUndefined();
   expect(fileConfig.verify).toEqual(ttyConfig.verify);
   expect(fileConfig.project_context).toEqual({
     ...ttyConfig.project_context,
@@ -709,22 +682,13 @@ it("validates --answers/--reconfigure flags, preserves existing init-answers.yam
 
   runCli(root, ["init", "--answers", answersPath, "--yes", "--json"]);
 
-  // planInit's translated isolation error still surfaces through the dry-run error filter.
-  const noIsolation = join(root, "no-isolation.yaml");
-  await writeFile(
-    noIsolation,
-    `${baseAnswers.filter((line) => !/^(?:isolation:| {2}mode:| {2}max_worktrees:)/.test(line)).join("\n")}\nconfirmed: true\n`,
-  );
+  // The retired isolation slice is rejected by the CLI option parser.
   const isolationDry = runCli(
     root,
-    ["init", "--answers", noIsolation, "--reconfigure", "isolation", "--dry-run"],
+    ["init", "--answers", answersPath, "--reconfigure", "isolation", "--dry-run"],
     1,
   );
-  expect(isolationDry.stderr).toContain("Reconfigure isolation butuh blok isolation");
-  expect(isolationDry.stderr).toContain(
-    "Contoh: catenext init --reconfigure isolation --answers .catenext/init-answers.yaml",
-  );
-  expect(isolationDry.stderr).not.toContain("Setup tidak bisa direncanakan");
+  expect(isolationDry.stderr).toContain("--reconfigure <slice>");
 
   await writeFile(
     answersPath,
@@ -770,13 +734,7 @@ it("validates --answers/--reconfigure flags, preserves existing init-answers.yam
   expect(await readFile(join(root, "AGENTS.md"), "utf8")).toBe(agentsBeforeLocale);
   expect(JSON.parse(runCli(root, ["brief", "--json"]).stdout)).toMatchObject({ locale: "id" });
 
-  runCli(root, ["init", "--answers", answersPath, "--reconfigure", "isolation", "--yes", "--json"]);
-  expect((await readConfig(root)).isolation).toEqual({
-    mode: "task",
-    max_worktrees: 2,
-    max_parallel: 2,
-    epic_branch: true,
-  });
+  expect((await readConfig(root)).isolation).toBeUndefined();
 
   const curated = "# curated\nschema_version: 1\n";
   await write(INIT_ANSWERS_PATH, curated);
@@ -948,153 +906,6 @@ it("init and sync human output for locale id contains no English sentences", asy
   expect(all).toContain("1 kolisi nama skill lintas sumber (dup-skill)");
   expect(verbose.text).toContain('Kolisi nama skill "dup-skill" lintas sumber');
   expect(englishLines(all)).toEqual([]);
-});
-
-it("reconfigure isolation preserves existing max_parallel, epic_branch, and max_worktrees when omitted in answers and only writes max_parallel/epic_branch for inplace mode", async () => {
-  const answersPath = join(root, "answers.yaml");
-  await writeFile(
-    answersPath,
-    [
-      "schema_version: 1",
-      "locale: en",
-      "work_style: balanced",
-      "platforms: [cursor]",
-      "persona_seed: matched",
-      "stack: [node]",
-      "commands:",
-      "  test_scoped: [pnpm, test]",
-      "folder_map: []",
-      "conventions:",
-      "  commit: conventional",
-      "docs_index: []",
-      "isolation:",
-      "  mode: inplace",
-      "  max_parallel: 4",
-      "  epic_branch: false",
-      "confirmed: true",
-      "",
-    ].join("\n"),
-  );
-  await applyInit(
-    root,
-    await planInit({
-      root,
-      answers: await readInitAnswers(answersPath),
-      mcpCommand: { command: "catenext", args: ["mcp"] },
-    }),
-  );
-
-  // Omit max_parallel and epic_branch in answers; existing values must be preserved.
-  await writeFile(
-    answersPath,
-    [
-      "schema_version: 1",
-      "locale: en",
-      "work_style: balanced",
-      "platforms: [cursor]",
-      "persona_seed: matched",
-      "stack: [node]",
-      "commands:",
-      "  test_scoped: [pnpm, test]",
-      "folder_map: []",
-      "conventions:",
-      "  commit: conventional",
-      "docs_index: []",
-      "isolation:",
-      "  mode: inplace",
-      "confirmed: true",
-      "",
-    ].join("\n"),
-  );
-  await applyInit(
-    root,
-    await planInit({
-      root,
-      answers: await readInitAnswers(answersPath),
-      reconfigure: "isolation",
-      mcpCommand: { command: "catenext", args: ["mcp"] },
-    }),
-  );
-  const inplaceYaml = await readFile(join(root, CONFIG_PATH), "utf8");
-  expect(parseDocument(inplaceYaml).toJS().isolation).toEqual({
-    mode: "inplace",
-    max_parallel: 4,
-    epic_branch: false,
-  });
-
-  // Switch to epic mode with custom max_worktrees, then reconfigure to task omitting max_worktrees.
-  await writeFile(
-    answersPath,
-    [
-      "schema_version: 1",
-      "locale: en",
-      "work_style: balanced",
-      "platforms: [cursor]",
-      "persona_seed: matched",
-      "stack: [node]",
-      "commands:",
-      "  test_scoped: [pnpm, test]",
-      "folder_map: []",
-      "conventions:",
-      "  commit: conventional",
-      "docs_index: []",
-      "isolation:",
-      "  mode: epic",
-      "  max_worktrees: 5",
-      "confirmed: true",
-      "",
-    ].join("\n"),
-  );
-  await applyInit(
-    root,
-    await planInit({
-      root,
-      answers: await readInitAnswers(answersPath),
-      reconfigure: "isolation",
-      mcpCommand: { command: "catenext", args: ["mcp"] },
-    }),
-  );
-  const epicYaml = await readFile(join(root, CONFIG_PATH), "utf8");
-  expect(parseDocument(epicYaml).toJS().isolation).toEqual({
-    mode: "epic",
-    max_worktrees: 5,
-  });
-
-  await writeFile(
-    answersPath,
-    [
-      "schema_version: 1",
-      "locale: en",
-      "work_style: balanced",
-      "platforms: [cursor]",
-      "persona_seed: matched",
-      "stack: [node]",
-      "commands:",
-      "  test_scoped: [pnpm, test]",
-      "folder_map: []",
-      "conventions:",
-      "  commit: conventional",
-      "docs_index: []",
-      "isolation:",
-      "  mode: task",
-      "confirmed: true",
-      "",
-    ].join("\n"),
-  );
-  await applyInit(
-    root,
-    await planInit({
-      root,
-      answers: await readInitAnswers(answersPath),
-      reconfigure: "isolation",
-      mcpCommand: { command: "catenext", args: ["mcp"] },
-    }),
-  );
-  const taskYaml = await readFile(join(root, CONFIG_PATH), "utf8");
-  expect(parseDocument(taskYaml).toJS().isolation).toEqual({
-    mode: "task",
-    max_worktrees: 5,
-  });
 });
 
 it("inspectContextInputs hashes only context-relevant package.json fields so version bumps do not cause context_drift", async () => {
