@@ -43,7 +43,9 @@ describe("detectInstalledOpenCodeVersion", () => {
     const exe = join(bin, "opencode");
     await writeFile(exe, '#!/bin/sh\necho "opencode v2.3.4"\n');
     await chmod(exe, 0o755);
-    expect(await detectInstalledOpenCodeVersion(root, { env: { PATH: bin } })).toBe("2.3.4");
+    expect(
+      await detectInstalledOpenCodeVersion(root, { env: { PATH: bin }, timeoutMs: 20_000 }),
+    ).toBe("2.3.4");
   });
 
   it.skipIf(process.platform === "win32")("ignores a binary planted inside the repo", async () => {
@@ -53,7 +55,9 @@ describe("detectInstalledOpenCodeVersion", () => {
     const exe = join(bin, "opencode");
     await writeFile(exe, '#!/bin/sh\necho "2.0.0"\n');
     await chmod(exe, 0o755);
-    expect(await detectInstalledOpenCodeVersion(root, { env: { PATH: bin } })).toBeUndefined();
+    expect(
+      await detectInstalledOpenCodeVersion(root, { env: { PATH: bin }, timeoutMs: 20_000 }),
+    ).toBeUndefined();
   });
 });
 

@@ -620,6 +620,25 @@ describe("Claude Code & OpenCode global config model fallback and guardrails", (
         ),
         "utf8",
       );
+      // Same name as a local persona's role (adel is backend): the local persona owns it.
+      await writeFile(
+        join(tempHome, ".claude", "agents", "backend.md"),
+        ["---", "name: backend", "description: Global backend", "model: sonnet", "---"].join("\n"),
+        "utf8",
+      );
+      // A global orchestrator (marked) is never routed to as a persona.
+      await writeFile(
+        join(tempHome, ".claude", "agents", "zee.md"),
+        [
+          "---",
+          "name: zee",
+          "description: Personal orchestrator",
+          "model: opus",
+          "---",
+          "<!-- catenext:global-orchestrator -->",
+        ].join("\n"),
+        "utf8",
+      );
 
       // Seed OpenCode global config + agents
       await mkdir(join(tempHome, ".config", "opencode", "agents"), { recursive: true });
@@ -692,9 +711,13 @@ describe("Claude Code & OpenCode global config model fallback and guardrails", (
       const claudeOrch = renderOrchestratorStub(ctx, "claude-code", {
         claudeGlobalAgents: claudeGlobal,
       });
-      expect(claudeOrch).toContain("model: claude-sonnet-4-5");
+      // The orchestrator keeps `inherit`: the settings.json default is the main session's model anyway.
+      expect(claudeOrch).toContain("model: inherit");
+      expect(claudeOrch).not.toContain("claude-sonnet-4-5");
       expect(claudeOrch).not.toContain("tools:");
       expect(claudeOrch).toContain("- `researcher` (global)");
+      expect(claudeOrch).not.toContain("`backend` (global)");
+      expect(claudeOrch).not.toContain("`zee`");
 
       // Direct buildClaudeCodeFrontmatter preserves guardrails
       const claudeFm = buildClaudeCodeFrontmatter("reviewer", "Review", reviewer, {

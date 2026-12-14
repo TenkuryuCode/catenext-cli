@@ -466,11 +466,13 @@ export function recommendClaudeGlobalAgents(
 export function resolveClaudeGlobalAgentConfig(
   alias: string,
   discovery: ClaudeGlobalAgentsInput,
+  opts: { useDefaultModel?: boolean } = {},
 ): ClaudeGlobalAgentFrontmatter | undefined {
   if (!discovery) return undefined;
 
   const isResult = !Array.isArray(discovery) && "byAlias" in discovery;
-  const defaultModel = isResult ? discovery.defaultModel : undefined;
+  const defaultModel =
+    isResult && opts.useDefaultModel !== false ? discovery.defaultModel : undefined;
 
   let agent: DiscoveredClaudeGlobalAgent | undefined;
   if (isResult) {

@@ -9,6 +9,15 @@ that section is replaced by a version heading plus date (`## [X.Y.Z] - YYYY-MM-D
 workflow rejects a tag whose version is not in this file. A version entry does not mean the package is already published on npm.
 See [docs/STATUS.md](docs/STATUS.md) for publication status.
 
+## [1.0.2] - 2026-12-14
+
+Patch release. No database migration (schema stays 17) and no config change. Run `catenext sync --platform claude-code --fix --yes` to refresh the orchestrator stub.
+
+### Fixed
+- **Claude Code orchestrator model:** the orchestrator stub keeps `model: inherit` instead of copying the default model from `~/.claude/settings.json`, which only froze the main session's model into the stub. A global agent file named `orchestrator` can still set its model.
+- **Global agent routing:** a global Claude Code or OpenCode agent whose name matches a local persona's role (for example a global `backend` next to a local `be` with role `backend`) is no longer listed as an extra persona. Global agents marked `<!-- catenext:global-orchestrator -->` stay out of the routing list.
+- **Tests:** the OpenCode version probe tests use a longer timeout so they no longer fail when the machine is busy.
+
 ## [1.0.1] - 2026-12-14
 
 Patch release on top of 1.0.0. No database migration (schema stays 17) and no config change. Run `catenext sync --platform <id> --fix --yes` to refresh persona stubs and agent instructions.

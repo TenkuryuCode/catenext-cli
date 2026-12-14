@@ -129,9 +129,17 @@ function mergeGlobalRoutingPersonas(
 ): PersonaItem[] {
   if (!globalAgents.length) return [...localPersonas];
   const existing = new Set(localPersonas.map((p) => p.alias));
+  // A local persona already owns its role (e.g. `be` as backend), so a same-named global agent is skipped.
+  const localRoles = new Set(localPersonas.map((p) => p.role.trim().toLowerCase()));
   const merged: PersonaItem[] = [...localPersonas];
   for (const agent of globalAgents) {
-    if (agent.isOrchestrator || existing.has(agent.alias)) continue;
+    if (
+      agent.isOrchestrator ||
+      existing.has(agent.alias) ||
+      localRoles.has(agent.alias.toLowerCase())
+    ) {
+      continue;
+    }
     existing.add(agent.alias);
     merged.push({
       alias: agent.alias,
@@ -169,7 +177,11 @@ function markdownFrontmatter(
   }
   const claudeGlobal = opts?.claudeGlobalAgents ?? opts?.claudeGlobalConfig;
   if (platform === "claude-code" && claudeGlobal) {
-    const globalConfig = resolveClaudeGlobalAgentConfig(persona?.alias ?? name, claudeGlobal);
+    // The orchestrator stub keeps `inherit` unless a global agent file sets its model: copying the
+    // settings.json default would only freeze the main session's model into the stub.
+    const globalConfig = resolveClaudeGlobalAgentConfig(persona?.alias ?? name, claudeGlobal, {
+      useDefaultModel: Boolean(persona),
+    });
     if (globalConfig) {
       return buildClaudeCodeFrontmatter(name, description, persona, globalConfig);
     }
