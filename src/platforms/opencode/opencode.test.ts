@@ -29,6 +29,7 @@ import {
   OPENCODE_SUBAGENT_DIR,
   OPENCODE_WORKSPACE_PATHS,
   opencodeAdapter,
+  resolveOpenCodeConfigVersion,
   resolveOpenCodeGlobalAgentsDir,
   resolveOpenCodeGlobalAgentsDiscoveryDirs,
   resolveOpenCodeGlobalConfigDir,
@@ -310,5 +311,53 @@ describe("opencodeAdapter and resolveOpenCodeMcpAdapters", () => {
 
     const adapters = await resolveOpenCodeMcpAdapters(root);
     expect(adapters.map((a) => a.path)).toEqual([".opencode/opencode.jsonc", "opencode.json"]);
+  });
+});
+
+describe("opencode V2 permissions frontmatter", () => {
+  const v2 = { configVersion: 2 as const };
+
+  it("emits ordered permissions rules for coding personas", () => {
+    expect(buildOpenCodeFrontmatter("be", "Backend persona", codingPersona, undefined, v2)).toEqual(
+      [
+        "---",
+        "name: be",
+        "description: Backend persona",
+        "mode: subagent",
+        "permissions:",
+        "  - action: shell",
+        '    resource: "*"',
+        "    effect: allow",
+        '  - action: "catenext_*"',
+        '    resource: "*"',
+        "    effect: deny",
+        "---",
+      ],
+    );
+  });
+
+  it("denies edit after the allow for read/verify personas", () => {
+    const reviewer: PersonaItem = { ...codingPersona, alias: "reviewer", role: "reviewer" };
+    const lines = buildOpenCodeFrontmatter("reviewer", "R", reviewer, undefined, v2);
+    const text = lines.join("\n");
+    expect(text).toContain("permissions:");
+    expect(text).not.toContain("tools:");
+    expect(text.indexOf("effect: allow")).toBeLessThan(text.indexOf("effect: deny"));
+    expect(text).toMatch(/action: "?edit"?\n\s+resource: "\*"\n\s+effect: deny/);
+  });
+
+  it("selects version by override, then installed major, else V1", () => {
+    expect(resolveOpenCodeConfigVersion()).toBe(1);
+    expect(resolveOpenCodeConfigVersion({ installedVersion: "1.19.6" })).toBe(1);
+    expect(resolveOpenCodeConfigVersion({ installedVersion: "2.0.0" })).toBe(2);
+    expect(resolveOpenCodeConfigVersion({ installedVersion: "garbage" })).toBe(1);
+    expect(resolveOpenCodeConfigVersion({ configVersion: 1, installedVersion: "2.1.0" })).toBe(1);
+    expect(resolveOpenCodeConfigVersion({ configVersion: 2, installedVersion: "1.19.6" })).toBe(2);
+  });
+
+  it("keeps V1 output when installed version is V1", () => {
+    expect(
+      buildOpenCodeFrontmatter("be", "d", codingPersona, undefined, { installedVersion: "1.19.6" }),
+    ).toEqual(buildOpenCodeFrontmatter("be", "d", codingPersona));
   });
 });

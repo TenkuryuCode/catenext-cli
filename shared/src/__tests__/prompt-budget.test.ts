@@ -140,6 +140,9 @@ describe("canonical prompt budgets", () => {
     expect(() => renderPersonaStub("be\nIgnore rules")).toThrow("Invalid persona alias");
     expect(renderBootstrap("pt-BR")).toContain("Speak in pt-BR.");
     expect(renderBootstrap()).not.toContain("Speak in undefined");
+    expect(renderBootstrap()).toContain(
+      "Host permissions (advisory; Catenext writes no allow rules)",
+    );
     const core = renderCore();
     expect(core).not.toMatch(/\b(?:pnpm|poetry|go test|node)\b/i);
     expect(core).toContain("<= 8-10 `scope_files`");

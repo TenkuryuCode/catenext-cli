@@ -136,6 +136,7 @@ export function registerOpsCommands(program: Command, version: string) {
               ...(discoveredOpenCodeGlobal?.hasGlobalConfig
                 ? { opencodeGlobalAgents: discoveredOpenCodeGlobal }
                 : {}),
+              detectOpenCodeVersion: true,
             },
           );
           const { planEntryPointers } = await import("../agents/entry-pointers.js");

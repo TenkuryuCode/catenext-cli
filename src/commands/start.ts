@@ -667,12 +667,18 @@ async function runBootstrapStart(
 
   const adrResult = await recordStackChoiceAdr(root, interview.stackDecision);
   const listedPersonas = (await service.callTool("list_personas", {})).personas;
-  const sub = await planSubagents(root, listedPersonas, interview.platforms, {
-    stack: config.stack ?? [],
-    repoName: config.repo_name,
-    layout: config.layout,
-    projectContext: config.project_context,
-  });
+  const sub = await planSubagents(
+    root,
+    listedPersonas,
+    interview.platforms,
+    {
+      stack: config.stack ?? [],
+      repoName: config.repo_name,
+      layout: config.layout,
+      projectContext: config.project_context,
+    },
+    { detectOpenCodeVersion: true },
+  );
   if (sub.edits.length) {
     await applyFileEdits(root, sub.edits);
   }

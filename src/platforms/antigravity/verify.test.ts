@@ -112,7 +112,7 @@ describe("Antigravity frontmatter & stub validation", () => {
     expect(check).toBeNull();
   });
 
-  it("flags missing frontmatter, wrong subagent/mainAgent, and missing read-verify disallowedTools", async () => {
+  it("flags missing frontmatter, wrong subagent/mainAgent, and missing read-verify tools allowlist", async () => {
     await writeAt(
       root,
       ".agents/agents/orchestrator.md",
@@ -178,13 +178,12 @@ describe("Antigravity frontmatter & stub validation", () => {
     expect(check?.hint).toContain("be.md: name");
     expect(check?.hint).toContain("be.md: subagent: true");
     expect(check?.hint).toContain("be.md: mainAgent: false");
-    expect(check?.hint).toContain("be.md: inheritMcp");
     expect(check?.hint).toContain("be.md: tools (write_file, edit_file, run_command) tidak ada");
     expect(check?.hint).toContain("be.md: commandExecutionPolicy");
-    expect(check?.hint).toContain("reviewer.md: disallowedTools kurang edit_file");
-    expect(check?.hint).toContain(
-      "architect.md: disallowedTools (write_file, edit_file) tidak ada",
-    );
+    expect(check?.hint).toContain("reviewer.md: tools (allowlist) tidak ada");
+    expect(check?.hint).toContain("architect.md: tools (allowlist) tidak ada");
+    expect(check?.hint).not.toContain("inheritMcp");
+    expect(check?.hint).not.toContain("disallowedTools");
   });
 
   it("validates single stub frontmatter directly including coding tool access and read-verify guardrails", () => {
@@ -202,7 +201,6 @@ describe("Antigravity frontmatter & stub validation", () => {
       ".agents/agents/be.md: model",
       ".agents/agents/be.md: subagent: true",
       ".agents/agents/be.md: mainAgent: false",
-      ".agents/agents/be.md: inheritMcp",
       ".agents/agents/be.md: tools (write_file, edit_file, run_command) tidak ada",
       ".agents/agents/be.md: commandExecutionPolicy",
     ]);
@@ -255,7 +253,6 @@ describe("Antigravity frontmatter & stub validation", () => {
     expect(missingOrchestratorFields).toEqual([
       ".agents/agents/orchestrator.md: subagent: false",
       ".agents/agents/orchestrator.md: mainAgent: true",
-      ".agents/agents/orchestrator.md: inheritMcp",
       ".agents/agents/orchestrator.md: tools (read_file, run_command, invoke_subagent, send_message) tidak ada",
     ]);
 
@@ -298,6 +295,31 @@ describe("Antigravity frontmatter & stub validation", () => {
 });
 
 describe("Antigravity stub drift detection", () => {
+  it("treats legacy inheritMcp/disallowedTools stubs as fixable warning drift, not an error", async () => {
+    const ctx = { stack: ["node"], personas: PERSONAS };
+    const bePersona = PERSONAS[0];
+    if (!bePersona) throw new Error("missing fixture persona");
+    const fresh = renderSubagent(bePersona, ctx, "antigravity");
+    const legacy = fresh.replace(
+      /\n---\n/,
+      "\ninheritMcp: false\ndisallowedTools: [manage_task]\n---\n",
+    );
+    await writeAt(root, ".agents/agents/be.md", legacy);
+
+    const frontmatter = await inspectAntigravityStubFrontmatter(root, [
+      { alias: "be", role: "backend" },
+    ]);
+    expect(frontmatter?.ok).toBe(true);
+
+    const drift = await inspectAntigravityStubDrift(
+      root,
+      [{ alias: "be", role: "backend" }],
+      "0.0.0-dev",
+    );
+    expect(drift).toMatchObject({ ok: true, warn: true, fixKey: "sync-fix" });
+    expect(drift?.hint).toContain("inheritMcp, disallowedTools");
+  });
+
   it("passes for up-to-date stubs and flags version/body drift or legacy .agents/catenext stubs", async () => {
     const ctx = { stack: ["node"], personas: PERSONAS };
     await writeAt(
@@ -436,7 +458,7 @@ describe("Antigravity global sync status", () => {
     expect(status.optedIn).toBe(true);
     expect(status.issues).toEqual(
       expect.arrayContaining([
-        expect.stringContaining("reviewer.md: disallowedTools"),
+        expect.stringContaining("reviewer.md: tools (allowlist)"),
         expect.stringContaining("broken-skill/SKILL.md: name"),
         expect.stringContaining("broken-skill/SKILL.md: description"),
       ]),

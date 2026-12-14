@@ -89,7 +89,7 @@ describe("antigravity global paths & renderers", () => {
     expect(content).toContain(
       "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
     );
-    expect(content).toContain("inheritMcp: true");
+    expect(content).not.toContain("inheritMcp:");
     expect(content).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(content).toContain(ANTIGRAVITY_GLOBAL_ORCHESTRATOR_MARKER);
     expect(content).toContain("session_brief");
@@ -106,7 +106,7 @@ describe("antigravity global paths & renderers", () => {
     expect(be).toContain("subagent: true");
     expect(be).toContain("mainAgent: false");
     expect(be).toContain("tools: [read_file, write_file, edit_file, run_command, send_message]");
-    expect(be).toContain("inheritMcp: false");
+    expect(be).not.toContain("inheritMcp:");
     expect(be).toContain("commandExecutionPolicy: auto");
     expect(be).not.toContain("disallowedTools:");
     expect(be).toContain(ANTIGRAVITY_GLOBAL_MARKER);
@@ -120,16 +120,16 @@ describe("antigravity global paths & renderers", () => {
     expect(isManagedGlobalAgent(be, "persona")).toBe(true);
 
     const reviewer = renderGlobalAntigravityPersona(REVIEWER_PERSONA);
-    expect(reviewer).toContain("inheritMcp: false");
-    expect(reviewer).toContain("disallowedTools: [write_file, edit_file]");
+    expect(reviewer).not.toContain("inheritMcp:");
+    expect(reviewer).not.toContain("disallowedTools:");
     expect(reviewer).toContain("commandExecutionPolicy: sandbox");
     expect(reviewer).toContain("Do not edit files");
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_MARKER);
     expect(reviewer).toContain(ANTIGRAVITY_GLOBAL_PERSONA_MARKER);
 
     const scribe = renderGlobalAntigravityPersona(SCRIBE_PERSONA);
-    expect(scribe).toContain("inheritMcp: false");
-    expect(scribe).toContain("disallowedTools: [write_file, edit_file]");
+    expect(scribe).not.toContain("inheritMcp:");
+    expect(scribe).not.toContain("disallowedTools:");
     expect(scribe).toContain("commandExecutionPolicy: sandbox");
     expect(scribe).toContain("Do not edit files");
     expect(`${reviewer}${scribe}`).not.toContain("catenext run");

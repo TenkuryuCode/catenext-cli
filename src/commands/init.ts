@@ -615,6 +615,7 @@ export function registerInitCommand(program: Command) {
               ...(discoveredOpenCodeGlobal?.hasGlobalConfig
                 ? { opencodeGlobalAgents: discoveredOpenCodeGlobal }
                 : {}),
+              detectOpenCodeVersion: true,
             },
           );
           const agentEdits = sub.edits;

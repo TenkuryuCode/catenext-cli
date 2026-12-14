@@ -25,6 +25,7 @@ import {
   resolveSeedPaths,
 } from "../../service/brief-context.js";
 import { type LocalService, LocalServiceError } from "../../service/index.js";
+import { resolveTaskWorkdir } from "../../workspace/layout.js";
 import {
   draftCreatedMessage,
   PlanningInputError,
@@ -253,25 +254,65 @@ const REPORT_FORMAT = [
   "  (blocked: ASK: <need> · BLOCKS: <task_id>)",
 ];
 
+const FIXED_EXECUTION_RULE =
+  "Brief ini lengkap: langsung eksekusi; jangan jalankan catenext, jangan baca ulang AGENTS.md/CATENEXT.md, jangan push/merge/approve, jangan stash, jangan tulis secret atau code dump.";
+
+/** Repo slice text minus the generic header and commit-convention lines; "" when nothing task-specific remains. */
+function repoSliceData(slice: string): string {
+  return slice
+    .split(/\s*\n+\s*/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^Repo slice \(data only/i.test(l) && !/^Commit convention:/i.test(l))
+    .join("; ");
+}
+
 /**
- * Keep the brief under `maxBytes` by dropping GRAPH_HINTS rows, then CONTRACTS rows, from the end
- * of their sections. GOAL, FILES, VERIFY, CONSTRAINTS, DONE WHEN and REPORT are never cut.
+ * Keep the brief under `maxBytes`. TASK_ID, WORKDIR, GOAL, FILES, VERIFY, DONE WHEN and REPORT are never cut.
+ * Cut order: boilerplate CONSTRAINTS (all but the fixed execution rule), then CONTRACTS rows, then
+ * GRAPH_HINTS rows. Returns the (possibly trimmed) payload and the names of sections that lost rows.
  */
-export function fitBrief(lines: string[], maxBytes?: number): string {
-  const size = (rows: string[]) => Buffer.byteLength(rows.join("\n"), "utf8");
-  if (!maxBytes || size(lines) <= maxBytes) return lines.join("\n");
-  const rows = [...lines];
-  for (const header of ["GRAPH_HINTS:", "CONTRACTS:"]) {
-    const start = rows.indexOf(header);
-    if (start < 0) continue;
-    while (size(rows) > maxBytes && rows[start + 1]?.startsWith("  ")) {
-      let end = start + 1;
-      while (rows[end + 1]?.startsWith("  ")) end += 1;
-      rows.splice(end, 1);
+export function fitBriefPayload(
+  payload: TaskBriefOutput,
+  measure: (p: TaskBriefOutput) => number,
+  maxBytes?: number,
+): TaskBriefOutput {
+  if (!maxBytes || measure(payload) <= maxBytes) return payload;
+  const work: TaskBriefOutput = structuredClone(payload);
+  const trimmed: string[] = [];
+  const mark = (name: string) => {
+    if (!trimmed.includes(name)) trimmed.push(name);
+  };
+  const over = () => measure({ ...work, trimmed }) > maxBytes;
+  const dropConstraint = () => {
+    const i = work.constraints.findIndex((c) => c !== FIXED_EXECUTION_RULE);
+    if (i < 0) return false;
+    work.constraints.splice(i, 1);
+    mark("constraints");
+    return true;
+  };
+  const dropContract = () => {
+    const c = work.contracts;
+    if (c.dependency_handoffs.length) c.dependency_handoffs.pop();
+    else if (c.doc_hints?.length) c.doc_hints.pop();
+    else if (c.sync_board_excerpt) delete c.sync_board_excerpt;
+    else return false;
+    mark("contracts");
+    return true;
+  };
+  const dropGraph = () => {
+    const g = work.graph_hints;
+    if (g.slice.length) g.slice.pop();
+    else if (g.note) delete g.note;
+    else return false;
+    mark("graph_hints");
+    return true;
+  };
+  for (const step of [dropConstraint, dropContract, dropGraph]) {
+    while (over() && step()) {
+      /* keep cutting this tier */
     }
-    if (!rows[start + 1]?.startsWith("  ")) rows[start] = `${header} (trimmed for --max-bytes)`;
   }
-  return rows.join("\n");
+  return { ...work, trimmed };
 }
 
 export interface TaskBriefOutput {
@@ -282,6 +323,8 @@ export interface TaskBriefOutput {
   persona: string | null;
   role: string | null;
   target_repo: string | null;
+  /** Path of the target repo; null unless the task has a target_repo and the workspace has >1 root. */
+  workdir: string | null;
   goal: {
     title: string;
     instruction: string;
@@ -313,13 +356,63 @@ export interface TaskBriefOutput {
   verify: string | null;
   constraints: string[];
   done_when: string[];
+  /** Sections that lost rows to fit --max-bytes; absent when nothing was cut. */
+  trimmed?: string[];
+  /** Revision count and last handoff base; consumed by `--delta` only (stripped from the full brief). */
+  revision_count?: number;
+  base?: { branch: string; commit: string } | null;
+}
+
+export interface TaskBriefDeltaOutput {
+  task_id: string;
+  status: string;
+  persona: string | null;
+  role: string | null;
+  revision: number;
+  workdir?: string;
+  base?: string;
+  feedback: string;
+  verify: string | null;
+  done_when: string;
+  report: string[];
+}
+
+const DELTA_DONE_WHEN = "feedback applied on BASE branch; VERIFY passes; new commit.";
+
+export function buildDeltaPayload(full: TaskBriefOutput): TaskBriefDeltaOutput {
+  return {
+    task_id: full.task_id,
+    status: full.status,
+    persona: full.persona,
+    role: full.role,
+    revision: full.revision_count ?? 0,
+    ...(full.workdir ? { workdir: full.workdir } : {}),
+    ...(full.base ? { base: `${full.base.branch} @ ${full.base.commit.slice(0, 7)}` } : {}),
+    feedback: full.goal.feedback ?? "",
+    verify: full.verify,
+    done_when: DELTA_DONE_WHEN,
+    report: REPORT_FORMAT,
+  };
+}
+
+export function renderDeltaLines(d: TaskBriefDeltaOutput): string[] {
+  const actorTag = d.persona ? `@${d.persona}` : (d.role ?? "unassigned");
+  return [
+    `TASK_ID: ${d.task_id} (${d.status}, ${actorTag}, revision ${d.revision})`,
+    ...(d.workdir ? [`WORKDIR: ${d.workdir}`] : []),
+    ...(d.base ? [`BASE: ${d.base}`] : []),
+    `FEEDBACK: ${d.feedback}`,
+    `VERIFY: ${d.verify ?? "(none specified)"}`,
+    `DONE WHEN: ${d.done_when}`,
+    ...d.report,
+  ];
 }
 
 export async function taskBrief(
   root: string,
   config: CatenextConfig,
   taskId: string,
-  opts: { json?: boolean; maxBytes?: number } = {},
+  opts: { json?: boolean; maxBytes?: number; delta?: boolean } = {},
 ): Promise<void> {
   if (!IdSchema.safeParse(taskId).success) {
     throw new PlanningInputError("task_id harus UUID yang valid.");
@@ -408,12 +501,14 @@ export async function taskBrief(
         constraints.push(scrubText(rule));
       }
     }
-    if (repoSlice) {
-      constraints.push(`Repo slice: ${scrubText(repoSlice.replace(/\s*\n+\s*/g, "; "))}`);
+    const sliceData = repoSlice ? repoSliceData(repoSlice) : "";
+    if (sliceData) {
+      const convention = /^Commit convention: (.+)$/im.exec(repoSlice)?.[1];
+      constraints.push(
+        `Repo slice: ${scrubText(sliceData)}${convention ? `; Commit convention: ${scrubText(convention)}` : ""}`,
+      );
     }
-    constraints.push(
-      "Brief ini lengkap: langsung eksekusi; jangan jalankan catenext, jangan baca ulang AGENTS.md/CATENEXT.md, jangan push/merge/approve, jangan stash, jangan tulis secret atau code dump.",
-    );
+    constraints.push(FIXED_EXECUTION_RULE);
 
     const actor = { alias: task.persona ?? "", role: persona?.role ?? task.role ?? "" };
     const readOnly = isReadVerifyPersona(actor);
@@ -436,6 +531,7 @@ export async function taskBrief(
       persona: task.persona,
       role: task.role,
       target_repo: task.target,
+      workdir: resolveTaskWorkdir(root, task.target, project.workspace_roots ?? []),
       goal: {
         title: scrubText(task.title),
         instruction: scrubText(task.instruction.trim()),
@@ -461,21 +557,51 @@ export async function taskBrief(
       verify: verifyCmd,
       constraints,
       done_when: doneWhen,
+      revision_count: task.revision ?? 0,
+      base: task.handoff
+        ? { branch: task.handoff.git_branch, commit: task.handoff.last_commit_hash }
+        : null,
     };
 
     return scrubDeep(raw).value as TaskBriefOutput;
   });
 
+  if (opts.delta) {
+    if (!payload.goal.feedback) {
+      throw new PlanningInputError(
+        "Task ini belum punya feedback revisi; --delta tidak berlaku. Gunakan `catenext task brief <id>` (brief penuh).",
+      );
+    }
+    const delta = buildDeltaPayload(payload);
+    if (opts.json) console.log(JSON.stringify(delta, null, 2));
+    else console.log(renderDeltaLines(delta).join("\n"));
+    return;
+  }
+  delete payload.revision_count;
+  delete payload.base;
+
   if (opts.json) {
-    console.log(JSON.stringify(payload, null, 2));
+    const measureJson = (p: TaskBriefOutput) =>
+      Buffer.byteLength(JSON.stringify(p, null, 2), "utf8");
+    console.log(JSON.stringify(fitBriefPayload(payload, measureJson, opts.maxBytes), null, 2));
     return;
   }
 
+  const fitted = fitBriefPayload(
+    payload,
+    (p) => Buffer.byteLength(renderBriefLines(p).join("\n"), "utf8"),
+    opts.maxBytes,
+  );
+  console.log(renderBriefLines(fitted).join("\n"));
+}
+
+function renderBriefLines(payload: TaskBriefOutput): string[] {
   const lines: string[] = [];
   const actorTag = payload.persona ? `@${payload.persona}` : (payload.role ?? "unassigned");
   lines.push(
     `TASK_ID: ${payload.task_id} (${payload.status}, ${actorTag}, repo=${payload.target_repo ?? "-"})`,
   );
+  if (payload.workdir) lines.push(`WORKDIR: ${payload.workdir}`);
 
   lines.push(`GOAL: ${payload.goal.title}`);
   if (payload.goal.instruction) lines.push(`  ${payload.goal.instruction}`);
@@ -508,15 +634,17 @@ export async function taskBrief(
     const files = dep.files_modified.length ? ` [${dep.files_modified.join(", ")}]` : "";
     contractLines.push(`  dep ${dep.title} (${dep.task_id}): ${dep.notes}${files}`);
   }
-  if (contractLines.length === 0) {
-    lines.push("CONTRACTS: (none)");
-  } else {
+  if (contractLines.length > 0) {
     lines.push("CONTRACTS:");
     lines.push(...contractLines);
+  } else if (payload.trimmed?.includes("contracts")) {
+    lines.push("CONTRACTS: (trimmed for --max-bytes)");
   }
 
   if (payload.graph_hints.slice.length === 0) {
-    lines.push(`GRAPH_HINTS: ${payload.graph_hints.note ?? "(none)"}`);
+    if (payload.graph_hints.note) lines.push(`GRAPH_HINTS: ${payload.graph_hints.note}`);
+    else if (payload.trimmed?.includes("graph_hints"))
+      lines.push("GRAPH_HINTS: (trimmed for --max-bytes)");
   } else {
     lines.push("GRAPH_HINTS:");
     for (const file of payload.graph_hints.slice) {
@@ -543,6 +671,5 @@ export async function taskBrief(
   lines.push("DONE WHEN:");
   for (const d of payload.done_when) lines.push(`  - ${d}`);
   lines.push(...REPORT_FORMAT);
-
-  console.log(fitBrief(lines, opts.maxBytes));
+  return lines;
 }

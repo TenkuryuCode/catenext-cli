@@ -331,7 +331,7 @@ describe("global config resolution, frontmatter inheritance & persona merging", 
     // Local persona without platform_models.antigravity inherits global model & disallowedTools
     const inheritedFm = buildAntigravityFrontmatter("be", "Backend persona", BE_PERSONA, beGlobal);
     expect(inheritedFm).toContain("model: gemini-2.5-pro");
-    expect(inheritedFm).toContain("disallowedTools: [run_shell]");
+    expect(inheritedFm).not.toContain("disallowedTools:");
 
     // Local persona WITH platform_models.antigravity overrides global model
     const localOverride: PersonaItem = {
@@ -355,7 +355,9 @@ describe("global config resolution, frontmatter inheritance & persona merging", 
       revGlobal,
     );
     expect(revFm).toContain("model: gemini-2.5-pro");
-    expect(revFm).toContain("disallowedTools: [write_file, edit_file, run_command]");
+    expect(revFm).not.toContain("disallowedTools:");
+    expect(revFm).not.toContain("write_file");
+    expect(revFm).not.toContain("run_command");
 
     // Merging personas inherits global model for matching local personas and appends non-orchestrator global agents
     const merged = mergeAntigravityGlobalPersonas([BE_PERSONA, FE_PERSONA], discovered);

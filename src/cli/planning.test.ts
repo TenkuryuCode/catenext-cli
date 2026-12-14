@@ -44,6 +44,7 @@ import {
   regenPersonaSubagents,
 } from "./handlers/planning-persona.js";
 import {
+  taskBrief,
   taskCancel,
   taskCreate,
   taskDeps,
@@ -883,5 +884,241 @@ describe("persona, board, doc, and search handlers", () => {
       /1 persona .*epic create/,
     );
     expect(emptyBoardSummary({ personas: [persona], epics: [epic] })).toMatch(/task create --epic/);
+  });
+});
+
+describe("taskBrief budget", () => {
+  async function seedTask(withDoc: boolean, instruction = "Do the thing.") {
+    await service.callTool("upsert_persona", {
+      alias: "be",
+      role: "backend",
+      rules: ["Persona rule alpha for boilerplate", "Persona rule beta for boilerplate"],
+    });
+    if (withDoc) {
+      await service.callTool("save_document", {
+        slug: "api-spec",
+        title: "API Spec",
+        kind: "api_contract",
+        content: `# Endpoints\n${"GET /health returns 200. ".repeat(20)}\n`,
+      });
+    }
+    const { epic } = await service.callTool("create_epic", { title: "Brief" });
+    const created = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [
+        {
+          ref: "t",
+          title: "Budget task",
+          prompt_instruction: instruction,
+          persona: "be",
+          scope_files: ["src/a.ts"],
+          verify_command: "pnpm test",
+          ...(withDoc ? { doc_refs: ["api-spec#Endpoints"] } : {}),
+        },
+      ],
+    });
+    return created.created[0]?.task_id ?? "";
+  }
+
+  async function brief(id: string, opts: { json?: boolean; maxBytes?: number; delta?: boolean }) {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => logs.push(String(m)));
+    await taskBrief(
+      root,
+      CatenextConfigSchema.parse(
+        JSON.parse(await readFile(join(root, ".catenext", "config.yaml"), "utf8")),
+      ),
+      id,
+      opts,
+    );
+    return logs.at(-1) ?? "";
+  }
+
+  async function reviseTask(id: string, feedback: string) {
+    const plan = (await service.callTool("session_brief", {})).pending_approvals.find(
+      (a) => a.task_id === id,
+    );
+    await service.callTool(
+      "manage_task",
+      { action: "approve_plan", task_id: id },
+      { approvalSnapshot: plan?.approval_snapshot },
+    );
+    await service.callTool("manage_task", { action: "start", task_id: id, agent_alias: "be" });
+    await service.callTool("manage_task", {
+      action: "record",
+      task_id: id,
+      handoff_summary: {
+        files_modified: [],
+        key_decisions: [],
+        notes_for_next_agent: "Done",
+        verification_command: "true: 1 passed, 0 failed",
+        git_branch: "feat/x",
+        last_commit_hash: "abcdef1234567890abcdef1234567890abcdef12",
+      },
+    });
+    await service.callTool("manage_task", { action: "request_revision", task_id: id, feedback });
+  }
+
+  it("--delta errors without revision feedback", async () => {
+    const id = await seedTask(false);
+    await expect(brief(id, { delta: true })).rejects.toThrow(/brief penuh|task brief <id>/);
+  });
+
+  it("--delta renders a compact revision brief (text and json)", async () => {
+    const id = await seedTask(true, "Implement the feature across modules. ".repeat(30));
+    await reviseTask(id, "Handle the empty case.");
+    const full = await brief(id, {});
+    const delta = await brief(id, { delta: true });
+    const lines = delta.split("\n");
+    expect(lines[0]).toMatch(new RegExp(`^TASK_ID: ${id} \\(\\w+, @be, revision 1\\)$`));
+    expect(lines[1]).toBe("BASE: feat/x @ abcdef1");
+    expect(lines[2]).toBe("FEEDBACK: Handle the empty case.");
+    expect(lines[3]).toBe("VERIFY: pnpm test");
+    expect(lines[4]).toBe("DONE WHEN: feedback applied on BASE branch; VERIFY passes; new commit.");
+    expect(delta).toContain("REPORT:");
+    for (const absent of ["GOAL:", "FILES:", "CONTRACTS", "GRAPH_HINTS", "CONSTRAINTS"]) {
+      expect(lines.some((l) => l.startsWith(absent))).toBe(false);
+    }
+    expect(Buffer.byteLength(delta, "utf8")).toBeLessThan(Buffer.byteLength(full, "utf8") * 0.25);
+    const json = JSON.parse(await brief(id, { delta: true, json: true }));
+    expect(json).toMatchObject({
+      task_id: id,
+      revision: 1,
+      base: "feat/x @ abcdef1",
+      feedback: "Handle the empty case.",
+      verify: "pnpm test",
+    });
+  });
+
+  it("omits empty sections and has no WORKTREE line", async () => {
+    const id = await seedTask(false);
+    const text = await brief(id, {});
+    expect(text).not.toContain("CONTRACTS");
+    expect(text).not.toContain("(none)\nGRAPH");
+    expect(text).not.toMatch(/^GRAPH_HINTS: \(none\)/m);
+    expect(text).not.toContain("WORKTREE");
+    expect(text).not.toContain("Repo slice");
+    expect(text).toContain("Persona rule alpha");
+  });
+
+  it("cuts boilerplate constraints first, then contracts, never the core sections", async () => {
+    const id = await seedTask(true);
+    const full = await brief(id, {});
+    expect(full).toContain("CONTRACTS:");
+    expect(full).toContain("GRAPH_HINTS:");
+    const size = (t: string) => Buffer.byteLength(t, "utf8");
+
+    // Just under full: only persona boilerplate goes.
+    const step1 = await brief(id, { maxBytes: size(full) - 5 });
+    expect(step1).not.toContain("Persona rule alpha");
+    expect(step1).toContain("CONTRACTS:");
+    expect(step1).toContain("doc api-spec");
+    expect(step1).toContain("GRAPH_HINTS:");
+    expect(step1).toContain("jangan jalankan catenext");
+
+    // Both persona rules removed exactly: contracts still intact.
+    const ruleBytes = [
+      "Persona rule alpha for boilerplate",
+      "Persona rule beta for boilerplate",
+    ].reduce((n, r) => n + 4 + r.length + 1, 0);
+    const rulesGone = await brief(id, { maxBytes: size(full) - ruleBytes });
+    expect(rulesGone).not.toContain("Persona rule");
+    expect(rulesGone).toContain("doc api-spec");
+
+    // One byte tighter: contracts are cut next, graph note survives.
+    const step2 = await brief(id, { maxBytes: size(full) - ruleBytes - 1 });
+    expect(step2).not.toContain("doc api-spec");
+    expect(step2).toContain("CONTRACTS: (trimmed for --max-bytes)");
+    expect(step2).toContain("GRAPH_HINTS: Graf");
+
+    // Tiny: everything optional goes, core stays.
+    const tiny = await brief(id, { maxBytes: 10 });
+    for (const keep of [
+      `TASK_ID: ${id}`,
+      "GOAL:",
+      "FILES:",
+      "VERIFY: pnpm test",
+      "DONE WHEN:",
+      "REPORT:",
+    ]) {
+      expect(tiny).toContain(keep);
+    }
+    expect(tiny).toContain("jangan jalankan catenext");
+    expect(tiny).not.toContain("GRAPH_HINTS: Graf");
+  });
+
+  describe("WORKDIR", () => {
+    let extParent: string;
+
+    async function seedRepoTask(repo: string | undefined) {
+      const { epic } = await service.callTool("create_epic", { title: "Wd" });
+      const created = await service.callTool("create_tasks", {
+        epic_id: epic.id,
+        tasks: [
+          {
+            ref: "w",
+            title: "Workdir task",
+            prompt_instruction: "Do it.",
+            scope_files: ["src/a.ts"],
+            verify_command: "pnpm test",
+            ...(repo ? { target_repo: repo } : {}),
+          },
+        ],
+      });
+      return created.created[0]?.task_id ?? "";
+    }
+
+    beforeEach(async () => {
+      extParent = await mkdtemp(join(tmpdir(), "catenext-ext-"));
+    });
+    afterEach(async () => {
+      await rmTemp(extParent);
+    });
+
+    it("prints WORKDIR after TASK_ID for a multi-root task with target_repo", async () => {
+      const apiDir = join(extParent, "api");
+      await mkdir(join(apiDir, ".git"), { recursive: true });
+      await service.callTool("manage_roots", { action: "add", path: apiDir });
+      const id = await seedRepoTask("api");
+      const lines = (await brief(id, {})).split("\n");
+      expect(lines[0]).toContain(`TASK_ID: ${id}`);
+      expect(lines[1]).toMatch(/^WORKDIR: .*api$/);
+      const json = JSON.parse(await brief(id, { json: true })) as { workdir: string | null };
+      expect(json.workdir).toMatch(/api$/);
+      // never cut by the byte budget
+      expect(await brief(id, { maxBytes: 10 })).toContain("WORKDIR:");
+    });
+
+    it("omits WORKDIR with a single root or without target_repo", async () => {
+      const id = await seedRepoTask("api");
+      expect(await brief(id, {})).not.toContain("WORKDIR");
+      expect(
+        (JSON.parse(await brief(id, { json: true })) as { workdir: unknown }).workdir,
+      ).toBeNull();
+
+      const apiDir = join(extParent, "api");
+      await mkdir(join(apiDir, ".git"), { recursive: true });
+      await service.callTool("manage_roots", { action: "add", path: apiDir });
+      const noRepo = await seedRepoTask(undefined);
+      expect(await brief(noRepo, {})).not.toContain("WORKDIR");
+    });
+  });
+
+  it("applies the budget to --json with a trimmed list", async () => {
+    const id = await seedTask(true);
+    const full = JSON.parse(await brief(id, { json: true })) as { trimmed?: string[] };
+    expect(full.trimmed).toBeUndefined();
+    const out = JSON.parse(await brief(id, { json: true, maxBytes: 10 })) as {
+      trimmed?: string[];
+      constraints: string[];
+      contracts: { doc_hints?: unknown[] };
+      graph_hints: { note?: string };
+      files: { scope_files: string[] };
+    };
+    expect(out.trimmed).toEqual(["constraints", "contracts", "graph_hints"]);
+    expect(out.constraints).toHaveLength(1);
+    expect(out.contracts.doc_hints ?? []).toHaveLength(0);
+    expect(out.graph_hints.note).toBeUndefined();
+    expect(out.files.scope_files).toEqual(["src/a.ts"]);
   });
 });

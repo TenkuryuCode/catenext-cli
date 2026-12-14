@@ -30,6 +30,7 @@ import {
   type OpenCodeGlobalAgentsInput,
   resolveOpenCodeGlobalAgentConfig,
 } from "../platforms/opencode/global-discovery.js";
+import { detectInstalledOpenCodeVersion } from "../platforms/opencode/version.js";
 import {
   markdownFrontmatterLines,
   resolveModel,
@@ -106,6 +107,8 @@ export interface SubagentRenderOptions {
   opencodeGlobalAgents?: OpenCodeGlobalAgentsInput;
   /** Alias for `opencodeGlobalAgents`. */
   opencodeGlobalConfig?: OpenCodeGlobalAgentsInput;
+  /** Installed OpenCode version (e.g. `2.0.1`); major >= 2 selects V2 `permissions` frontmatter. */
+  opencodeVersion?: string;
 }
 
 function extractGlobalAgentsList<T>(
@@ -171,12 +174,14 @@ function markdownFrontmatter(
       return buildClaudeCodeFrontmatter(name, description, persona, globalConfig);
     }
   }
-  const opencodeGlobal = opts?.opencodeGlobalAgents ?? opts?.opencodeGlobalConfig;
-  if (platform === "opencode" && opencodeGlobal) {
-    const globalConfig = resolveOpenCodeGlobalAgentConfig(persona?.alias ?? name, opencodeGlobal);
-    if (globalConfig) {
-      return buildOpenCodeFrontmatter(name, description, persona, globalConfig);
-    }
+  if (platform === "opencode") {
+    const opencodeGlobal = opts?.opencodeGlobalAgents ?? opts?.opencodeGlobalConfig;
+    const globalConfig = opencodeGlobal
+      ? resolveOpenCodeGlobalAgentConfig(persona?.alias ?? name, opencodeGlobal)
+      : undefined;
+    return buildOpenCodeFrontmatter(name, description, persona, globalConfig ?? undefined, {
+      installedVersion: opts?.opencodeVersion,
+    });
   }
   const adapter = PLATFORM_ADAPTERS[platform];
   if (adapter?.subagentFrontmatter) {
@@ -346,7 +351,7 @@ export function renderOrchestratorStub(
     "Model selection: read `runtime.platform` from `session_brief`/`get_project_context` and `personas[].platform_models` (default `inherit`).",
     "Pending approvals: present one at a time (`APPROVAL NEEDED`: `1) approve / 2) revise / 3) next`); on explicit human `1`/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when `approval.mode=chat`, may offer `request_approval`; fall back to 1/2/3). Only `1`/approve runs approve (`2` revise and `3` next never do); one reply covers one card; subagents never approve. `manage_task` MCP never approves.",
     "Before `create_tasks`, locate targets via `code_map`/`symbol_search`/`graph_impact` and populate `scope_files`, `doc_refs`, `verify_command`.",
-    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
+    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/WORKDIR/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
     "",
   ].join("\n");
 }
@@ -455,6 +460,10 @@ export async function planSubagents(
     opencodeGlobalConfig?: OpenCodeGlobalAgentsInput;
     /** Injectable homeDir to discover OpenCode global config/agents from disk. */
     opencodeHomeDir?: string;
+    /** Installed OpenCode version (injected); wins over `detectOpenCodeVersion`. */
+    opencodeVersion?: string;
+    /** Run `opencode --version` once when OpenCode stubs are planned (CLI commands only). */
+    detectOpenCodeVersion?: boolean;
   } = {},
 ): Promise<{ edits: FileEdit[]; skipped: string[] }> {
   if (opts.validateFolderMap) {
@@ -491,6 +500,14 @@ export async function planSubagents(
   ) {
     opencodeGlobalAgents = await discoverOpenCodeGlobalConfig(opts.opencodeHomeDir);
   }
+  let opencodeVersion = opts.opencodeVersion;
+  if (
+    opencodeVersion === undefined &&
+    opts.detectOpenCodeVersion &&
+    platforms.includes("opencode")
+  ) {
+    opencodeVersion = await detectInstalledOpenCodeVersion(root);
+  }
   const edits: FileEdit[] = [];
   const skipped: string[] = [];
   const plannedDirs = new Map<string, PlatformId>();
@@ -504,8 +521,11 @@ export async function planSubagents(
         ? { antigravityGlobalAgents }
         : platform === "claude-code" && claudeGlobalAgents
           ? { claudeGlobalAgents }
-          : platform === "opencode" && opencodeGlobalAgents
-            ? { opencodeGlobalAgents }
+          : platform === "opencode" && (opencodeGlobalAgents || opencodeVersion)
+            ? {
+                ...(opencodeGlobalAgents ? { opencodeGlobalAgents } : {}),
+                ...(opencodeVersion ? { opencodeVersion } : {}),
+              }
             : undefined;
     const planned = await planDir(
       root,

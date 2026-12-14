@@ -77,7 +77,7 @@ describe("subagent persona", () => {
     expect(anti).toContain("subagent: true");
     expect(anti).toContain("mainAgent: false");
     expect(anti).toContain("tools: [read_file, write_file, edit_file, run_command, send_message]");
-    expect(anti).toContain("inheritMcp: false");
+    expect(anti).not.toContain("inheritMcp:");
     expect(anti).toContain("commandExecutionPolicy: auto");
     expect(anti).not.toContain("disallowedTools:");
 
@@ -95,7 +95,7 @@ describe("subagent persona", () => {
     );
     expect(antiReviewer).toContain("tools: [read_file, run_command, send_message]");
     expect(antiReviewer).toContain("commandExecutionPolicy: sandbox");
-    expect(antiReviewer).toContain("disallowedTools: [write_file, edit_file]");
+    expect(antiReviewer).not.toContain("disallowedTools:");
     expect(antiReviewer).toContain("Do not edit files");
     expect(antiReviewer).not.toContain("review_pull_request");
     expect(antiReviewer).not.toContain("claim_task");
@@ -127,7 +127,7 @@ describe("subagent persona", () => {
       "antigravity",
     );
     expect(antiScribe).toContain("tools: [read_file, run_command, send_message]");
-    expect(antiScribe).toContain("disallowedTools: [write_file, edit_file]");
+    expect(antiScribe).not.toContain("disallowedTools:");
     expect(antiScribe).not.toContain("save_document");
     expect(antiScribe).not.toContain("--create-worktree");
 

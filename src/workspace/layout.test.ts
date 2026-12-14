@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError } from "../core/config.js";
 import type { KnownPersona, ProjectRequirements } from "../init/answers.js";
 import { buildLayoutSetup, parseLayoutChoice } from "../init/interview-setup.js";
-import { buildRepoLayoutPlan } from "./layout.js";
+import { buildRepoLayoutPlan, resolveTaskWorkdir } from "./layout.js";
 
 const REAL_PERSONAS: KnownPersona[] = [
   { alias: "be", role: "backend" },
@@ -254,5 +254,15 @@ describe("buildRepoLayoutPlan", () => {
       repoPaths: { apk: "/tmp/repos/mobile" },
     });
     expect(customMobilePlan.roots[0]?.ownerPersona).toBe("rn-dev");
+  });
+});
+
+describe("resolveTaskWorkdir", () => {
+  it("resolves a relative root path against the orchestrator root, not process.cwd", () => {
+    const roots = [{ path: "../api", label: "api" }];
+    expect(resolveTaskWorkdir("/work/hub", "api", roots)).toBe("../api");
+    expect(resolveTaskWorkdir("/work/hub", "api", [{ path: "svc/api", label: "api" }])).toBe(
+      "svc/api",
+    );
   });
 });

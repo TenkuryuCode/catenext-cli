@@ -364,7 +364,7 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
     const taskCmd = program.commands.find((c) => c.name() === "task");
     const briefCmd = taskCmd?.commands.find((c) => c.name() === "brief");
     expect(briefCmd).toBeDefined();
-    expect(briefCmd?.options.map((o) => o.long)).toEqual(["--max-bytes", "--json"]);
+    expect(briefCmd?.options.map((o) => o.long)).toEqual(["--max-bytes", "--delta", "--json"]);
     for (const name of ["start", "record", "block", "reset"]) {
       expect(
         taskCmd?.commands.find((c) => c.name() === name),

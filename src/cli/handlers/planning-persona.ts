@@ -80,7 +80,7 @@ export async function regenPersonaSubagents(
       repoName: config.repo_name,
       layout: config.layout,
     },
-    { force: Boolean(opts.force) },
+    { force: Boolean(opts.force), detectOpenCodeVersion: true },
   );
   await applyFileEdits(root, sub.edits);
   if (opts.quiet) return;

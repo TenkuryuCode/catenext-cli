@@ -110,9 +110,8 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
       "Before `create_tasks`, locate targets via `code_map`/`symbol_search`/`graph_impact`",
     );
     expect(renderCore()).toContain("`scope_files`, `doc_refs`, `verify_command`");
-    expect(renderCore()).toContain(
-      "TASK_ID, GOAL, FILES, GRAPH_HINTS, CONTRACTS, VERIFY, CONSTRAINTS, DONE WHEN, REPORT",
-    );
+    expect(renderCore()).toContain("output of `catenext task brief <id>` verbatim");
+    expect(renderCore()).toContain("send `catenext task brief <id> --delta` to the same subagent");
     expect(renderCore()).toContain("subagents never do");
   });
 

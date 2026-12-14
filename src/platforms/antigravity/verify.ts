@@ -112,6 +112,13 @@ export function parseAntigravityDisallowedTools(content: string): string[] | nul
   return parseAntigravityToolListField(content, "disallowedTools");
 }
 
+/** Legacy (undocumented) frontmatter fields still present in an older stub. */
+export function antigravityLegacyFields(content: string): string[] {
+  const block = frontmatterBlock(content);
+  if (block === null) return [];
+  return ["inheritMcp", "disallowedTools"].filter((key) => new RegExp(`^${key}:`, "m").test(block));
+}
+
 /** Validate Antigravity frontmatter fields for one orchestrator or persona stub. */
 export function validateAntigravityStubFrontmatter(
   file: string,
@@ -130,9 +137,6 @@ export function validateAntigravityStubFrontmatter(
     if (frontmatterField(block, "subagent") !== "false") issues.push("subagent: false");
     if (frontmatterField(block, "mainAgent") !== "true") issues.push("mainAgent: true");
 
-    const inheritMcp = frontmatterField(block, "inheritMcp");
-    if (inheritMcp !== "true" && inheritMcp !== "false") issues.push("inheritMcp");
-
     const tools = parseAntigravityTools(content);
     if (!tools) {
       issues.push(`tools (${ANTIGRAVITY_ORCHESTRATOR_REQUIRED_TOOLS.join(", ")}) tidak ada`);
@@ -147,26 +151,12 @@ export function validateAntigravityStubFrontmatter(
     if (frontmatterField(block, "subagent") !== "true") issues.push("subagent: true");
     if (frontmatterField(block, "mainAgent") !== "false") issues.push("mainAgent: false");
 
-    const inheritMcp = frontmatterField(block, "inheritMcp");
-    if (inheritMcp !== "true" && inheritMcp !== "false") issues.push("inheritMcp");
-
     const role = opts.role ?? opts.alias;
     if (isReadVerifyPersona({ alias: opts.alias, role })) {
-      const disallowed = parseAntigravityDisallowedTools(content);
-      if (!disallowed) {
-        issues.push(
-          `disallowedTools (${ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS.join(", ")}) tidak ada`,
-        );
-      } else {
-        const toolSet = new Set(disallowed);
-        const missing = ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS.filter((t) => !toolSet.has(t));
-        if (missing.length > 0) {
-          issues.push(`disallowedTools kurang ${missing.join(", ")}`);
-        }
-      }
-
       const allowedTools = parseAntigravityTools(content);
-      if (allowedTools) {
+      if (!allowedTools) {
+        issues.push("tools (allowlist) tidak ada");
+      } else {
         const forbiddenSet = new Set<string>(ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS);
         const forbidden = allowedTools.filter((t) => forbiddenSet.has(t));
         if (forbidden.length > 0) {
@@ -272,6 +262,7 @@ export async function inspectAntigravityStubDrift(
   for (const { alias } of personas) files.add(`${alias}.md`);
 
   const issues: string[] = [];
+  const legacy: string[] = [];
   let inspected = 0;
 
   for (const file of [...files].sort()) {
@@ -282,6 +273,8 @@ export async function inspectAntigravityStubDrift(
     const isPersona = !isOrch && body.includes(SUBAGENT_MARKER);
     if (!isOrch && !isPersona) continue;
     inspected++;
+    const legacyFields = antigravityLegacyFields(body);
+    if (legacyFields.length > 0) legacy.push(`${rel}: legacy fields ${legacyFields.join(", ")}`);
     issues.push(
       ...antigravityStubDriftIssues(rel, body, {
         alias: file.replace(/\.md$/, ""),
@@ -305,6 +298,16 @@ export async function inspectAntigravityStubDrift(
 
   if (inspected === 0 && issues.length === 0) return null;
   const label = `Drift stub Antigravity: ${dir}`;
+  if (issues.length === 0 && legacy.length > 0) {
+    return {
+      id: "stubs.antigravity.drift",
+      ok: true,
+      warn: true,
+      label,
+      hint: `Field lama tidak terdokumentasi (inheritMcp/disallowedTools): ${legacy.join("; ")}. Jalankan \`catenext sync --fix\`.`,
+      fixKey: "sync-fix",
+    };
+  }
   if (issues.length === 0) return { id: "stubs.antigravity.drift", ok: true, label };
   return {
     id: "stubs.antigravity.drift",

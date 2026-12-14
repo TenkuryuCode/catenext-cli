@@ -103,7 +103,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     const ctx = { stack: ["ts"], personas: [architect] };
 
     const anti = renderSubagent(architect, ctx, "antigravity");
-    expect(anti).toContain("disallowedTools: [write_file, edit_file]");
+    expect(anti).not.toContain("disallowedTools:");
     expect(anti).toContain("Do not edit files");
     expect(anti).not.toContain("Implement inside FILES");
     expect(anti).not.toContain("--create-worktree");
@@ -130,7 +130,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
       scope: "project" as const,
     };
     expect(renderSubagent(aliasArchitect, ctx, "antigravity")).toContain(
-      "disallowedTools: [write_file, edit_file]",
+      "tools: [read_file, run_command, send_message]",
     );
     expect(renderSubagent(aliasArchitect, ctx, "opencode")).toContain("  edit: deny");
     expect(renderSubagent(aliasArchitect, ctx, "vscode")).toContain(
@@ -146,7 +146,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     expect(orch).toContain("model: inherit");
     expect(orch).toContain("subagent: false");
     expect(orch).toContain("mainAgent: true");
-    expect(orch).toContain("inheritMcp: true");
+    expect(orch).not.toContain("inheritMcp:");
     expect(orch).toContain(
       "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
     );
@@ -190,7 +190,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
 
     for (const persona of readVerifyPersonas) {
       const anti = renderSubagent(persona, ctx, "antigravity");
-      expect(anti).toContain("disallowedTools: [write_file, edit_file]");
+      expect(anti).not.toContain("disallowedTools:");
       expect(anti).toContain("Do not edit files");
 
       const claude = renderSubagent(persona, ctx, "claude-code");
@@ -260,12 +260,12 @@ describe("non-claude stub output is frozen", () => {
 
   // Frozen after the role decision template and per-host permission parity; budgets verified below.
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "3e393f8494125ec82cc44f0fe397836bde38ee3fbe637dede08df0d7dfa4c658",
-    antigravity: "5813dd7326fa705c2a3802083e47b975e4d4d80e91e210804c3df61f67d6571e",
-    opencode: "aa22c41d9cd65fd2c9f9060a3ced803f87e999969a331cb43ff88b0389edf172",
-    codex: "f939bd1a1a148829c2501db77ec01458a0619e6b4a65ceb65232b8ce54d777d4",
-    vscode: "b0ccb7e86e398f968c463ea4b5c9281635815d5811e1bc78131956618e8db33b",
-    windsurf: "1c33e9231051c31b627bcaca56f23d9b961dfe9f69258058365b1024f1b8be48",
+    cursor: "7583a02322ca4a054b179938276b8b206bfb7d9ead0872d391e88031217296d7",
+    antigravity: "1c8e7bd39266d91a6451cbc7038bcb869ff9ee78315269f8e551a0fd1b451583",
+    opencode: "97a7031c4b678d740e971d53b896c172d6946378a632085a1ff72f50201c25b1",
+    codex: "4d13ad69b582689db76bbff970786d0d147d424d158ce5c61dae813a9083a621",
+    vscode: "e8a968db4140a707ca9dad7172b6847cacaafb7666cd1d7a27d91bfd16927321",
+    windsurf: "f30a35b65d087f6684e383b2974b936d3cf28b6f090e9e77ccfb9004e3996900",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -297,7 +297,7 @@ describe("non-claude stub output is frozen", () => {
 
   it("platform-less renderSubagentBody is byte-identical", () => {
     const body = personas.map((p) => renderSubagentBody(p, ctx)).join("\u0000");
-    expect(sha(body)).toBe("11d1936e1843d384504410aef94789982cb95048747f48d935ae559f0192e4e5");
+    expect(sha(body)).toBe("89cf08b5088aa2a5660896b80aeeab24f2938582b0af1783d329259be23d8605");
   });
 });
 
@@ -532,7 +532,7 @@ describe("persona stub token budgets with confirmed projectContext", () => {
           leanTokens,
           `${platform}/${persona.alias} lean=${leanTokens} balanced=${balancedTokens}`,
         ).toBeLessThan(balancedTokens);
-        expect(leanTokens).toBeLessThanOrEqual(350);
+        expect(leanTokens).toBeLessThanOrEqual(420);
       }
     },
   );
@@ -768,6 +768,55 @@ describe("Claude Code & OpenCode global config model fallback and guardrails", (
     } finally {
       await rmTemp(tempHome);
       await rmTemp(tempRepo);
+    }
+  });
+});
+
+describe("persona stub execution discipline lines", () => {
+  const platforms = [
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "opencode",
+    "codex",
+    "vscode",
+  ] as const satisfies readonly PlatformId[];
+  const reader = { ...adel, alias: "tester", role: "testing", rules: ["Run tests"] };
+  const writer = adel;
+  const base = {
+    schema_version: 1,
+    platforms: [...platforms],
+    persona_seed: "matched",
+    stack: ["node", "typescript"],
+    commands: {},
+    folder_map: [],
+    conventions: { commit: "conventional" },
+    docs_index: [],
+    confirmed: true,
+    detected_at: "2026-12-01T00:00:00.000Z",
+    fingerprint: "a".repeat(64),
+  };
+
+  it.each(platforms)("has git/WORKDIR/never lines within budget on %s", (platform) => {
+    for (const style of ["lean", "balanced"] as const) {
+      const projectContext = ProjectContextSchema.parse({ ...base, work_style: style });
+      for (const persona of [writer, reader]) {
+        const ctx = { stack: ["node", "typescript"], personas: [persona], projectContext };
+        for (const body of [
+          renderSubagentBody(persona, ctx, platform),
+          renderPersonaStubBody(persona, ctx, platform),
+        ]) {
+          const label = `${platform}/${style}/${persona.alias}`;
+          expect(body, label).toContain("git status -s");
+          expect(body, label).toContain("Run every command from WORKDIR");
+          expect(body, label).toContain("git reset --hard");
+          expect(body, label).toContain("git clean");
+          expect(body, label).toContain("sed -i");
+          const b = measurePromptBudget("persona_stub", body);
+          expect(b.withinBudget, `${label} tokens=${b.estimatedTokens}`).toBe(true);
+          expect(b.estimatedTokens, `${label} headroom`).toBeLessThanOrEqual(540);
+        }
+      }
     }
   });
 });

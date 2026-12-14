@@ -113,7 +113,6 @@ describe("antigravity frontmatter", () => {
       "subagent: true",
       "mainAgent: false",
       "tools: [read_file, write_file, edit_file, run_command, send_message]",
-      "inheritMcp: false",
       "commandExecutionPolicy: auto",
       "---",
     ]);
@@ -148,8 +147,8 @@ describe("antigravity frontmatter", () => {
     ];
     for (const persona of readVerifyPersonas) {
       const lines = buildAntigravityFrontmatter(persona.alias, "Read/verify", persona);
-      expect(lines).toContain("inheritMcp: false");
-      expect(lines).toContain("disallowedTools: [write_file, edit_file]");
+      expect(lines).not.toContain("inheritMcp:");
+      expect(lines).not.toContain("disallowedTools:");
       expect(lines).toContain("tools: [read_file, run_command, send_message]");
       expect(lines).toContain("commandExecutionPolicy: sandbox");
     }
@@ -185,9 +184,7 @@ describe("antigravity frontmatter", () => {
       "subagent: true",
       "mainAgent: false",
       "tools: [read_file, edit_file, run_command, write_file]",
-      "inheritMcp: false",
       "commandExecutionPolicy: sandbox",
-      "disallowedTools: [manage_task]",
       "---",
     ]);
 
@@ -197,14 +194,14 @@ describe("antigravity frontmatter", () => {
       disallowedTools: ["run_command"],
     });
     expect(restrictedCustomBe).toContain("tools: [read_file, write_file, edit_file]");
-    expect(restrictedCustomBe).toContain("disallowedTools: [run_command]");
+    expect(restrictedCustomBe).not.toContain("disallowedTools:");
 
     // When globalConfig only adds disallowedTools on a coding persona, filter them out of default tools.
     const restrictedBe = buildAntigravityFrontmatter("be", "Backend persona", codingPersona, {
       disallowedTools: ["run_command"],
     });
     expect(restrictedBe).toContain("tools: [read_file, write_file, edit_file, send_message]");
-    expect(restrictedBe).toContain("disallowedTools: [run_command]");
+    expect(restrictedBe).not.toContain("disallowedTools:");
 
     // Read-verify persona strips write tools, keeps run_command for VERIFY, and honors a global command policy.
     const reviewer: PersonaItem = {
@@ -221,9 +218,9 @@ describe("antigravity frontmatter", () => {
       disallowedTools: ["manage_task"],
     });
     expect(revLines).toContain("tools: [read_file, run_command, send_message]");
-    expect(revLines).toContain("inheritMcp: false");
+    expect(revLines).not.toContain("inheritMcp:");
     expect(revLines).toContain('commandExecutionPolicy: "off"');
-    expect(revLines).toContain("disallowedTools: [write_file, edit_file, manage_task]");
+    expect(revLines).not.toContain("disallowedTools:");
   });
 
   it("emits mainAgent: true, subagent: false, default orchestrator tools, and inheritMcp: true for orchestrator unless overridden by globalConfig", () => {
@@ -254,7 +251,6 @@ describe("antigravity frontmatter", () => {
       "subagent: false",
       "mainAgent: true",
       "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
-      "inheritMcp: true",
       "---",
     ]);
 
@@ -279,7 +275,6 @@ describe("antigravity frontmatter", () => {
       "subagent: true",
       "mainAgent: false",
       "tools: [read_file, send_message, run_command, invoke_subagent]",
-      "inheritMcp: false",
       "commandExecutionPolicy: sandbox",
       "---",
     ]);
@@ -295,7 +290,7 @@ describe("antigravity frontmatter", () => {
     expect(restrictedDefault).toContain(
       "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task]",
     );
-    expect(restrictedDefault).toContain("disallowedTools: [search_web, ask_question]");
+    expect(restrictedDefault).not.toContain("disallowedTools:");
 
     const restrictedCustom = buildAntigravityFrontmatter(
       "orchestrator",
@@ -309,7 +304,7 @@ describe("antigravity frontmatter", () => {
     expect(restrictedCustom).toContain(
       "tools: [read_file, search_web, invoke_subagent, send_message]",
     );
-    expect(restrictedCustom).toContain("disallowedTools: [run_command]");
+    expect(restrictedCustom).not.toContain("disallowedTools:");
   });
 });
 

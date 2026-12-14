@@ -35,7 +35,7 @@ export function renderCodexOrchestratorToml(
     "Isolation: host-managed (IDE worktree or current checkout); Catenext manages none. Ask the human before landing: PR | merge | revise | next.",
     "Model selection: read runtime.platform from session_brief/get_project_context and personas[].platform_models (default inherit).",
     "Pending approvals: present one at a time (APPROVAL NEEDED: 1) approve / 2) revise / 3) next); on explicit human 1/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when approval.mode=chat, may offer request_approval; fall back to 1/2/3). Only 1/approve runs approve (2 revise and 3 next never do); one reply covers one card; subagents never approve. manage_task MCP never approves.",
-    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
+    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/WORKDIR/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
   ].join("\n");
   return [
     `# ${ORCHESTRATOR_MARKER_COMMENT}`,

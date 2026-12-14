@@ -43,7 +43,7 @@ export const ANTIGRAVITY_CODING_REQUIRED_TOOLS = [
 /** Default command execution policy for Antigravity coding personas. */
 export const ANTIGRAVITY_CODING_COMMAND_EXECUTION_POLICY = "auto" as const;
 
-/** Disallowed write/shell tools for read/verify-only Antigravity personas (architect, reviewer, scribe, docs). */
+/** Write tools excluded from the `tools` allowlist of read/verify-only Antigravity personas (architect, reviewer, scribe, docs). */
 export const ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS = ["write_file", "edit_file"] as const;
 
 /** Default tools for read/verify Antigravity personas: inspect files and run VERIFY, no edits. */
@@ -66,19 +66,16 @@ export function buildAntigravityFrontmatter(
   const localModel = persona?.platform_models?.antigravity?.trim();
   const { model } = resolveModel(localModel || globalConfig?.model);
 
-  const disallowedTools = (() => {
-    const base = readVerify ? [...ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS] : [];
-    const extra = globalConfig?.disallowedTools ?? [];
-    if (!base.length && !extra.length) return [];
-    return [...new Set([...base, ...extra])];
-  })();
-  const disallowedSet = new Set(disallowedTools);
+  // Isolation is the documented `tools` allowlist only (no inheritMcp/disallowedTools emitted).
+  // A user's global `disallowedTools` is honoured by subtracting it from the allowlist.
+  const disallowedSet = new Set<string>([
+    ...(readVerify ? ANTIGRAVITY_READ_VERIFY_DISALLOWED_TOOLS : []),
+    ...(globalConfig?.disallowedTools ?? []),
+  ]);
 
   if (persona) {
     const subagent = globalConfig?.subagent ?? true;
     const mainAgent = globalConfig?.mainAgent ?? false;
-    // Subagents never call Catenext: no inherited MCP servers unless the global agent opts in.
-    const inheritMcp = globalConfig?.inheritMcp ?? false;
 
     const tools = (() => {
       if (readVerify) {
@@ -106,17 +103,14 @@ export function buildAntigravityFrontmatter(
       `subagent: ${subagent}`,
       `mainAgent: ${mainAgent}`,
       ...(tools.length ? [formatYamlList("tools", tools)] : []),
-      `inheritMcp: ${inheritMcp}`,
       ...(commandExecutionPolicy
         ? [`commandExecutionPolicy: ${yamlScalar(commandExecutionPolicy)}`]
         : []),
-      ...(disallowedTools.length ? [formatYamlList("disallowedTools", disallowedTools)] : []),
     ]);
   }
 
   const subagent = globalConfig?.subagent ?? false;
   const mainAgent = globalConfig?.mainAgent ?? true;
-  const inheritMcp = globalConfig?.inheritMcp ?? true;
 
   const tools = (() => {
     if (globalConfig?.tools?.length) {
@@ -132,10 +126,8 @@ export function buildAntigravityFrontmatter(
     `subagent: ${subagent}`,
     `mainAgent: ${mainAgent}`,
     ...(tools.length ? [formatYamlList("tools", tools)] : []),
-    `inheritMcp: ${inheritMcp}`,
     ...(globalConfig?.commandExecutionPolicy
       ? [`commandExecutionPolicy: ${yamlScalar(globalConfig.commandExecutionPolicy)}`]
       : []),
-    ...(disallowedTools.length ? [formatYamlList("disallowedTools", disallowedTools)] : []),
   ]);
 }

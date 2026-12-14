@@ -1,6 +1,6 @@
-# Catenext Workflow: From Zero to Merged Code (v0.26.5)
+# Catenext Workflow: From Idea to Merged Code
 
-This guide explains **how Catenext works day to day** in plain language. Read this after installing Catenext from the [main README](../README.md).
+This guide explains **how Catenext works day to day**, in plain language. Read it after installing Catenext with the [main README](../README.md).
 
 ---
 
@@ -8,56 +8,56 @@ This guide explains **how Catenext works day to day** in plain language. Read th
 
 Think of building a feature like renovating a house:
 
-| Role in Catenext | Everyday analogy | What it does |
+| Role | Everyday analogy | What it does |
 | --- | --- | --- |
-| **You (Human)** | **Project owner** | Requests features, approves plans and results, and decides when code lands on `main`. |
-| **Orchestrator** | **Project manager** | Your main AI assistant in chat. Breaks goals into tasks, delegates to specialists, and reports to you. |
-| **Persona / Subagent** | **Specialist contractor** | Focused AI role — for example `be` (backend), `fe` (frontend), `tester` (tests), or `reviewer` (code review). |
-| **Epic Worktree** | **Isolated workshop** | A separate Git checkout for one epic so your `main` branch stays clean while agents work. |
+| **You** | **Owner** | Ask for features, approve plans and results, and decide when code lands on `main`. |
+| **Orchestrator** | **Project manager** | Your main AI assistant in chat. Splits goals into tasks, briefs the specialists, and reports to you. It is the only agent that talks to Catenext. |
+| **Persona / subagent** | **Specialist contractor** | A focused AI role such as `be` (backend), `fe` (frontend), `tester`, or `reviewer`. It does one task from one brief and reports back. |
+| **Catenext** | **Site office** | The local task board, rulebook, and code map the orchestrator works from (`.catenext/catenext.sqlite`). |
 
-**Golden rule:** No plan starts and no task finishes without your explicit approval.
+**Golden rule:** no plan starts and no task finishes without your explicit approval.
 
 ---
 
-## 2. Step 0 — Set up your project (once per project)
+## 2. Set up your project (once)
 
-In `v0.26.5`, there are **two ways** to set up a project. Pick whichever feels easiest.
+There are two ways. Pick the one that feels easiest.
 
-### Option A: Terminal wizard (simplest)
+### Option A: terminal wizard
 
-Inside your Git project folder, run:
+Inside your Git project, run:
 
 ```bash
-catenext start   # runs init, sync, index, doctor, verify in one safe flow (or run catenext init)
+catenext start   # runs init, sync, index, doctor, verify in one flow
 ```
 
-The wizard walks you through:
+(`catenext init` alone runs only the setup wizard.) The wizard asks for:
 
-1. **Chat language** (e.g. `en`, `id`, `pt-BR`) — internal agent rules stay English for reliability, while Q&A with you follows your language.
-2. **Work style** (`balanced`, `fast`, or `careful`).
-3. **Your AI app(s)** (`claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`).
-4. **Persona team** matching your repository (stack- and layout-aware personas with clean-code rules).
-5. **Repo facts & greenfield setup** — for existing repos, Catenext suggests detected stack, commands, and folder ownership (**never executing project commands during init**; type `use`, `skip`, or customize). For new/empty projects, `init` can run a requirements interview, suggest stacks with trade-offs (+ custom ADR), set an explicit `polyrepo`/`monorepo` layout, and plan clean-code/security baselines plus web, browser extension, or APK scaffold presets.
+1. **Chat language** (for example `en`, `id`, `pt-BR`). Agents answer you in this language; their internal rules stay in English for reliability.
+2. **Work style**: `balanced`, `fast`, or `careful`.
+3. **Your AI app(s)**: `claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`.
+4. **Persona team** that fits your repository's stack and layout.
+5. **Repo facts.** For an existing repo, Catenext suggests the detected stack, commands, and folder ownership; type `use`, `skip`, or edit them. It **never runs project commands during setup**. For a new, empty project it can interview you about requirements, suggest stacks with trade-offs, record the choice as an ADR, and plan a starting skeleton (web, browser extension, or Android APK presets).
 
-Before writing anything, Catenext shows every planned file and estimated token delta. After you confirm, it saves `.catenext/init-answers.yaml` (without overwriting an existing answers file).
+Before writing anything, Catenext lists every file it will create or change and the estimated token cost. After you confirm, it saves your answers to `.catenext/init-answers.yaml` (an existing file is kept).
 
-### Option B: AI-assisted setup before MCP is connected
+`catenext start --preset solo|team|strict` picks sensible defaults in one go and ends with a ready-to-paste first task prompt.
 
-If you want your AI assistant to inspect the project and draft the setup for you:
+### Option B: let your AI assistant set it up
 
-1. Run in your terminal:
+1. In your terminal:
 
    ```bash
    catenext prompt bootstrap
    ```
 
-   (Add `--lang <code>` such as `--lang id` if you want a chat-language hint.) This only prints text — it writes nothing.
+   Add `--lang <code>` (such as `--lang id`) for a chat-language hint. The command only prints text.
 
 2. Paste the output into your AI chat.
-3. The agent runs read-only `catenext detect --json`, prepares `.catenext/init-answers.yaml`, and shows a preview via `catenext init --answers .catenext/init-answers.yaml --dry-run`.
+3. The agent runs the read-only `catenext detect --json`, drafts `.catenext/init-answers.yaml`, and shows a preview with `catenext init --answers .catenext/init-answers.yaml --dry-run`.
 4. The agent **must ask your permission** before installing anything or writing files.
 
-### Verify right after setup
+### Check right after setup
 
 ```bash
 catenext verify --platform <your-platform-id>
@@ -66,7 +66,7 @@ catenext doctor --deep
 catenext index --install-hooks
 ```
 
-Then **restart your AI app completely**, open a **new chat from the project root folder**, and send:
+Then **restart your AI app completely**, open a **new chat from the project root**, and send:
 
 > Check the Catenext status for this project and help me get started.
 
@@ -74,46 +74,44 @@ Then **restart your AI app completely**, open a **new chat from the project root
 
 ## 3. Everyday flow: from idea to `main`
 
-Here is the full lifecycle of a feature in Catenext `v0.26.3`:
-
 ```text
 1. You ask for a feature in chat
    ("Add CSV export to the reports page")
           │
           ▼
-2. Orchestrator plans an Epic + DRAFT tasks
-   ──► Shows Plan Approval Card: 1) approve · 2) revise · 3) next
+2. Orchestrator plans an epic + DRAFT tasks
+   ──► Plan card: 1) approve · 2) revise · 3) next
    ──► You reply: 1
           │
           ▼
-3. Tasks move to TODO; the orchestrator sends each specialist
-   (be, fe, tester, ...) one complete brief; the specialist executes it
-   and replies with a REPORT (branch, commit, verify output)
+3. Tasks move to TODO. The orchestrator sends each specialist
+   (be, fe, tester, …) one complete brief. The specialist does the work
+   and replies with a REPORT (branch, commit, verify output).
           │
           ▼
-4. Task finishes with verification notes (NEEDS_REVIEW)
-   ──► Shows Review Approval Card: 1) approve · 2) revise · 3) next
-   ──► You reply: 1 (or 2 + feedback to revise)
+4. The report is recorded (NEEDS_REVIEW)
+   ──► Review card: 1) approve · 2) revise · 3) next
+   ──► You reply: 1 (or 2 + feedback)
           │
           ▼
-5. Approved task is DONE; nothing is merged or pushed automatically
+5. Approved task is DONE. Nothing is merged or pushed automatically.
           │
           ▼
-6. Orchestrator asks separately how to land it:
+6. The orchestrator asks separately how to land it:
    open a PR, merge, revise, or next
 ```
 
-### Each step with real examples
+### Each step, with examples
 
-#### Step 1 — Ask for a feature
+#### Step 1: ask for a feature
 
-Talk normally to the orchestrator:
+Talk to the orchestrator normally:
 
-> *"I want to add CSV export for monthly reports. Please plan it first."*
+> *"I want CSV export for monthly reports. Please plan it first."*
 
-#### Step 2 — Approve the plan (`DRAFT → TODO`)
+#### Step 2: approve the plan (`DRAFT → TODO`)
 
-The orchestrator does not jump straight into editing code. It plans an epic + `DRAFT` tasks (using `catenext epic templates` / `task templates`, or a multi-epic roadmap saved to `sync-board` for greenfield apps) and shows a card:
+The orchestrator does not start editing code. It first checks the code map to find the files involved, then creates an epic with `DRAFT` tasks. Each task lists its files, the checks to run, its persona, and what it depends on. For a new app it may also save a multi-epic roadmap. Then it shows one card at a time:
 
 ```text
 APPROVAL NEEDED
@@ -122,91 +120,104 @@ Transition: DRAFT → TODO
 1) approve · 2) revise · 3) next
 ```
 
-- Reply **`1`** to approve starting that task.
-- Reply **`2`** with feedback if the plan should change (e.g. *"2, split validation into a separate test task"*).
-- Reply **`3`** to skip to the next pending card without approving.
+- **`1`** approves this task.
+- **`2`** plus feedback changes the plan (*"2, split validation into its own test task"*).
+- **`3`** moves on without approving.
 
-#### Step 3 — Specialists execute one brief each
+#### Step 3: specialists work from one brief each
 
-Once approved (`TODO`), the orchestrator delegates. It is the only agent that talks to Catenext:
+Once a task is `TODO`, the orchestrator delegates it:
 
-1. `catenext task start <task_id>` marks the task `IN_PROGRESS` and records who it went to.
-2. `catenext task brief <task_id>` prints one self-contained brief (goal, files, graph hints, contracts, verify command, constraints, done-when, and the report format). The orchestrator sends it to the specialist (`be`, `fe`, `tester`, …) word for word.
-3. The specialist works inside the listed files, runs the verify command, commits, and replies with a `REPORT`. It never runs `catenext` or re-explores the repo; if something is missing it replies `ASK: …` instead of guessing.
-4. The orchestrator records the report with `catenext task record <task_id>` (or `task block` for an ASK, `task reset` to cancel).
+1. `catenext task start <task_id>` marks the task `IN_PROGRESS` and records who received it.
+2. `catenext task brief <task_id>` prints one self-contained brief: goal, working folder (for polyrepo setups), files, graph hints, contracts, the verify command, rules, the done-when list, and the report format. The orchestrator sends it to the specialist word for word.
+3. The specialist works inside the listed files, runs the verify command, commits on its branch, and replies with a `REPORT`. It never runs `catenext` and never re-explores the repo. If something is missing, it replies `ASK: …` instead of guessing.
+4. The orchestrator checks the branch and verify output itself, then records the report with `catenext task record <task_id>`. An `ASK` becomes `catenext task block`; a dead session is undone with `catenext task reset`.
 
-Catenext manages no worktrees or branches. The specialist works on the checkout your IDE or agent host gives it (an IDE worktree or the current checkout), and the orchestrator gives each file one owner at a time.
+The brief also carries a few fixed safety rules: inspect Git changes compactly, run every command from the working folder, and never stash, push, merge, rebase, reset, or approve.
 
-#### Step 4 — Approve the result (`NEEDS_REVIEW → DONE`)
+#### Step 4: approve the result (`NEEDS_REVIEW → DONE`)
 
-When the specialist's REPORT is recorded, the task moves to `NEEDS_REVIEW` with the commit, changed files (read from Git), and the real verify output. The orchestrator presents an approval card with changed-file and test evidence:
+The recorded task shows the commit, the changed files (read from Git), and the real verify output. The orchestrator turns that into a review card:
 
-- Reply **`1`** if it looks good.
-- Reply **`2`** with feedback if something needs fixing (revisions reuse the same task).
-- Reply **`3`** to decide later.
+- **`1`** if it looks good.
+- **`2`** plus feedback if something needs fixing.
+- **`3`** to decide later.
 
-#### Steps 5 & 6 — Your decision on landing
+**How revisions work:** the task goes back to the same specialist. If that specialist's session is still open, the orchestrator sends a short follow-up (`catenext task brief <task_id> --delta`) with only your feedback and the branch and commit to build on, so nothing is repeated. Otherwise a fresh specialist gets the full brief.
 
-Replying `1` on `NEEDS_REVIEW` marks the task `DONE` and unlocks dependent tasks. The orchestrator then asks you separately how to land the work:
+#### Steps 5 and 6: you decide how it lands
 
-- **Open a Pull Request (PR)**, or
-- **Merge**, or
-- **Revise** further, or
-- **Next**.
+Replying `1` on `NEEDS_REVIEW` marks the task `DONE` and unlocks tasks that depend on it. The orchestrator then asks how to land the work:
 
-Approving a task card (`1`) **never** automatically pushes, merges, tags, or publishes anything.
+- **open a pull request**,
+- **merge**,
+- **revise** further, or
+- **next**.
 
----
-
-## 4. Isolation
-
-Catenext 1.0 manages no worktrees, branches, or leases; isolation is up to your IDE or agent host. Practical rules:
-
-- Give each file one owner at a time: parallel tasks should have disjoint `scope_files`.
-- Run tasks that install packages (lockfiles), write shared build output (`dist/`, `.next`, TypeScript caches), or use the same local test database or port one after another, or give them separate host worktrees.
-- Check checkouts with plain Git (`git worktree list`, `git status`).
+Approving a card **never** pushes, merges, tags, or publishes anything by itself.
 
 ---
 
-## 5. Keeping context lean & monitoring
+## 4. Isolation: who works where
 
-- **Push-context delegation (`v1.0.0`):** one brief per task carries everything the specialist needs, so subagents skip repeated context gathering. `--max-bytes` keeps the brief small (default 3000).
-- **Token intelligence (`v0.26.6`):** the orchestrator uses `read_symbol` to read a single function/class instead of whole files, and handoffs carry compact `symbol_diff` summaries and truncated verify logs.
-- **Dynamic MCP roots, flexible `mcp:` config & beginner UX (`v0.26.5`):** use `--preset solo|team|strict` in `catenext start` for one-step setup with a ready-to-paste *First Task Prompt*, tune exposed MCP tools via `mcp:` in `.catenext/config.yaml` (or visually in the **Settings & Health** tab of `catenext ui`), add custom repo prompts in `.catenext/prompts/*.md` with `completion/complete`, and let MCP track workspace switches automatically via `roots/list`.
-- **Smart global agent setup & leaner prompts (`v0.26.4`):** when setting up Antigravity/Gemini, Claude Code, or OpenCode, Catenext checks your existing global agents first and recommends reusing them or creating new ones. On Antigravity, prompts are 51%–66% lighter (`balanced` or `lean`) and you can optionally share agents and skills globally with `--global`.
+Catenext creates no worktrees, branches, or locks. Your AI app decides where each specialist works: an IDE-managed worktree or your current checkout. A few rules keep parallel work safe:
 
-- **Auto micro-reindex & git hooks:** graph queries (`code_map`, `find_files`, `symbol_references`, `graph_neighbors`, `graph_impact`) and `session_brief` run fast incremental re-indexes; install `catenext index --install-hooks` (`post-commit`, `post-checkout`, `post-merge`, chaining existing hooks) to keep the graph fresh automatically.
-- **Board UX, read-only dashboard & error help:** inspect progress with `catenext board --status todo,needs_review --watch`, launch the read-only local web dashboard with `catenext ui`, or look up any error code or term with `catenext explain <topic>`.
-- **Architecture & ownership guardrails:** `catenext doctor` checks layer boundaries, file/class size limits, and `folder_map` ownership drift against personas (`--deep` also probes third-party MCP servers and hooks).
-- **Task slicing guardrail:** set `overrides.max_scope_files` (`1–20`, or `null`) in `.catenext/config.yaml` to keep each task focused on a small set of files, and rotate long chats between epics.
-- **Stuck delegation:** if a specialist session died, return its task to the queue with `catenext task reset <task_id>`.
-- **Section-level document updates:** working docs like `sync-board` and `blueprint` can be updated or archived per Markdown section via `save_document`, avoiding noisy full-document rewrites.
-- **Archiving completed epics:** when finished epics pile up on your board, run:
+- **One owner per file at a time.** Tasks that run in parallel should list different files.
+- **Run these one after another** (or in separate worktrees): tasks that install packages or change lockfiles, write shared build output (`dist/`, `.next`, TypeScript caches), or use the same local test database or port.
+- **Check checkouts with plain Git:** `git worktree list`, `git status`.
+- **Polyrepo:** the brief's `WORKDIR` line tells the specialist which repository folder to run commands in.
 
-  ```bash
-  catenext epic archive --done
-  ```
+---
 
-  This soft-archives completed epics while keeping the 3 most recent ones visible by default. **Nothing is deleted:** epic summaries stay searchable via `search_context`, and you can restore any epic anytime with `catenext epic restore <id>`.
+## 5. Keeping context lean
+
+- **One brief per task.** Everything the specialist needs arrives in one message. `--max-bytes` (default 3000) keeps it small: when space runs out, the least important parts (extra rules, then contracts, then graph hints) are shortened first, and the goal, files, verify command, and safety rules are never cut.
+- **Short revisions.** `catenext task brief <id> --delta` sends only what changed.
+- **Read one symbol, not one file.** The orchestrator uses `read_symbol` to read a single function or class instead of a whole file.
+- **Fresh code map.** Graph queries re-index small changes automatically; `catenext index --install-hooks` keeps it fresh after every commit, checkout, and merge.
+- **Small tasks.** Set `overrides.max_scope_files` (1–20, or `null`) in `.catenext/config.yaml` to keep tasks focused, and start a fresh chat for each new epic.
+- **Section-level documents.** Working documents such as `sync-board` and `blueprint` can be updated or archived one Markdown section at a time.
+
+### Watching progress
+
+- `catenext board --status todo,needs_review --watch` shows the board live in your terminal.
+- `catenext ui` opens a read-only local dashboard in your browser.
+- `catenext explain <topic>` explains any error code or term.
+- `catenext doctor` checks layer boundaries, file sizes, and folder ownership against your personas (`--deep` also checks other MCP servers and Git hooks).
+
+### Tidying finished work
+
+When finished epics pile up:
+
+```bash
+catenext epic archive --done
+```
+
+This archives finished epics and keeps the 3 newest visible. **Nothing is deleted:** epic summaries stay searchable, and `catenext epic restore <id>` brings any epic back.
+
+If a specialist's session died mid-task, return the task to the queue with `catenext task reset <task_id>`.
 
 ---
 
 ## 6. Beginner FAQ
 
-**1. Why aren't the changes on `main` right after I reply `1` to `NEEDS_REVIEW`?**
+**1. Why isn't my change on `main` after I approved it?**
 Approval records your decision; it never merges or pushes. The orchestrator asks you separately whether to open a PR or merge.
 
-**2. Do I have to memorize MCP tool names like `session_brief` or `task brief`?**
-No. Just chat normally with the orchestrator, or use your app's `quick-start` / `status` / `plan-epic` slash prompt.
+**2. Do I need to learn tool names like `session_brief` or `task brief`?**
+No. Talk to the orchestrator normally, or use your app's `quick-start`, `status`, or `plan-epic` prompt.
 
-**3. What if a task changes while I'm reviewing an approval card?**
-Catenext checks the card's snapshot hash (`--if-snapshot`). If anything mutated meanwhile, approval fails safely with `snapshot_changed` so you can review the updated card before deciding.
+**3. What if a task changes while I'm looking at its card?**
+Each card carries a snapshot of the task. If anything changed, approval stops with `snapshot_changed` and you get a fresh card to decide on.
 
-**4. Will upgrading to `v1.0.0` wipe my tasks?**
-No. Your database (`.catenext/catenext.sqlite`) is preserved. Run `catenext sync --fix` afterwards to refresh agent files and drop the old `catenext-worker` server. See the [Upgrade Guide](UPGRADE.md).
+**4. Will upgrading wipe my tasks?**
+No. Your database (`.catenext/catenext.sqlite`) is kept. Back it up first, then run `catenext sync --platform <id> --fix --yes` to refresh agent files. See the [Upgrade Guide](UPGRADE.md).
 
 **5. When should I run `catenext context verify`?**
-Right after setup or whenever you update `.catenext/init-answers.yaml` (commands, folder ownership, or docs index), to confirm your recorded repo context still matches the repository.
+Right after setup, and whenever you change `.catenext/init-answers.yaml` (commands, folder ownership, or the docs list), to confirm the saved repo context still matches the repository.
+
+**6. A specialist asked a question instead of finishing. What now?**
+That is an `ASK`. The orchestrator marks the task blocked and passes the question to you. Answer it, and the task continues with `catenext unblock <task_id>`.
 
 ---
 

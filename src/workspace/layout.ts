@@ -1,3 +1,4 @@
+import { basename, isAbsolute, relative, resolve } from "node:path";
 import type { ProjectLayout } from "@catenext/shared";
 import { ConfigError } from "../core/config.js";
 import { assertFolderMapPersonas, type KnownPersona, type ProjectTarget } from "../init/answers.js";
@@ -208,4 +209,26 @@ export function buildRepoLayoutPlan(input: BuildRepoLayoutPlanInput): RepoLayout
     folder_map: [],
     roots,
   };
+}
+
+/**
+ * WORKDIR for a brief: only when the task has a target repo and the workspace has more than one
+ * root (the orchestrator root plus at least one registered root). The repo is matched to a
+ * registered root by label, then by directory name. Relative to `orchestratorRoot` when the root
+ * lives inside or beside it via `..`, absolute only when no relative path is possible.
+ */
+export function resolveTaskWorkdir(
+  orchestratorRoot: string,
+  targetRepo: string | null,
+  roots: ReadonlyArray<{ path: string; label?: string | null }>,
+): string | null {
+  if (!targetRepo || roots.length === 0) return null;
+  const match =
+    roots.find((r) => r.label === targetRepo) ?? roots.find((r) => basename(r.path) === targetRepo);
+  if (!match) return null;
+  const abs = resolve(orchestratorRoot, match.path);
+  const rel = relative(resolve(orchestratorRoot), abs);
+  if (rel === "") return ".";
+  if (isAbsolute(rel)) return abs;
+  return rel.split("\\").join("/");
 }

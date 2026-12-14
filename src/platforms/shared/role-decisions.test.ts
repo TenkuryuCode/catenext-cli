@@ -75,7 +75,7 @@ describe("role decision template", () => {
           budget.withinBudget,
           `${persona.alias}/${work_style}=${budget.estimatedTokens}`,
         ).toBe(true);
-        if (work_style === "lean") expect(budget.estimatedTokens).toBeLessThanOrEqual(350);
+        if (work_style === "lean") expect(budget.estimatedTokens).toBeLessThanOrEqual(420);
       }
     }
   });

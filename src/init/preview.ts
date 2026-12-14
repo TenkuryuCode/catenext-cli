@@ -61,7 +61,7 @@ export async function planInitDryRunPreview(opts: {
         layout: config?.layout,
         projectContext: config?.project_context,
       },
-      { keepObsolete: true, createOnly: opts.createOnly },
+      { keepObsolete: true, createOnly: opts.createOnly, detectOpenCodeVersion: true },
     ),
     discoverSkillCatalog(opts.root, {
       platforms: opts.platforms,

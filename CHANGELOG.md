@@ -9,6 +9,22 @@ that section is replaced by a version heading plus date (`## [X.Y.Z] - YYYY-MM-D
 workflow rejects a tag whose version is not in this file. A version entry does not mean the package is already published on npm.
 See [docs/STATUS.md](docs/STATUS.md) for publication status.
 
+## [1.0.1] - 2026-12-14
+
+Patch release on top of 1.0.0. No database migration (schema stays 17) and no config change. Run `catenext sync --platform <id> --fix --yes` to refresh persona stubs and agent instructions.
+
+### Added
+- **`catenext task brief <id> --delta`:** a compact revision brief for a subagent that still has the task open (revision number, feedback, base branch and commit, VERIFY, REPORT format). It requires feedback from `catenext revise`. The orchestrator rules now send it after a revision instead of the full brief.
+- **`WORKDIR` in the brief:** tasks that target another workspace root get a `WORKDIR:` line and a `workdir` JSON field, resolved by root label, then folder name, relative to the orchestrator root. It is never trimmed.
+- **OpenCode 2 support:** `init`, `sync`, `start`, and persona updates run `opencode --version` once (from `PATH`, never inside the repo, 3 s timeout; any failure keeps the 1.x form). On major version 2 or later, specialist stubs use the ordered `permissions` rules (`shell` allow, `edit` deny for read-only personas, `catenext_*` deny). `CATENEXT_OPENCODE_VERSION` overrides the check.
+- **Advisory host permissions** in the bootstrap prompt: what to allow permanently, ask about each time, and deny for subagents. Catenext still writes no allow rules.
+
+### Changed
+- **Brief byte budget:** `--max-bytes` trims by priority (extra constraints, then contracts, then graph hints) and never cuts GOAL, FILES, WORKDIR, VERIFY, or the fixed execution rule. Empty sections are omitted, and `--json` reports the trimmed sections in `trimmed`.
+- **Persona stubs (all platforms):** compact-first Git inspection, VERIFY before any full suite, every command from WORKDIR without `cd`, and an extended never-list (`git reset --hard`, `git clean`, forced checkout/switch, file rewrites via `sed -i`/`perl -pi`/heredoc/`python -c`/`node -e`). Implementers still commit. Stubs stay within 550 tokens (lean stubs within 420).
+- **Antigravity:** stubs rely only on the documented `tools` allowlist; `inheritMcp` and `disallowedTools` are no longer written. `verify` reports old stubs as a fixable warning and `sync --fix` removes the fields. A global `disallowedTools` list is subtracted from `tools`.
+- **Docs:** the public README, workflow guide, reference, upgrade guide, and benchmark notes were rewritten for 1.x.
+
 ## [1.0.0] - 2026-12-14
 
 Catenext 1.0.0 is the first stable release. Catenext is now orchestrator-only: the orchestrator plans with the code graph and delegates one compiled brief per task (`catenext task start` → `catenext task brief` → `catenext task record`); persona subagents execute the brief without calling Catenext.

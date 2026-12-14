@@ -17,6 +17,13 @@ export const SUBAGENT_REPORT_LINES = [
 const COMPACT_HYGIENE =
   "- Tools: host search or grep/rg; git as plain single commands from the worktree root (no cd/-C/chaining).";
 
+const GIT_WORKDIR =
+  "- Inspect git compact-first: `git status -s` → `git diff --stat` → `git diff -- <file>`; run VERIFY before any full suite. Run every command from WORKDIR (or the checkout root when absent); never cd elsewhere.";
+// Lean confirmed stubs fold the plain-git hygiene into this line instead of a separate Tools line.
+const LEAN_GIT_WORKDIR = `${GIT_WORKDIR.slice(0, -1)} (no cd/-C/chaining).`;
+const NEVER_EXTRA =
+  "git reset --hard, git clean, forced checkout/switch, file rewrites via sed -i/perl -pi/heredoc/python -c/node -e";
+
 /**
  * Shared English body for persona stubs (frontmatter / TOML wrap separately).
  *
@@ -45,13 +52,12 @@ export function renderExecutionBody(
   const work = readOnly
     ? reviewer
       ? "- Review the commit named in the brief: read the diff and FILES, run VERIFY. Do not edit files."
-      : "- Read FILES, run VERIFY or read-only commands. Do not edit files (docs text goes in NOTES)."
+      : "- Read FILES, run VERIFY. Do not edit files (docs text in NOTES)."
     : "- Implement inside FILES (name any extra file), run VERIFY, commit (conventional message).";
   const d = roleDecisions(p);
   const scan = [
-    "- Context in FILES, GRAPH_HINTS, CONTRACTS, or handoffs: act on turn 1; no repo-wide scans (find, ls -R, unscoped grep/rg).",
-    '- One symbol outside FILES: one exact-name search (`rg -n "<name>"`), then continue.',
-    "- Missing file or conflicting requirement: reply `ASK: <persona> · NEED: <one line> · BLOCKS: <task id>` and stop; never guess or invent results.",
+    '- Context in FILES/GRAPH_HINTS/CONTRACTS/handoffs: act on turn 1; no repo-wide scans; outside symbol: one `rg -n "<name>"`.',
+    "- Missing file or conflict: reply `ASK: <persona> · NEED: <one line> · BLOCKS: <task id>` and stop; never guess or invent results.",
   ];
   const decisions = [
     `- Default: ${d.default}`,
@@ -61,16 +67,17 @@ export function renderExecutionBody(
   ];
   // The brief carries the full REPORT block; the stub only names its fields to avoid repeating it.
   const report = reviewer
-    ? "- Done: reply with the brief's `REPORT:` block (BRANCH, SHA = reviewed commit, FILES, VERIFY, NOTES = approve|request_changes + top findings)."
-    : "- Done: reply with the brief's `REPORT:` block (BRANCH, SHA, FILES, VERIFY = real output, NOTES <=300 chars).";
+    ? "- Done: reply with the brief's `REPORT:` (BRANCH, SHA = reviewed commit, FILES, VERIFY, NOTES = approve|request_changes + top findings)."
+    : "- Done: reply with the brief's `REPORT:` (BRANCH, SHA, FILES, VERIFY = real output, NOTES <=300).";
   const gate = [
     work,
-    `- VERIFY fails: fix inside FILES and rerun (max ${MAX_VERIFY_RETRIES} retries); out of scope or still failing: ASK with the failure and path/symbol.`,
+    `- VERIFY fails: fix in FILES, rerun (max ${MAX_VERIFY_RETRIES} retries); else ASK with failure+path.`,
     report,
   ];
   const guard = [
     "- The orchestrator's message is your whole brief. Do not run `catenext`, call Catenext MCP tools, or re-read AGENTS.md.",
-    "- Current checkout/branch only; never `git stash`, push, merge, rebase shared branches, or approve. No secrets.",
+    `- Current checkout/branch only; never git stash, push, merge, rebase, approve, ${NEVER_EXTRA}. No secrets.`,
+    GIT_WORKDIR,
     // Unconfirmed stubs get the full `## Tool hygiene` section appended instead.
     ...(confirmed ? [COMPACT_HYGIENE] : []),
   ];
@@ -103,8 +110,8 @@ export function renderExecutionBody(
       "- Act on turn 1 from FILES/GRAPH_HINTS/CONTRACTS; no repo-wide scans; one exact-name `rg` for a missing symbol, else reply `ASK: <persona> · NEED: <line> · BLOCKS: <task id>` and stop.",
       `- Work: ${leanWork}; run VERIFY; fix inside FILES (max ${MAX_VERIFY_RETRIES} retries), else ASK.`,
       `- Default: ${d.default} Never: ${d.never}`,
-      "- Current checkout/branch only; never `git stash`, push, merge, approve. No secrets or invented results.",
-      ...(confirmed ? [COMPACT_HYGIENE] : []),
+      `- Current checkout/branch only; never git stash, push, merge, approve, ${NEVER_EXTRA}. No secrets or invented results.`,
+      confirmed ? LEAN_GIT_WORKDIR : GIT_WORKDIR,
       report,
       ...owned,
       "",
@@ -134,7 +141,7 @@ export function renderExecutionBody(
     ...guard,
     "",
     ...(project.length > 0 ? ["## Project", "", ...project, ""] : []),
-    "## Rules (customizable)",
+    "## Rules",
     "",
     ...rules,
     "",

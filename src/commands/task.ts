@@ -147,8 +147,9 @@ export function registerTaskCommands(program: Command) {
       (v) => Number.parseInt(v, 10),
       3000,
     )
+    .option("--delta", "Compact revision brief for a resumed subagent (requires revision feedback)")
     .option("--json", "JSON output")
-    .action((taskId: string, opts: { json?: boolean; maxBytes?: number }) =>
+    .action((taskId: string, opts: { json?: boolean; maxBytes?: number; delta?: boolean }) =>
       friendly(async () => {
         const root = await requireRoot();
         const config = await readConfig(root);
