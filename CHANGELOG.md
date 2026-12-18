@@ -9,6 +9,13 @@ that section is replaced by a version heading plus date (`## [X.Y.Z] - YYYY-MM-D
 workflow rejects a tag whose version is not in this file. A version entry does not mean the package is already published on npm.
 See [docs/STATUS.md](docs/STATUS.md) for publication status.
 
+## [1.1.1] - 2026-12-18
+
+Patch release. No database migration (schema stays 17) and no config change.
+
+### Security
+- **Transitive `cross-spawn` override (test-only `devDependency`):** pins `cross-spawn` to `>=7.1.1 <8.0.0` (resolving to `7.1.2`) in root and CLI mirror `pnpm-workspace.yaml` to address Dependabot Windows argument/command injection alerts (`#1`, `#2`) pulled transitively via `@modelcontextprotocol/sdk` (`StdioClientTransport`, used only in tests and not bundled in `dist/`).
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
