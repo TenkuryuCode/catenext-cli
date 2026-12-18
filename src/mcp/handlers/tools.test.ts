@@ -123,6 +123,20 @@ describe("MCP server — tools & role RBAC", () => {
     expect(textOf(res)).toContain("Repo backend sedang mengerjakan task lain.");
   });
 
+  it("menyensor secret pada pesan error yang dilempar layanan lokal", async () => {
+    const fakeKey = ["sk-ant-api03", "testfixture0123456789abcdef"].join("-");
+    const { client } = await setup(() => {
+      throw new Error(`Auth failed for key ${fakeKey}`);
+    });
+    const res = await client.callTool({
+      name: "get_project_context",
+      arguments: { task_id: TASK },
+    });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).not.toContain(fakeKey);
+    expect(textOf(res)).toContain("[REDACTED:llm_api_key]");
+  });
+
   it("memberi langkah perbaikan bila belum init", async () => {
     const { client, calls } = await setup(undefined, {
       ok: false,
@@ -473,5 +487,49 @@ describe("MCP server — tools & role RBAC", () => {
       paths: [pathLike, "src/b.ts"],
       include_symbols: true,
     });
+  });
+
+  it("renders search_context as compact plain text by default and includes code in default sources", async () => {
+    const { client, calls } = await setup((call) => {
+      if (call.name !== "search_context") return { ok: 1 };
+      const q = (call.body as { query: string }).query;
+      if (q === "empty") return { hits: [] };
+      return {
+        hits: [
+          {
+            source: "code",
+            ref: "src/auth.ts",
+            title: "src/auth.ts",
+            snippet: "export   function\n  login() {}",
+            score: 0.87654,
+          },
+          {
+            source: "document",
+            ref: "sync-board",
+            title: "Sync Board",
+            snippet: "Decision summary",
+            score: 0.5,
+          },
+        ],
+      };
+    });
+
+    const res = await client.callTool({ name: "search_context", arguments: { query: "login" } });
+    expect(res.isError).toBeFalsy();
+    expect(calls[0]?.body).toEqual({
+      query: "login",
+      sources: ["code", "document", "skill", "task", "epic_summary"],
+      limit: 8,
+    });
+    expect(textOf(res)).toBe(
+      [
+        "[code] src/auth.ts (0.877) | export function login() {}",
+        "[document] sync-board (Sync Board) (0.5) | Decision summary",
+      ].join("\n"),
+    );
+
+    const empty = await client.callTool({ name: "search_context", arguments: { query: "empty" } });
+    expect(empty.isError).toBeFalsy();
+    expect(textOf(empty)).toBe("No hits.");
   });
 });

@@ -18,7 +18,19 @@ import { formatDoctorReport, runDoctor } from "../doctor/index.js";
 import { extractAgentsBlock } from "../init/agents-md.js";
 import { readGeneratedVersion } from "../init/drift.js";
 import { BACKUP_ID_RE, BACKUPS_DIR, hasBackup } from "../init/file-backups.js";
-import { applyFileEdits, planRemove, planSync, summarize } from "../init/maintenance.js";
+import {
+  applyAntigravityGlobalEdits,
+  applyFileEdits,
+  detectManagedAntigravityGlobal,
+  detectVersionChange,
+  hasContextOrDocsChanges,
+  planAntigravityGlobalSync,
+  planRemove,
+  planSync,
+  SCRIBE_DOC_TIDY_HINT,
+  summarize,
+  summarizeAntigravityGlobalEdits,
+} from "../init/maintenance.js";
 import {
   formatSetupFileLine,
   NON_TTY_APPLY_HELP,
@@ -26,6 +38,7 @@ import {
   setupFileSummary,
 } from "../init/preview.js";
 import { restoreRepoBackup } from "../init/repo-files.js";
+import { ensureScribePersona, scribePersona } from "../init/seed.js";
 import { MCP_ROLES, McpRoleSchema } from "../mcp/catalog.js";
 import { discoverAntigravityGlobalAgents } from "../platforms/antigravity/index.js";
 import { discoverClaudeGlobalConfig } from "../platforms/claude-code/index.js";
@@ -95,20 +108,50 @@ export function registerOpsCommands(program: Command, version: string) {
           const out = (line: string) => {
             if (!opts.json) console.log(line);
           };
+          const versionInfo = await detectVersionChange(root, version, platforms);
+          const versionChanged = versionInfo.changed;
           const plan = await planSync({
             root,
             version,
             platforms: opts.platform,
             fix: Boolean(opts.fix),
             force: Boolean(opts.force),
+            refresh: versionChanged,
+            antigravityGlobal: { autoRefresh: false },
             defaultCommand: defaultMcpCommand,
           });
           // A preview must leave the database as it is, including its schema version.
           const service = await cliService(root, { readOnly: Boolean(opts.dryRun) });
-          const { personas } = await service.callTool("list_personas", {});
+          const { personas: storedPersonas } = await service.callTool("list_personas", {});
+          const needsScribe =
+            config.project_context?.persona_seed !== "none" &&
+            !storedPersonas.some((persona) => persona.alias === "scribe");
+          const personas = needsScribe
+            ? [...storedPersonas, { ...scribePersona(), scope: "project" as const }]
+            : storedPersonas;
+          if (needsScribe) {
+            plan.findings.push({
+              level: "ok",
+              message: "Persona wajib `scribe` (docs) akan ditambahkan.",
+            });
+          }
           const discoveredAntigravityGlobal = platforms.includes("antigravity")
             ? await discoverAntigravityGlobalAgents()
             : undefined;
+          const managedAntigravityGlobal =
+            versionChanged && platforms.includes("antigravity")
+              ? await detectManagedAntigravityGlobal()
+              : undefined;
+          const globalPlan =
+            managedAntigravityGlobal &&
+            (managedAntigravityGlobal.hasAgents || managedAntigravityGlobal.hasSkills)
+              ? await planAntigravityGlobalSync({
+                  agents: managedAntigravityGlobal.hasAgents,
+                  skills: managedAntigravityGlobal.hasSkills,
+                  personas,
+                  existingOnly: true,
+                })
+              : undefined;
           const discoveredClaudeGlobal = platforms.includes("claude-code")
             ? await discoverClaudeGlobalConfig()
             : undefined;
@@ -127,6 +170,7 @@ export function registerOpsCommands(program: Command, version: string) {
             },
             {
               force: Boolean(opts.force),
+              version,
               ...(discoveredAntigravityGlobal?.agents.length
                 ? { antigravityGlobalAgents: discoveredAntigravityGlobal }
                 : {}),
@@ -142,14 +186,22 @@ export function registerOpsCommands(program: Command, version: string) {
           const { planEntryPointers } = await import("../agents/entry-pointers.js");
           const pointers = await planEntryPointers(root, platforms, {
             force: Boolean(opts.force),
+            projectContext: config.project_context,
             planned: new Set(plan.edits.map((edit) => edit.path)),
             onWarning: (message) => plan.findings.push({ level: "warn", message }),
           });
           const allEdits = [...plan.edits, ...sub.edits, ...pointers];
+          const globalEdits = globalPlan?.edits ?? [];
+          const totalChanges = allEdits.length + globalEdits.length;
           const fixable = plan.findings.some((f) => f.level === "fixable");
           // Non-TTY without --yes never writes: say so first (stderr keeps --json stdout pure).
-          const needsYes = !opts.dryRun && !opts.yes && allEdits.length > 0 && !process.stdin.isTTY;
-          if (needsYes) console.error(nonTtyApplyWarning(allEdits.length));
+          const needsYes = !opts.dryRun && !opts.yes && totalChanges > 0 && !process.stdin.isTTY;
+          if (needsYes) console.error(nonTtyApplyWarning(totalChanges));
+          if (versionChanged && totalChanges > 0) {
+            out(
+              `Pembaruan versi Catenext terdeteksi (${versionInfo.previousVersions.join(", ")} → ${version}): semua artefak terkelola akan disegarkan (file pengguna tetap dipertahankan).`,
+            );
+          }
           for (const f of plan.findings) out(`${f.level === "ok" ? "•" : "!"} ${f.message}`);
 
           const skillCatalog = await discoverSkillCatalog(root, {
@@ -172,6 +224,7 @@ export function registerOpsCommands(program: Command, version: string) {
               "Blok AGENTS.md yang dihasilkan akan diperbarui. Teks di luar blok terkelola dipertahankan.",
             );
           for (const file of files) out(formatSetupFileLine(file));
+          for (const line of summarizeAntigravityGlobalEdits(globalEdits)) out(line);
           for (const path of sub.skipped)
             out(`! ${path} sudah ada dan bukan milik Catenext; dilewati.`);
           if (fixable && !opts.fix && !opts.force) {
@@ -197,6 +250,18 @@ export function registerOpsCommands(program: Command, version: string) {
             applied: false,
             dry_run: Boolean(opts.dryRun),
             files,
+            ...(globalEdits.length
+              ? {
+                  global_files: globalEdits.map((edit) => ({
+                    path: edit.displayPath,
+                    action:
+                      edit.after === null ? "delete" : edit.before === null ? "create" : "update",
+                  })),
+                }
+              : {}),
+            ...(versionChanged
+              ? { version_upgrade: { from: versionInfo.previousVersions, to: version } }
+              : {}),
             ...(promptMigration ? { prompt_migration: true } : {}),
             findings: plan.findings,
             skipped: sub.skipped,
@@ -207,15 +272,15 @@ export function registerOpsCommands(program: Command, version: string) {
           };
 
           if (opts.dryRun) {
-            out(`(dry-run) ${allEdits.length} file akan berubah. Tidak ada yang ditulis.`);
+            out(`(dry-run) ${totalChanges} file akan berubah. Tidak ada yang ditulis.`);
             if (fixable) report.ok = false;
             finish();
             return;
           }
-          if (allEdits.length > 0) {
+          if (totalChanges > 0) {
             const decision = await decideApply({
               yes: opts.yes,
-              ask: () => confirm(`Terapkan ${allEdits.length} perubahan di ${root}? [y/N] `),
+              ask: () => confirm(`Terapkan ${totalChanges} perubahan di ${root}? [y/N] `),
             });
             if (decision !== "apply") {
               report.ok = false;
@@ -233,22 +298,42 @@ export function registerOpsCommands(program: Command, version: string) {
           // Whole plan or nothing: a single transaction covers every planned file.
           const { ensureDefaultSkills } = await import("../skills/seed-skills.js");
           const backup = await applyFileEdits(root, allEdits);
+          if (globalEdits.length > 0) {
+            await applyAntigravityGlobalEdits(globalEdits);
+          }
+          if (needsScribe) {
+            const { LocalStore } = await import("../db/store.js");
+            await new LocalStore(stateFilePath(root, config)).transaction(
+              config.project_id,
+              config.repo_name,
+              (project, dirty) => {
+                if (ensureScribePersona(project.personas)) dirty();
+              },
+            );
+          }
           await ensureDefaultSkills(root);
-          report.applied = allEdits.length > 0;
+          report.applied = totalChanges > 0 || needsScribe;
           for (const l of summarize(allEdits)) out(l);
+          for (const l of summarizeAntigravityGlobalEdits(globalEdits)) out(l);
           if (backup) {
             Object.assign(report, { backup });
             out(backupNotice(backup));
           }
-          if (allEdits.length === 0 && !fixable) out("✓ File lokal sudah selaras.");
+          if (totalChanges === 0 && !needsScribe && !fixable) out("✓ File lokal sudah selaras.");
           out(
             `✓ Stub ${personas.length} persona + orchestrator untuk: ${platforms.join(", ") || "(tidak ada)"}. Sesi baru → CATENEXT.md lalu AGENTS.md.`,
           );
           const checks = await verifySetup(root, await readConfig(root), opts.platform);
           out(`\n${formatChecks(checks, { heading: FIX_TIPS_HEADING_ID })}`);
-          if (allEdits.length > 0) {
+          if (totalChanges > 0) {
             report.next_steps.push(SYNC_RESTART_HINT);
             out(`\nLangkah berikut: ${SYNC_RESTART_HINT}`);
+          }
+          const contextOrDocsChanged =
+            versionChanged || needsScribe || hasContextOrDocsChanges(allEdits.map((e) => e.path));
+          if (contextOrDocsChanged) {
+            report.next_steps.push(SCRIBE_DOC_TIDY_HINT);
+            out(`Saran dokumentasi: ${SCRIBE_DOC_TIDY_HINT}`);
           }
           if (fixable || checks.some((check) => !check.ok)) {
             report.ok = false;

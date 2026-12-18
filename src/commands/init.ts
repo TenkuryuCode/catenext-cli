@@ -21,7 +21,11 @@ import {
 import { claudeTrustReminder, isClaudeSettingsPath } from "../init/claude-settings.js";
 import {
   applyAntigravityGlobalEdits,
+  detectManagedAntigravityGlobal,
+  detectVersionChange,
+  hasContextOrDocsChanges,
   planAntigravityGlobalSync,
+  SCRIBE_DOC_TIDY_HINT,
   summarize,
   summarizeAntigravityGlobalEdits,
 } from "../init/maintenance.js";
@@ -195,6 +199,9 @@ export function registerInitCommand(program: Command) {
           if (!answers)
             throw new ConfigError("Tidak ada jawaban setup yang diterima. Tidak ada yang ditulis.");
           const previous = opts.reconfigure ? await readConfig(root).catch(() => null) : null;
+          const existingConfig = opts.reconfigure
+            ? previous
+            : await readConfig(root).catch(() => null);
           if (opts.reconfigure && !previous?.project_context)
             throw new ConfigError(
               `Reconfigure butuh konteks repo yang sudah ada; jalankan dulu \`catenext init --answers .catenext/init-answers.yaml --yes\`. Contoh: ${RECONFIGURE_EXAMPLE(opts.reconfigure)}`,
@@ -203,6 +210,11 @@ export function registerInitCommand(program: Command) {
             opts.reconfigure && opts.reconfigure !== "platforms" && previous
               ? configuredPlatforms(previous)
               : answers.platforms;
+          const versionInfo =
+            !opts.reconfigure && existingConfig && version
+              ? await detectVersionChange(root, version, platforms)
+              : undefined;
+          const versionChanged = Boolean(versionInfo?.changed);
           const removedPlatforms =
             opts.reconfigure === "platforms" && previous
               ? configuredPlatforms(previous).filter((id) => !platforms.includes(id))
@@ -211,6 +223,13 @@ export function registerInitCommand(program: Command) {
           const wantGlobalSkills = Boolean(opts.global || opts.globalSkills);
           const wantGlobalRequested = wantGlobalAgents || wantGlobalSkills;
           const wantAntigravityGlobal = wantGlobalRequested && platforms.includes("antigravity");
+          const managedAntigravityGlobal =
+            !wantAntigravityGlobal && versionChanged && platforms.includes("antigravity")
+              ? await detectManagedAntigravityGlobal()
+              : undefined;
+          const autoGlobalAgents = Boolean(managedAntigravityGlobal?.hasAgents);
+          const autoGlobalSkills = Boolean(managedAntigravityGlobal?.hasSkills);
+          const autoAntigravityGlobal = autoGlobalAgents || autoGlobalSkills;
           const discoveredAntigravityGlobal = platforms.includes("antigravity")
             ? await discoverAntigravityGlobalAgents()
             : undefined;
@@ -361,6 +380,7 @@ export function registerInitCommand(program: Command) {
             global_recommendations?: typeof globalRecommendations;
             global_files?: Array<{ path: string; action: "create" | "update" | "delete" }>;
             global_skipped?: string[];
+            version_upgrade?: { from: string[]; to: string };
             reconfigure?: ReconfigureSlice;
             removed_platform_selections?: typeof removedPlatforms;
             next_steps: string[];
@@ -383,10 +403,17 @@ export function registerInitCommand(program: Command) {
             ...(Object.keys(globalRecommendations).length
               ? { global_recommendations: globalRecommendations }
               : {}),
+            ...(versionChanged && versionInfo && version
+              ? { version_upgrade: { from: versionInfo.previousVersions, to: version } }
+              : {}),
             ...(opts.reconfigure ? { reconfigure: opts.reconfigure } : {}),
             ...(removedPlatforms.length ? { removed_platform_selections: removedPlatforms } : {}),
             next_steps: [],
           };
+          if (versionChanged && versionInfo && version && (changes.length || autoAntigravityGlobal))
+            log(
+              `Pembaruan versi Catenext terdeteksi (${versionInfo.previousVersions.join(", ")} → ${version}): semua artefak terkelola akan disegarkan (file pengguna tetap dipertahankan).`,
+            );
           if (removedPlatforms.length)
             log(`Tidak dipilih lagi (file yang ada dipertahankan): ${removedPlatforms.join(", ")}`);
           if (opts.dryRun || changes.length || opts.reconfigure) {
@@ -475,10 +502,11 @@ export function registerInitCommand(program: Command) {
                 );
               }
             }
-            if (wantAntigravityGlobal) {
+            if (wantAntigravityGlobal || autoAntigravityGlobal) {
               const globalPreview = await planAntigravityGlobalSync({
-                agents: wantGlobalAgents,
-                skills: wantGlobalSkills,
+                agents: wantAntigravityGlobal ? wantGlobalAgents : autoGlobalAgents,
+                skills: wantAntigravityGlobal ? wantGlobalSkills : autoGlobalSkills,
+                ...(autoAntigravityGlobal ? { existingOnly: true } : {}),
               });
               report.global_files = globalPreview.edits.map((edit) => ({
                 path: edit.displayPath,
@@ -489,7 +517,13 @@ export function registerInitCommand(program: Command) {
               }
               if (globalPreview.edits.length || globalPreview.skipped.length) {
                 log("");
-                log(styler.bold("Antigravity Global (opt-in)"));
+                log(
+                  styler.bold(
+                    autoAntigravityGlobal
+                      ? "Antigravity Global (pembaruan versi)"
+                      : "Antigravity Global (opt-in)",
+                  ),
+                );
                 for (const line of summarizeAntigravityGlobalEdits(globalPreview.edits)) {
                   log(`  ${line}`);
                 }
@@ -536,13 +570,13 @@ export function registerInitCommand(program: Command) {
           const { LocalService } = await import("../service/index.js");
           const config = await readConfig(root);
           const service = new LocalService(root, config);
-          if (
-            opts.reconfigure === "personas" ||
-            opts.reconfigure === "locale" ||
-            opts.reconfigure === "platforms"
-          ) {
+          let scribeAdded = false;
+          if (opts.reconfigure) {
             const { LocalStore } = await import("../db/store.js");
-            const { reconfigurePersonaAdditions } = await import("../init/seed.js");
+            const { customPersonaAliases, ensureScribePersona, reconfigurePersonaAdditions } =
+              await import("../init/seed.js");
+            const allowScribe =
+              answers.personaSeed !== "none" && previous?.project_context?.persona_seed !== "none";
             await new LocalStore(stateFilePath(root, config)).transaction(
               config.project_id,
               config.repo_name,
@@ -555,6 +589,7 @@ export function registerInitCommand(program: Command) {
                     project.personas,
                   );
                   if (missing.length) {
+                    if (missing.some((persona) => persona.alias === "scribe")) scribeAdded = true;
                     project.personas.push(...missing);
                     dirty();
                   }
@@ -571,9 +606,16 @@ export function registerInitCommand(program: Command) {
                   project.platform_setup = platforms;
                   dirty();
                 }
+                const preserveCustomOnly =
+                  answers.personaSeed !== "all" &&
+                  customPersonaAliases(project.personas).length > 0;
+                if (allowScribe && !preserveCustomOnly && ensureScribePersona(project.personas)) {
+                  scribeAdded = true;
+                  dirty();
+                }
               },
             );
-          } else if (!opts.reconfigure) {
+          } else {
             await service.ensureSeed({
               platforms,
               locale: answers.locale,
@@ -582,12 +624,20 @@ export function registerInitCommand(program: Command) {
                 versioned?.stack ?? (answers.stack.length ? answers.stack : (config.stack ?? [])),
             });
           }
+          const contextOrDocsChanged =
+            versionChanged ||
+            scribeAdded ||
+            hasContextOrDocsChanges(changes.map((change) => change.path));
           if (
             opts.reconfigure &&
             opts.reconfigure !== "platforms" &&
             opts.reconfigure !== "personas"
           ) {
-            report.applied = report.applied || opts.reconfigure === "locale";
+            report.applied = report.applied || opts.reconfigure === "locale" || scribeAdded;
+            if (contextOrDocsChanged) {
+              report.next_steps.push(SCRIBE_DOC_TIDY_HINT);
+              log(`Saran dokumentasi: ${SCRIBE_DOC_TIDY_HINT}`);
+            }
             if (opts.json) console.log(JSON.stringify(report, null, 2));
             return;
           }
@@ -606,6 +656,7 @@ export function registerInitCommand(program: Command) {
             {
               keepObsolete: Boolean(opts.reconfigure),
               createOnly: Boolean(opts.reconfigure),
+              ...(version ? { version } : {}),
               ...(discoveredAntigravityGlobal?.agents.length
                 ? { antigravityGlobalAgents: discoveredAntigravityGlobal }
                 : {}),
@@ -649,11 +700,12 @@ export function registerInitCommand(program: Command) {
             }
           }
 
-          if (wantAntigravityGlobal) {
+          if (wantAntigravityGlobal || autoAntigravityGlobal) {
             const globalPlan = await planAntigravityGlobalSync({
-              agents: wantGlobalAgents,
-              skills: wantGlobalSkills,
+              agents: wantAntigravityGlobal ? wantGlobalAgents : autoGlobalAgents,
+              skills: wantAntigravityGlobal ? wantGlobalSkills : autoGlobalSkills,
               personas,
+              ...(autoAntigravityGlobal ? { existingOnly: true } : {}),
             });
             report.global_files = globalPlan.edits.map((edit) => ({
               path: edit.displayPath,
@@ -684,7 +736,13 @@ export function registerInitCommand(program: Command) {
               await applyAntigravityGlobalEdits(globalPlan.edits);
               report.applied = true;
               log("");
-              log(styler.bold("Antigravity Global (opt-in)"));
+              log(
+                styler.bold(
+                  autoAntigravityGlobal
+                    ? "Antigravity Global (pembaruan versi)"
+                    : "Antigravity Global (opt-in)",
+                ),
+              );
               for (const line of summarizeAntigravityGlobalEdits(globalPlan.edits)) {
                 log(`  ${checkBadge(true, styler)} ${line}`);
               }
@@ -724,6 +782,9 @@ export function registerInitCommand(program: Command) {
           report.next_steps.push(
             'Mulai ulang klien MCP (sesi claude) agar server "catenext" dimuat dengan args baru.',
           );
+          if (contextOrDocsChanged) {
+            report.next_steps.push(SCRIBE_DOC_TIDY_HINT);
+          }
           if (opts.json) {
             console.log(JSON.stringify(report, null, 2));
             return;
@@ -737,6 +798,9 @@ export function registerInitCommand(program: Command) {
           log(
             `  3. Jalankan ${styler.cyan("catenext brief")} untuk melihat konteks proyek & mulai orkestrasi.`,
           );
+          if (contextOrDocsChanged) {
+            log(`  4. ${SCRIBE_DOC_TIDY_HINT}`);
+          }
           log(styler.dim("  (log server MCP: stderr `catenext mcp`)"));
         }),
     );

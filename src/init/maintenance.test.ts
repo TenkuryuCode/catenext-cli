@@ -21,7 +21,16 @@ import {
   CLAUDE_SHARED_SETTINGS as SHARED,
 } from "./claude-settings.js";
 import { applyInit, planInit } from "./index.js";
-import { applyFileEdits, entryIsStale, planRemove, planSync } from "./maintenance.js";
+import {
+  applyFileEdits,
+  CHANGELOG_MD,
+  detectVersionChange,
+  entryIsStale,
+  hasContextOrDocsChanges,
+  insertChangelogUnreleasedEntry,
+  planRemove,
+  planSync,
+} from "./maintenance.js";
 
 const CMD = { command: "node", args: ["cli.js"] };
 const NEW = () => ({ command: "node", args: ["new.js"] });
@@ -682,5 +691,222 @@ describe("a project with its own CLAUDE.md", () => {
       level: "warn",
       message: expect.stringContaining("AGENTS.md: penanda blok Catenext rusak"),
     });
+  });
+});
+
+describe("version-upgrade auto-refresh", () => {
+  it("detects version mismatch from AGENTS.md block and managed stub headers only", async () => {
+    expect(await detectVersionChange(root, "2.0.0")).toEqual({
+      changed: false,
+      previousVersions: [],
+      currentVersion: "2.0.0",
+    });
+
+    await write(
+      AGENTS_MD,
+      `User header\n\n${BLOCK_START}\n<!-- catenext:version 1.0.0 -->\nold\n<!-- catenext:end -->\n`,
+    );
+    expect(await detectVersionChange(root, "1.0.0")).toEqual({
+      changed: false,
+      previousVersions: [],
+      currentVersion: "1.0.0",
+    });
+    expect(await detectVersionChange(root, "2.0.0")).toEqual({
+      changed: true,
+      previousVersions: ["1.0.0"],
+      currentVersion: "2.0.0",
+    });
+
+    // Unmanaged stub version comment is ignored; managed stub is detected.
+    await write(
+      AGENTS_MD,
+      `${BLOCK_START}\n<!-- catenext:version 2.0.0 -->\nnew\n<!-- catenext:end -->\n`,
+    );
+    await write(".claude/agents/custom.md", "<!-- catenext:version 0.5.0 -->\nuser stub\n");
+    expect((await detectVersionChange(root, "2.0.0", ["claude-code"])).changed).toBe(false);
+
+    await write(
+      ".claude/agents/be.md",
+      `${SUBAGENT_MARKER}\n<!-- catenext:version 1.2.0 body:abc123def456 -->\nold\n`,
+    );
+    expect(await detectVersionChange(root, "2.0.0", ["claude-code"])).toEqual({
+      changed: true,
+      previousVersions: ["1.2.0"],
+      currentVersion: "2.0.0",
+    });
+  });
+
+  it("refreshes managed artifacts on version upgrade without --fix or --force while preserving user files", async () => {
+    const cfg = await read(CONFIG_PATH);
+    await write(
+      CONFIG_PATH,
+      `${cfg.replace("schema_version: 2", "schema_version: 1").trimEnd()}\n` +
+        "isolation:\n  mode: inplace\n# keep comment\n",
+    );
+    await write(
+      ".mcp.json",
+      JSON.stringify(
+        {
+          mcpServers: {
+            catenext: { command: "node", args: ["cli.js", "mcp", "--root", root] },
+            "catenext-worker": {
+              command: "node",
+              args: ["cli.js", "mcp", "--role", "worker", "--root", root],
+            },
+            other: { command: "gh", args: [] },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    await write(
+      LOCAL,
+      JSON.stringify({
+        model: "opus",
+        permissions: { allow: ["Bash(ls)", "mcp__catenext__*"] },
+      }),
+    );
+    await write(
+      AGENTS_MD,
+      `# Team rules\n\n${BLOCK_START}\n<!-- catenext:version 1.0.0 -->\nold\n<!-- catenext:end -->\n`,
+    );
+    await write("CATENEXT.md", "Custom unmanaged master\n");
+
+    const plan = await planSync({
+      root,
+      platforms: ["claude-code"],
+      fix: false,
+      version: "2.0.0",
+      defaultCommand: NEW,
+    });
+    expect(plan.versionChanged).toBe(true);
+    expect(plan.findings.some((f) => f.level === "fixable")).toBe(false);
+    await applyFileEdits(root, plan.edits);
+
+    const cfgAfter = await read(CONFIG_PATH);
+    expect(cfgAfter).toContain("schema_version: 2");
+    expect(cfgAfter).not.toContain("isolation:");
+    expect(cfgAfter).toContain("# keep comment");
+
+    const mcpAfter = json(await read(".mcp.json")).mcpServers;
+    expect(mcpAfter["catenext-worker"]).toBeUndefined();
+    expect(mcpAfter.other).toEqual({ command: "gh", args: [] });
+    // Preserves working custom command while adding --platform and --role.
+    expect(mcpAfter.catenext.command).toBe("node");
+    expect(mcpAfter.catenext.args).toContain("cli.js");
+    expect(mcpAfter.catenext.args).toContain("--platform");
+    expect(mcpAfter.catenext.args).toContain("claude-code");
+
+    const localAfter = json(await read(LOCAL));
+    expect(localAfter.model).toBe("opus");
+    expect(localAfter.permissions.allow).toContain("Bash(ls)");
+    expect(localAfter.permissions.allow).not.toContain("mcp__catenext__*");
+
+    const agentsAfter = await read(AGENTS_MD);
+    expect(agentsAfter).toContain("# Team rules");
+    expect(agentsAfter).toContain("<!-- catenext:version 2.0.0 -->");
+
+    // Unmanaged CATENEXT.md is untouched.
+    expect(await read("CATENEXT.md")).toBe("Custom unmanaged master\n");
+
+    // Same version does not auto-fix newly introduced obsolete keys without --fix.
+    await write(CONFIG_PATH, `${cfgAfter.trimEnd()}\nlease:\n  ttl_minutes: 5\n`);
+    const sameVer = await planSync({
+      root,
+      platforms: ["claude-code"],
+      fix: false,
+      version: "2.0.0",
+      defaultCommand: NEW,
+    });
+    expect(sameVer.versionChanged).toBeUndefined();
+    expect(sameVer.findings.some((f) => f.level === "fixable")).toBe(true);
+  });
+
+  it("refreshes managed stubs (dropping inheritMcp) and stamps version without overwriting unmanaged stubs", async () => {
+    await write(
+      ".agents/agents/be.md",
+      `---\nname: be\ninheritMcp: false\n---\n${SUBAGENT_MARKER}\nold body\n`,
+    );
+    await write(".agents/agents/fe.md", "---\nname: fe\n---\nMy custom frontend agent\n");
+    const sub = await planSubagents(
+      root,
+      [
+        { alias: "be", role: "backend", rules: ["Own API."], repos: [], scope: "project" },
+        { alias: "fe", role: "frontend", rules: ["Own UI."], repos: [], scope: "project" },
+      ],
+      ["claude-code", "antigravity"],
+      {},
+      { version: "2.0.0" },
+    );
+    const agBe = sub.edits.find((e) => e.path === join(".agents", "agents", "be.md"));
+    expect(agBe?.after).not.toContain("inheritMcp");
+    expect(sub.skipped).toContain(join(".agents", "agents", "fe.md"));
+    const claudeBe = sub.edits.find((e) => e.path === join(".claude", "agents", "be.md"));
+    expect(claudeBe?.after).toContain("<!-- catenext:version 2.0.0 ");
+  });
+});
+
+describe("non-destructive CHANGELOG.md", () => {
+  it("plans creating CHANGELOG.md only when missing and leaves existing history untouched", async () => {
+    // beforeEach ran init, which already created CHANGELOG.md.
+    expect(await read(CHANGELOG_MD)).toContain("## [Unreleased]");
+    expect((await planSync({ root, fix: false, defaultCommand: NEW })).edits).toEqual([]);
+
+    // Custom user history must never be overwritten or removed.
+    const custom = "# Changelog\n\n## [1.2.3] - 2026-01-01\n- User release note.\n";
+    await write(CHANGELOG_MD, custom);
+    expect(
+      (await planSync({ root, fix: true, force: true, defaultCommand: NEW })).edits.map(
+        (e) => e.path,
+      ),
+    ).not.toContain(CHANGELOG_MD);
+    expect((await planInit({ root, mcpCommand: CMD })).map((e) => e.path)).not.toContain(
+      CHANGELOG_MD,
+    );
+    expect((await planRemove({ root })).map((e) => e.path)).not.toContain(CHANGELOG_MD);
+    expect(await read(CHANGELOG_MD)).toBe(custom);
+
+    // Removing CHANGELOG.md causes sync and init to plan creating it again without writing during plan.
+    await rm(join(root, CHANGELOG_MD));
+    const syncPlan = await planSync({ root, fix: false, defaultCommand: NEW });
+    expect(syncPlan.edits.map((e) => e.path)).toEqual([CHANGELOG_MD]);
+    expect(syncPlan.edits[0]?.after).toContain("## [Unreleased]");
+    await expect(read(CHANGELOG_MD)).rejects.toMatchObject({ code: "ENOENT" });
+    await applyFileEdits(root, syncPlan.edits);
+    expect(await read(CHANGELOG_MD)).toContain("## [Unreleased]");
+  });
+
+  it("insertChangelogUnreleasedEntry inserts once under Unreleased and creates section only when missing", () => {
+    const empty = insertChangelogUnreleasedEntry("", "Add scribe persona.");
+    expect(empty).toBe("# Changelog\n\n## [Unreleased]\n\n- Add scribe persona.\n");
+    expect(insertChangelogUnreleasedEntry(empty, "   ")).toBe(empty);
+
+    const noUnreleased = "# Changelog\n\n## [1.0.0]\n\n- Initial release.\n";
+    const withSection = insertChangelogUnreleasedEntry(noUnreleased, "- Add changelog helper.");
+    expect(withSection).toBe(
+      "# Changelog\n\n## [Unreleased]\n\n- Add changelog helper.\n\n## [1.0.0]\n\n- Initial release.\n",
+    );
+    // Deduplicates ignoring case, bullet marker, and extra whitespace.
+    expect(insertChangelogUnreleasedEntry(withSection, "add   CHANGELOG helper.")).toBe(
+      withSection,
+    );
+
+    // Appends subsequent bullets in order under Unreleased without disturbing existing headings.
+    const two = insertChangelogUnreleasedEntry(withSection, "Second change.");
+    expect(two).toBe(
+      "# Changelog\n\n## [Unreleased]\n\n- Add changelog helper.\n- Second change.\n\n## [1.0.0]\n\n- Initial release.\n",
+    );
+
+    // Works with CRLF line endings.
+    const crlf = "# Changelog\r\n\r\n## [Unreleased]\r\n\r\n## [0.1.0]\r\n";
+    expect(insertChangelogUnreleasedEntry(crlf, "Fix bug.")).toBe(
+      "# Changelog\r\n\r\n## [Unreleased]\r\n\r\n- Fix bug.\r\n\r\n## [0.1.0]\r\n",
+    );
+
+    // Detects context/doc paths.
+    expect(hasContextOrDocsChanges([".cursor/agents/be.md"])).toBe(false);
+    expect(hasContextOrDocsChanges([CHANGELOG_MD])).toBe(true);
+    expect(hasContextOrDocsChanges([AGENTS_MD])).toBe(true);
   });
 });

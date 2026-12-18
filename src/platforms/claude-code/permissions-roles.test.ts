@@ -207,10 +207,18 @@ describe("Claude Code permissions & MCP role stdio contracts (ADR v3)", () => {
       "Bash(catenext review approve *)",
     ]);
     expect(CLAUDE_ASK_RULES).toHaveLength(13);
-    expect(CLAUDE_DENY_RULES).toHaveLength(7);
+    expect(CLAUDE_DENY_RULES).toHaveLength(65);
+    expect(CLAUDE_DENY_RULES).not.toContain("Read(**/.env.*)");
+    expect(CLAUDE_DENY_RULES).toContain("Grep(**/.env)");
     expect(CLAUDE_DENY_RULES_RETIRED).toEqual([
       ...CLAUDE_ASK_BASH_RULES,
       "Bash(catenext epic run start *)",
+      "Read(**/.env.*)",
+      "Read(**/.env.dev*)",
+      "Read(**/.env.test*)",
+      "Read(**/.env.staging*)",
+      "Read(**/.env.prod*)",
+      "Read(**/.env.secret*)",
     ]);
 
     const managedMcpRules = [

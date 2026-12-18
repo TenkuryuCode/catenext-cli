@@ -27,7 +27,12 @@ export interface RecordOptions {
   /** JSON file holding the full handoff_summary, or '-' for stdin. */
   handoff?: string;
   json?: boolean;
+  pretty?: boolean;
   cwd?: string;
+}
+
+function formatJson(value: unknown, pretty?: boolean): string {
+  return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
 }
 
 function normalizeVerify(verify: string | undefined): string | null {
@@ -52,17 +57,17 @@ export async function buildRecordHandoff(opts: RecordOptions): Promise<HandoffSu
   const cwd = opts.cwd ?? process.cwd();
   if (!opts.notes) {
     throw new PlanningInputError(
-      "--notes wajib: ringkas laporan subagent untuk task berikutnya (atau pakai --handoff <file.json>).",
+      "--notes required: summarize subagent report for the next task (or use --handoff <file.json>).",
     );
   }
   if ((opts.pr !== undefined || opts.prBase !== undefined) && (!opts.pr || !opts.prBase)) {
-    throw new PlanningInputError("--pr dan --pr-base harus diberikan bersama.");
+    throw new PlanningInputError("--pr and --pr-base must be provided together.");
   }
   const commitRef = opts.commit ?? "HEAD";
   const commit = await git(["rev-parse", "--verify", `${commitRef}^{commit}`], cwd);
   if (!commit) {
     throw new PlanningInputError(
-      `Commit "${commitRef}" tidak ditemukan. Minta subagent commit dulu, lalu kirim SHA-nya lewat --commit.`,
+      `Commit "${commitRef}" not found. Ask the subagent to commit first, then pass its SHA via --commit.`,
     );
   }
   const branch =
@@ -71,12 +76,14 @@ export async function buildRecordHandoff(opts: RecordOptions): Promise<HandoffSu
       ? undefined
       : ((await git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)) ?? undefined));
   if (!branch || branch === "HEAD") {
-    throw new PlanningInputError("--branch wajib saat commit bukan HEAD dari branch aktif.");
+    throw new PlanningInputError(
+      "--branch is required when commit is not HEAD of the active branch.",
+    );
   }
   const files = opts.file.length ? opts.file : await changedFiles(cwd, commit, opts.base);
   if (files.length > HANDOFF_LIMITS.maxFilesModified) {
     console.error(
-      `! files_modified dipotong dari ${files.length} menjadi ${HANDOFF_LIMITS.maxFilesModified} file.`,
+      `! files_modified truncated from ${files.length} to ${HANDOFF_LIMITS.maxFilesModified} files.`,
     );
   }
   return {
@@ -94,18 +101,19 @@ export async function buildRecordHandoff(opts: RecordOptions): Promise<HandoffSu
 
 function printLifecycle(
   res: { task_id: string; status: string; persona: string | null; warnings?: string[] },
-  message: string,
+  line: string,
   json: boolean | undefined,
+  pretty?: boolean,
 ) {
-  if (json) return console.log(JSON.stringify(res, null, 2));
+  if (json) return console.log(formatJson(res, pretty));
   for (const warning of res.warnings ?? []) console.error(`! ${warning}`);
-  console.log(`✓ ${message} (${res.task_id}: ${res.status}).`);
+  console.log(line);
 }
 
 export async function taskStart(
   service: LocalService,
   taskId: string,
-  opts: { as?: string; json?: boolean },
+  opts: { as?: string; json?: boolean; pretty?: boolean },
 ) {
   const body = prepare(
     ManageTaskInput,
@@ -113,10 +121,12 @@ export async function taskStart(
     ["action", "task_id", "agent_alias"],
   );
   const res = await service.callTool("manage_task", body);
+  const actor = res.persona ? `@${res.persona}` : "subagent";
   printLifecycle(
     res,
-    `Didelegasikan ke ${res.persona ? `@${res.persona}` : "subagent"}; kirim brief dari \`catenext task brief ${taskId}\``,
+    `OK STARTED ${res.task_id} ${actor} | NEXT: run \`catenext task brief ${res.task_id}\` and send verbatim to ${actor}`,
     opts.json,
+    opts.pretty,
   );
 }
 
@@ -130,15 +140,16 @@ export async function taskRecord(service: LocalService, taskId: string, opts: Re
   const res = await service.callTool("manage_task", body);
   printLifecycle(
     res,
-    "Laporan subagent dicatat; tampilkan kartu APPROVAL NEEDED dari `catenext brief` ke manusia",
+    `OK RECORDED ${res.task_id} (${res.status}) | NEXT: show APPROVAL NEEDED card from \`catenext brief\` to human`,
     opts.json,
+    opts.pretty,
   );
 }
 
 export async function taskBlock(
   service: LocalService,
   taskId: string,
-  opts: { category: string; reason: string; json?: boolean },
+  opts: { category: string; reason: string; json?: boolean; pretty?: boolean },
 ) {
   const body = prepare(
     ManageTaskInput,
@@ -148,34 +159,43 @@ export async function taskBlock(
   const res = await service.callTool("manage_task", body);
   printLifecycle(
     res,
-    "Task ditandai BLOCKED; setelah teratasi pakai `catenext unblock`",
+    `OK BLOCKED ${res.task_id} (${res.status}) | NEXT: run \`catenext unblock ${res.task_id}\` once resolved`,
     opts.json,
+    opts.pretty,
   );
 }
 
-export async function taskReset(service: LocalService, taskId: string, opts: { json?: boolean }) {
+export async function taskReset(
+  service: LocalService,
+  taskId: string,
+  opts: { json?: boolean; pretty?: boolean },
+) {
   const body = prepare(ManageTaskInput, { action: "reset", task_id: taskId }, [
     "action",
     "task_id",
   ]);
   const res = await service.callTool("manage_task", body);
-  printLifecycle(res, "Delegasi dibatalkan; task kembali ke antrean", opts.json);
+  printLifecycle(res, `OK RESET ${res.task_id} (${res.status})`, opts.json, opts.pretty);
 }
 
-export async function taskReview(service: LocalService, input: unknown, json: boolean) {
+export async function taskReview(
+  service: LocalService,
+  input: unknown,
+  json: boolean,
+  pretty = false,
+) {
   const body = prepare(ReviewInput, input, ["action", "task_id", "head_sha"]);
   const result = await service.callTool("review_pull_request", { request: body });
-  if (json) console.log(JSON.stringify(result, null, 2));
+  if (json) console.log(formatJson(result, pretty));
   else if ("reviews" in result) {
-    if (!result.reviews.length)
-      console.log("Tidak ada handoff PR yang menunggu review di repo ini.");
+    if (!result.reviews.length) console.log("No PR handoffs awaiting review in this repo.");
     for (const item of result.reviews) {
-      const target = item.review.url ?? `(lokal base: ${item.review.base_branch})`;
+      const target = item.review.url ?? `(local base: ${item.review.base_branch})`;
       console.log(`${item.task_id}  ${item.title}  ${target}`);
     }
   } else {
     console.log(`${result.title}  ${result.status} · ${result.review.stage}`);
-    const target = result.review.url ?? `(lokal base: ${result.review.base_branch})`;
+    const target = result.review.url ?? `(local base: ${result.review.base_branch})`;
     console.log(`${target} @ ${result.review.head_sha}`);
     if (result.review_context_pack) {
       const pack = result.review_context_pack;
@@ -197,26 +217,23 @@ export async function taskManage(
   input: unknown,
   json: boolean,
   approvalSnapshot?: string,
+  pretty = false,
 ) {
   const body = prepare(ManageTaskInput, input, ["action", "task_id", "agent_alias", "role"]);
   const res = await service.callTool("manage_task", body, { approvalSnapshot });
-  if (json) return console.log(JSON.stringify(res, null, 2));
+  if (json) return console.log(formatJson(res, pretty));
   if (res.cleanup_warning) console.error(res.cleanup_warning);
-  const owner = res.persona ? `@${res.persona}` : res.role ? `role ${res.role}` : "tanpa persona";
+  const owner = res.persona ? `@${res.persona}` : res.role ? `role ${res.role}` : "unassigned";
   if (body.action === "request_revision") {
     console.log(
-      `✓ Task dipindah ke kolom Revisi (revisi ke-${res.revision_count}) untuk ${owner}.`,
-    );
-    console.log(
-      "  Kirim ulang brief (`catenext task brief`) beserta feedback ke subagent, lalu `catenext task start`.",
+      `OK REVISION ${res.task_id} (rev ${res.revision_count}, ${owner}) | NEXT: send \`catenext task brief ${res.task_id} --delta\` (or full brief) and \`catenext task start ${res.task_id}\``,
     );
     if (res.stale_task_ids.length > 0)
-      console.log(`  ${res.stale_task_ids.length} task hilir ditandai stale.`);
+      console.log(`  ${res.stale_task_ids.length} downstream task(s) marked stale.`);
   } else if (body.action === "assign") {
-    console.log(`✓ Penanggung jawab task: ${owner} (status ${res.status}).`);
+    console.log(`OK ASSIGNED ${res.task_id} ${owner} (${res.status})`);
   } else {
-    console.log(`✓ Task ${res.task_id}: ${res.status}.`);
-    if (body.action === "approve")
-      console.log("  Persetujuan dicatat lokal; status merge PR tidak diverifikasi.");
+    console.log(`OK ${res.task_id} (${res.status})`);
+    if (body.action === "approve") console.log("  Approved locally; PR merge status not verified.");
   }
 }

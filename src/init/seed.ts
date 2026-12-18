@@ -76,13 +76,27 @@ export const DEFAULT_PERSONAS: LocalProject["personas"] = [
     role: "docs",
     repos: [],
     rules: [
-      "Own project documents hygiene: blueprint, orchestrator, permissions, sync-board, decisions.",
-      "Load skill `docs-hygiene` before large tidy passes.",
-      "Project docs only; no application code edits. Boundaries say whether you save docs or hand the text to the orchestrator.",
-      "Keep docs short; no secrets or code dumps.",
+      "Audit project docs (`sync-board`, `blueprint`, `docs_index`, decisions) for accuracy and brevity.",
+      "Draft `CHANGELOG.md` `## [Unreleased]` bullets in `REPORT` for finished work.",
+      "No `catenext`/MCP calls; put proposed doc edits in `REPORT` so the orchestrator applies them.",
+      "Load `docs-hygiene` for big passes; docs only — no code edits, secrets, or dumps.",
     ],
   },
 ];
+
+/** Return a fresh copy of the built-in `scribe` docs-steward persona. */
+export function scribePersona(): LocalProject["personas"][number] {
+  const found = DEFAULT_PERSONAS.find((persona) => persona.alias === "scribe");
+  if (!found) throw new Error("Missing built-in scribe persona in DEFAULT_PERSONAS");
+  return { ...found, rules: [...found.rules], repos: [...found.repos] };
+}
+
+/** Ensure the mandatory `scribe` docs-steward persona exists (returns true when added). */
+export function ensureScribePersona(personas: LocalProject["personas"]): boolean {
+  if (personas.some((persona) => persona.alias === "scribe")) return false;
+  personas.push(scribePersona());
+  return true;
+}
 
 const FRONTEND_STACK = new Set(["react", "vue", "svelte", "nextjs"]);
 const BACKEND_STACK = new Set([
@@ -299,10 +313,10 @@ export function generateStackPersonas(options: StackPersonaOptions = {}): LocalP
   return personas;
 }
 
-/** Pick persona aliases that fit this checkout's stack (never forces unused roles). */
+/** Pick persona aliases that fit this checkout's stack (always includes reviewer and scribe). */
 export function recommendPersonaAliases(stack: string[]): string[] {
   const tags = new Set(stack.map((s) => s.toLowerCase()));
-  const aliases = new Set<string>(["reviewer"]);
+  const aliases = new Set<string>(["reviewer", "scribe"]);
 
   const wantsFe = [...FRONTEND_STACK].some((t) => tags.has(t));
   const wantsBe = [...BACKEND_STACK].some((t) => tags.has(t));
@@ -317,8 +331,8 @@ export function recommendPersonaAliases(stack: string[]): string[] {
     aliases.add("be");
   }
 
-  // Empty / unknown repo → small delivery pair + reviewer; user can add more later.
-  if (aliases.size === 1) {
+  // Empty / unknown repo → small delivery pair + reviewer + scribe; user can add more later.
+  if (!aliases.has("be") && !aliases.has("fe") && !aliases.has("android")) {
     aliases.add("be");
     aliases.add("fe");
   }
@@ -336,7 +350,7 @@ export function personasForSeed(
     mode === "all"
       ? DEFAULT_PERSONAS.map((p) => p.alias)
       : mode === "minimal"
-        ? ["be", "fe", "reviewer"]
+        ? ["be", "fe", "reviewer", "scribe"]
         : recommendPersonaAliases(stack);
   return DEFAULT_PERSONAS.filter((persona) => aliases.includes(persona.alias)).map((persona) => ({
     ...persona,
@@ -512,6 +526,8 @@ export function applyProjectSeed(
           includeQa: options.includeQa,
         })
       : personasForSeed(mode, options.stack ?? []);
+  } else if (project.personas.length > 0 && mode !== "none") {
+    ensureScribePersona(project.personas);
   }
   if (project.permissions.length === 0) {
     project.permissions = DEFAULT_PERMISSIONS.map((row) => ({ ...row }));

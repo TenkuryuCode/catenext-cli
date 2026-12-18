@@ -74,7 +74,7 @@ export function renderMasterPrompt(): string {
     "## First 60 seconds",
     "",
     "1. Call `session_brief` (`catenext brief`); if `pending_approvals` exist, present one card at a time (1) approve / 2) revise / 3) next); run `catenext task|review approve <id> --if-snapshot <hex> --json` only on an explicit human `1`/approve reply for that card (`2` revises, `3` skips; neither approves; subagents and MCP never approve).",
-    "2. Follow [AGENTS.md](./AGENTS.md) for planning, graph inspection, delegation, isolation, and session rotation.",
+    "2. Follow [AGENTS.md](./AGENTS.md) for discovery, planning, delegation, isolation, and session rotation.",
     "",
   ].join("\n");
 }
@@ -322,7 +322,7 @@ export async function inspectEntryPointer(
     (locateSection(text, AGENTS_BLOCK_START, AGENTS_BLOCK_END).state === "found" ||
       importsFile(text, MASTER_PROMPT_FILE) ||
       ["generated", "mixed", "block", "stale-block"].includes(
-        inspectEntryText(platform, entryPath, text, { agents }).state,
+        inspectEntryText(platform, entryPath, text, { ...opts, agents }).state,
       ));
   return reaches
     ? { state: "link-ok", ...same }

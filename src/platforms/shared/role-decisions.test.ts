@@ -2,6 +2,7 @@ import { measurePromptBudget, type PlatformId } from "@catenext/shared";
 import { describe, expect, it } from "vitest";
 import { renderPersonaStubBody } from "../../agents/subagents.js";
 import { DEFAULT_PERSONAS } from "../../init/seed.js";
+import { renderExecutionBody } from "./execution-body.js";
 import { MAX_VERIFY_RETRIES, roleDecisionKind, roleDecisions } from "./role-decisions.js";
 
 const PLATFORMS: PlatformId[] = [
@@ -75,8 +76,29 @@ describe("role decision template", () => {
           budget.withinBudget,
           `${persona.alias}/${work_style}=${budget.estimatedTokens}`,
         ).toBe(true);
-        if (work_style === "lean") expect(budget.estimatedTokens).toBeLessThanOrEqual(420);
+        if (work_style === "lean") expect(budget.estimatedTokens).toBeLessThanOrEqual(350);
+        expect(body).not.toContain("save_document");
       }
     }
+  });
+
+  it("keeps project stubs repo-aware and global stubs strictly repo-agnostic", () => {
+    const base = DEFAULT_PERSONAS[0];
+    if (!base) throw new Error("Missing default persona");
+    const persona = { ...base, repos: ["api"], scope: "project" as const };
+    const ctx = {
+      stack: ["node"],
+      personas: [],
+      projectContext: { confirmed: false, work_style: "balanced" } as never,
+    };
+    const projectBody = renderExecutionBody(persona, ctx, "antigravity", { project: true });
+    const globalBody = renderExecutionBody(persona, ctx, "antigravity", { project: false });
+    expect(projectBody).toContain("sync-board");
+    expect(projectBody).toContain("Stack: node");
+    expect(projectBody).toContain("Owned repos: `api`");
+    expect(globalBody).not.toContain("sync-board");
+    expect(globalBody).not.toContain("Stack:");
+    expect(globalBody).not.toContain("Owned repos:");
+    expect(globalBody).toContain("Project facts arrive in the delegated brief.");
   });
 });

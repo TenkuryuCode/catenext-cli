@@ -383,7 +383,8 @@ describe("local code search", () => {
         sources: ["code"],
         limit: 5,
       });
-      expect(res.degraded).toBe(false);
+      expect(res.degraded).toBeUndefined();
+      expect(res.reranked).toBeUndefined();
       expect(res.hits).toHaveLength(1);
       expect(res.hits[0]?.ref).toBe("src/engine.ts");
       expect(existsSync(join(root, ".catenext/cache/code-embeddings"))).toBe(false);

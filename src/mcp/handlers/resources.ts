@@ -73,7 +73,9 @@ function toDocumentResource(raw: unknown): McpResource | null {
   return {
     uri: documentResourceUri(raw.slug),
     name: raw.slug,
-    ...(typeof raw.title === "string" && raw.title.length > 0 ? { title: raw.title } : {}),
+    ...(typeof raw.title === "string" && raw.title.length > 0
+      ? { title: scrubText(raw.title) }
+      : {}),
     description: `${kind} document${version}`,
     mimeType: "text/markdown",
   };
@@ -83,7 +85,8 @@ function toHandoffResource(raw: unknown): McpResource | null {
   if (!isPlainObject(raw) || typeof raw.task_id !== "string" || raw.task_id.length === 0) {
     return null;
   }
-  const title = typeof raw.title === "string" && raw.title.length > 0 ? raw.title : raw.task_id;
+  const title =
+    typeof raw.title === "string" && raw.title.length > 0 ? scrubText(raw.title) : raw.task_id;
   return {
     uri: handoffResourceUri(raw.task_id),
     name: `handoff-${raw.task_id}`,
@@ -175,6 +178,7 @@ export function listResourceTemplates(): HandlerResult<{
 
 export async function listResources(
   context: () => Promise<ServerContext>,
+  allowedTools?: ReadonlySet<string>,
 ): Promise<HandlerResult<{ resources: McpResource[] }>> {
   const ctx = await context();
   if (!ctx.ok) {
@@ -183,6 +187,9 @@ export async function listResources(
       code: JSONRPC_INTERNAL_ERROR,
       message: `Catenext belum siap: ${ctx.error}`,
     };
+  }
+  if (allowedTools && !allowedTools.has("get_project_context")) {
+    return { ok: true, result: { resources: [] } };
   }
   const contextResult = await ctx.service.callTool("get_project_context", {});
   const resources: McpResource[] = [];
@@ -229,6 +236,7 @@ async function loadHandoffFromStore(
 export async function readResource(
   context: () => Promise<ServerContext>,
   params: unknown,
+  allowedTools?: ReadonlySet<string>,
 ): Promise<HandlerResult<{ contents: Array<{ uri: string; mimeType: string; text: string }> }>> {
   if (!isPlainObject(params) || typeof params.uri !== "string" || params.uri.length === 0) {
     return {
@@ -255,6 +263,13 @@ export async function readResource(
   }
 
   if (target.kind === "document") {
+    if (allowedTools && !allowedTools.has("get_document")) {
+      return {
+        ok: false,
+        code: JSONRPC_RESOURCE_NOT_FOUND,
+        message: `Resource not found: ${params.uri}`,
+      };
+    }
     try {
       const doc = await ctx.service.callTool("get_document", { slug: target.slug });
       if (!isPlainObject(doc) || typeof doc.content !== "string") {
@@ -280,7 +295,7 @@ export async function readResource(
   }
 
   let handoff: unknown = await loadHandoffFromStore(ctx.root, target.taskId);
-  if (!handoff) {
+  if (!handoff && (!allowedTools || allowedTools.has("get_project_context"))) {
     const contextResult = await ctx.service.callTool("get_project_context", {});
     handoff =
       isPlainObject(contextResult) && Array.isArray(contextResult.recent_handoffs)

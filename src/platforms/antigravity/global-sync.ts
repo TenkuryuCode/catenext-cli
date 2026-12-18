@@ -71,6 +71,15 @@ export interface PlanAntigravityGlobalSyncOptions extends AntigravityGlobalScope
   skillsCatalog?: readonly SeedSkill[];
   /** Remove obsolete Catenext-managed global files not in the current set (default false). */
   pruneObsolete?: boolean;
+  /** Only refresh existing Catenext-managed global files; never create new files or flag unmanaged ones. */
+  existingOnly?: boolean;
+}
+
+export interface AntigravityGlobalManagedStatus {
+  hasAgents: boolean;
+  hasSkills: boolean;
+  agentsDir: string;
+  skillsDir: string;
 }
 
 export interface PlanAntigravityGlobalCleanOptions extends AntigravityGlobalScope {
@@ -115,6 +124,36 @@ export function isManagedGlobalAgent(
 /** True only when `content` carries the Catenext global marker. */
 export function isManagedGlobalSkill(content: string | null): boolean {
   return Boolean(content?.includes(ANTIGRAVITY_GLOBAL_MARKER));
+}
+
+/** Check whether any Catenext-managed global Antigravity agent or skill files already exist. */
+export async function detectManagedAntigravityGlobal(
+  homeDir: string = homedir(),
+): Promise<AntigravityGlobalManagedStatus> {
+  const agentsDir = resolveAntigravityGlobalAgentsDir(homeDir);
+  const skillsDir = resolveAntigravityGlobalSkillsDir(homeDir);
+  let hasAgents = false;
+  const agentEntries = await readdir(agentsDir).catch(() => [] as string[]);
+  for (const name of agentEntries.filter((n) => n.endsWith(".md"))) {
+    const content = await readSafeGlobalFile(agentsDir, join(agentsDir, name)).catch(() => null);
+    if (isManagedGlobalAgent(content)) {
+      hasAgents = true;
+      break;
+    }
+  }
+  let hasSkills = false;
+  const skillDirs = await readdir(skillsDir, { withFileTypes: true }).catch(() => []);
+  for (const dirent of skillDirs.filter((d) => d.isDirectory())) {
+    const content = await readSafeGlobalFile(
+      skillsDir,
+      join(skillsDir, dirent.name, "SKILL.md"),
+    ).catch(() => null);
+    if (isManagedGlobalSkill(content)) {
+      hasSkills = true;
+      break;
+    }
+  }
+  return { hasAgents, hasSkills, agentsDir, skillsDir };
 }
 
 function isWithinDir(baseDir: string, targetPath: string): boolean {
@@ -183,9 +222,11 @@ export function renderGlobalAntigravityOrchestrator(): string {
     "## Workflow",
     "",
     "- Isolation is host-managed (IDE worktree or current checkout); Catenext manages no worktrees.",
+    "- **Critical partner**: challenge ambiguous or risky requests with 2–3 options, trade-offs, and 1 recommendation before acting.",
+    "- **Direct-edit**: apply small isolated edits directly (<= 2 files, <= ~50 lines, 1 domain, low risk, no API/schema/auth contract change) without creating a task.",
     "- Read `runtime.platform` and `personas[].platform_models` from `session_brief` / `get_project_context` (default `inherit`).",
     "- Before `create_tasks`, locate targets via `code_map` / `symbol_search` / `graph_impact` and populate `scope_files`, `doc_refs`, and `verify_command`.",
-    "- Delegate: `catenext task start <id>`, send `catenext task brief <id>` verbatim, then on the subagent's REPORT run `catenext task record <id> ...`. Do not implement persona tasks unless asked.",
+    "- Delegate: `catenext task start <id>`, send `catenext task brief <id>` verbatim, then on the subagent's REPORT run `catenext task record <id> ...`. Load `load_skill('orchestrator-playbook')` on demand.",
     "",
     "## Human approval",
     "",
@@ -256,13 +297,17 @@ export async function planAntigravityGlobalSync(
     const orchDisplay = `${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR}/orchestrator.md`;
     wanted.add(orchPath);
     const orchBefore = await readSafeGlobalFile(agentsDir, orchPath);
-    if (orchBefore !== null && !isManagedGlobalAgent(orchBefore, "orchestrator")) {
-      skipped.push({
-        path: orchPath,
-        displayPath: orchDisplay,
-        kind: "agent",
-        reason: "unmanaged_file",
-      });
+    if (orchBefore === null && opts.existingOnly) {
+      // Auto-refresh updates only already-installed managed global files.
+    } else if (orchBefore !== null && !isManagedGlobalAgent(orchBefore, "orchestrator")) {
+      if (!opts.existingOnly) {
+        skipped.push({
+          path: orchPath,
+          displayPath: orchDisplay,
+          kind: "agent",
+          reason: "unmanaged_file",
+        });
+      }
     } else {
       const orchAfter = renderGlobalAntigravityOrchestrator();
       if (!sameIgnoringEol(orchBefore, orchAfter)) {
@@ -282,13 +327,16 @@ export async function planAntigravityGlobalSync(
       const displayPath = `${ANTIGRAVITY_GLOBAL_AGENTS_DISPLAY_DIR}/${alias}.md`;
       wanted.add(agentPath);
       const before = await readSafeGlobalFile(agentsDir, agentPath);
+      if (before === null && opts.existingOnly) continue;
       if (before !== null && !isManagedGlobalAgent(before, "persona")) {
-        skipped.push({
-          path: agentPath,
-          displayPath,
-          kind: "agent",
-          reason: "unmanaged_file",
-        });
+        if (!opts.existingOnly) {
+          skipped.push({
+            path: agentPath,
+            displayPath,
+            kind: "agent",
+            reason: "unmanaged_file",
+          });
+        }
         continue;
       }
       const after = renderGlobalAntigravityPersona(persona);
@@ -332,13 +380,16 @@ export async function planAntigravityGlobalSync(
       const displayPath = `${ANTIGRAVITY_GLOBAL_SKILLS_DISPLAY_DIR}/${name}/SKILL.md`;
       wanted.add(skillPath);
       const before = await readSafeGlobalFile(skillsDir, skillPath);
+      if (before === null && opts.existingOnly) continue;
       if (before !== null && !isManagedGlobalSkill(before)) {
-        skipped.push({
-          path: skillPath,
-          displayPath,
-          kind: "skill",
-          reason: "unmanaged_file",
-        });
+        if (!opts.existingOnly) {
+          skipped.push({
+            path: skillPath,
+            displayPath,
+            kind: "skill",
+            reason: "unmanaged_file",
+          });
+        }
         continue;
       }
       const after = renderGlobalAntigravitySkill(skill);

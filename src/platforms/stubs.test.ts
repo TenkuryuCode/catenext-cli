@@ -29,7 +29,7 @@ describe("subagent persona", () => {
     expect(md).toContain("- Never: unrequested dependencies");
     expect(md).toContain("Do not run `catenext`");
     expect(md).toContain("REPORT:");
-    expect(md).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task id>");
+    expect(md).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>");
     for (const gone of [
       "agent_alias",
       "claim_task",
@@ -53,7 +53,8 @@ describe("subagent persona", () => {
       expect(text).toContain("catenext task start <id>");
       expect(text).toContain("catenext task brief <id>");
       expect(text).toContain("catenext task record <id>");
-      expect(text).toContain("GRAPH_HINTS");
+      expect(text).toContain("search_context");
+      expect(text).toContain("RULES");
       expect(text).toContain("REPORT");
       expect(text).toContain("runtime.platform");
       expect(text).toContain("personas[].platform_models");
@@ -223,7 +224,7 @@ describe("subagent persona", () => {
 
     const vsOrchStub = renderOrchestratorStub(ctx, "vscode");
     expect(vsOrchStub).toContain(
-      "tools: ['agent', 'read', 'search', 'execute', 'web', 'catenext/*']",
+      "tools: ['agent', 'read', 'edit', 'search', 'execute', 'web', 'catenext/*']",
     );
     expect(vsOrchStub).not.toContain("\nmodel:");
   });

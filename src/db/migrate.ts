@@ -174,7 +174,15 @@ function runInTransaction(db: DatabaseSync, name: string, fn: () => void): void 
     fn();
     db.exec(useSavepoint ? `RELEASE SAVEPOINT ${name}` : "COMMIT");
   } catch (error) {
-    db.exec(useSavepoint ? `ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}` : "ROLLBACK");
+    try {
+      if (db.isTransaction) {
+        db.exec(
+          useSavepoint ? `ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}` : "ROLLBACK",
+        );
+      }
+    } catch {
+      /* ignore rollback failure so the original error propagates */
+    }
     throw error;
   }
 }
@@ -324,7 +332,11 @@ export async function migrateJsonStateIfNeeded(db: DatabaseSync, dbPath: string)
     ).run(new Date().toISOString());
     db.exec("COMMIT");
   } catch (error) {
-    db.exec("ROLLBACK");
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      /* ignore rollback failure so the original error propagates */
+    }
     throw error;
   }
 

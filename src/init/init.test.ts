@@ -84,6 +84,7 @@ it("plans default adapters without writing, then applies repo-scoped launches", 
     ".cursor/CATENEXT.md",
     ".codex/CATENEXT.md",
     ".agents/CATENEXT.md",
+    "CHANGELOG.md",
   ]);
   expect(await readdir(root)).toEqual(["package.json"]);
   expect(renderDiff(changes)).toContain("+repo_name: repo-spaces");
@@ -197,14 +198,14 @@ it("supports OpenCode workspace JSONC and VS Code editor-managed workspace confi
   expect(master).not.toContain("catenext approve");
   const rules = await readFile(join(root, "AGENTS.md"), "utf8");
   expect(rules).toContain(
-    "Act only on a fresh, explicit approval in a direct human reply to that specific request (`1` or `approve`); `2` means revise and `3` means next, and neither runs approve.",
+    "Act only on fresh, explicit approval in a direct human reply to that specific request (`1` or `approve`); `2` means revise and `3` means next, and neither runs approve.",
   );
   expect(rules).toContain("1) approve");
   expect(rules).toContain("2) revise");
   expect(rules).toContain("3) next");
   expect(rules).toContain("--if-snapshot <approval_snapshot>");
   expect(rules).toContain("board --task <id> --json");
-  expect(rules).toContain("never authorizes any PR, push, merge, tag, or publication");
+  expect(rules).toContain("task approval never authorizes them.");
   const vscodeEntry = await readFile(join(root, ".vscode/CATENEXT.md"), "utf8");
   expect(vscodeEntry).toContain("VS Code · Catenext entry");
   expect(vscodeEntry).toContain(".github/agents/");
@@ -775,7 +776,7 @@ it("init, reconfigure folder_map, doctor and sync reject folder_map owners that 
     ["e2e/**", "tester"],
   ];
 
-  // Fresh init: the seed (`minimal` = be, fe, reviewer) is what will exist; `db` is not.
+  // Fresh init: the seed (`minimal` = be, fe, reviewer, scribe) is what will exist; `db` is not.
   await writeFile(
     answersPath,
     answers("minimal", [
@@ -785,7 +786,9 @@ it("init, reconfigure folder_map, doctor and sync reject folder_map owners that 
   );
   const fresh = runCli(root, ["init", "--answers", answersPath, "--yes"], 1);
   expect(fresh.stderr).toContain("folder_map merujuk persona tak dikenal: db (db/**)");
-  expect(fresh.stderr).toContain("Persona terdaftar: be [backend], fe [frontend], reviewer");
+  expect(fresh.stderr).toContain(
+    "Persona terdaftar: be [backend], fe [frontend], reviewer [reviewer], scribe [docs]",
+  );
   expect(fresh.stderr).toContain("catenext persona set <alias> --role <role>");
   expect(existsSync(join(root, CONFIG_PATH))).toBe(false);
 
@@ -799,7 +802,7 @@ it("init, reconfigure folder_map, doctor and sync reject folder_map owners that 
   ];
   for (const [alias, role] of fleet)
     runCli(root, ["persona", "set", alias, "--role", role, "--no-sync", "--json"]);
-  for (const alias of ["fe", "reviewer"])
+  for (const alias of ["fe", "reviewer", "scribe"])
     runCli(root, ["persona", "remove", alias, "--no-sync", "--json"]);
 
   await writeFile(answersPath, answers("matched", fleetOwners));
@@ -957,4 +960,252 @@ it("inspectContextInputs hashes only context-relevant package.json fields so ver
   );
   const afterScriptChange = (await inspectContextInputs(root)).fingerprint;
   expect(afterScriptChange).not.toBe(before);
+});
+
+it("auto-refreshes managed artifacts on version-upgrade planInit re-run and passes projectContext", async () => {
+  await applyInit(
+    root,
+    await planInit({
+      root,
+      platforms: ["claude-code", "antigravity"],
+      mcpCommand: CMD,
+      version: "1.0.0",
+    }),
+  );
+  const cfg = await readFile(join(root, CONFIG_PATH), "utf8");
+  await write(
+    CONFIG_PATH,
+    `${cfg.trimEnd()}\nisolation:\n  mode: task\n# keep note\nproject_context:\n  schema_version: 1\n  work_style: lean\n  platforms: [claude-code, antigravity]\n  persona_seed: minimal\n  stack: [node]\n  commands: {}\n  folder_map: []\n  conventions:\n    commit: conventional\n  docs_index: []\n  detected_at: "2026-01-01T00:00:00.000Z"\n  fingerprint: ${"a".repeat(64)}\n  confirmed: true\n`,
+  );
+  await write(
+    ".mcp.json",
+    JSON.stringify({
+      mcpServers: {
+        catenext: { command: "node", args: ["cli.js", "mcp", "--root", root] },
+      },
+    }),
+  );
+  await write("AGENTS.md", `# Keep me\n\n${await readFile(join(root, "AGENTS.md"), "utf8")}`);
+  await write("CATENEXT.md", "Custom unmanaged CATENEXT\n");
+
+  const changes = await planInit({
+    root,
+    platforms: ["claude-code", "antigravity"],
+    mcpCommand: { command: "other", args: [] },
+    version: "2.0.0",
+  });
+  await applyInit(root, changes);
+
+  const cfgAfter = await readFile(join(root, CONFIG_PATH), "utf8");
+  expect(cfgAfter).not.toContain("isolation:");
+  expect(cfgAfter).toContain("# keep note");
+
+  const mcpAfter = JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers;
+  expect(mcpAfter.catenext.command).toBe("node");
+  expect(mcpAfter.catenext.args).toContain("--platform");
+  expect(mcpAfter.catenext.args).toContain("claude-code");
+
+  const agentsAfter = await readFile(join(root, "AGENTS.md"), "utf8");
+  expect(agentsAfter).toContain("# Keep me");
+  expect(agentsAfter).toContain("<!-- catenext:version 2.0.0 -->");
+
+  // Unmanaged CATENEXT.md stays untouched; Antigravity entry pointer uses lean profile.
+  expect(await readFile(join(root, "CATENEXT.md"), "utf8")).toBe("Custom unmanaged CATENEXT\n");
+  const agEntry = await readFile(join(root, ".agents/CATENEXT.md"), "utf8");
+  expect(agEntry).toContain("`AGENTS.md` is auto-loaded; start with `session_brief`.");
+
+  expect(
+    await planInit({
+      root,
+      platforms: ["claude-code", "antigravity"],
+      mcpCommand: CMD,
+      version: "2.0.0",
+    }),
+  ).toEqual([]);
+});
+
+it("catenext sync CLI auto-refreshes project and existing managed global Antigravity stubs on version upgrade", async () => {
+  const answersPath = join(root, ".catenext", "init-answers.yaml");
+  await mkdir(join(root, ".catenext"), { recursive: true });
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: id",
+      "work_style: lean",
+      "platforms: [antigravity]",
+      "persona_seed: minimal",
+      "stack: [node]",
+      "commands:",
+      "  test: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  const runWithHome = (args: string[]) =>
+    spawnSync(process.execPath, [getTestBundlePath(), ...args], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--disable-warning=ExperimentalWarning"]
+          .filter(Boolean)
+          .join(" "),
+      },
+    });
+
+  const initRes = runWithHome(["init", "--answers", answersPath, "--yes"]);
+  expect(initRes.status, initRes.stderr).toBe(0);
+
+  // Simulate older version in AGENTS.md + stale managed global Antigravity stub + unmanaged user file.
+  const agentsBefore = await readFile(join(root, "AGENTS.md"), "utf8");
+  await write(
+    "AGENTS.md",
+    agentsBefore.replace(/catenext:version [^\s]+/, "catenext:version 0.1.0"),
+  );
+  const cfgBefore = await readFile(join(root, CONFIG_PATH), "utf8");
+  await write(CONFIG_PATH, `${cfgBefore.trimEnd()}\nisolation:\n  mode: inplace\n`);
+  const globalAgentsDir = join(home, ".gemini", "config", "agents");
+  await mkdir(globalAgentsDir, { recursive: true });
+  const staleGlobalBe =
+    "---\nname: be\ninheritMcp: false\n---\n<!-- catenext:global -->\n<!-- catenext:persona -->\nold\n";
+  await writeFile(join(globalAgentsDir, "be.md"), staleGlobalBe);
+  await writeFile(join(globalAgentsDir, "custom.md"), "---\nname: custom\n---\nuser\n");
+
+  const dry = runWithHome(["sync", "--dry-run"]);
+  expect(dry.status, dry.stderr).toBe(0);
+  expect(dry.stdout).toContain("Pembaruan versi Catenext terdeteksi (0.1.0 →");
+  expect(dry.stdout).toContain("~/.gemini/config/agents/be.md");
+  expect(englishLines(dry.stdout)).toEqual([]);
+  expect(await readFile(join(globalAgentsDir, "be.md"), "utf8")).toBe(staleGlobalBe);
+  expect(await readFile(join(root, CONFIG_PATH), "utf8")).toContain("isolation:");
+
+  const noYes = runWithHome(["sync"]);
+  expect(noYes.status).toBe(1);
+  expect(await readFile(join(globalAgentsDir, "be.md"), "utf8")).toBe(staleGlobalBe);
+
+  const applied = runWithHome(["sync", "--yes"]);
+  expect(applied.status, applied.stderr).toBe(0);
+  expect(await readFile(join(root, CONFIG_PATH), "utf8")).not.toContain("isolation:");
+  expect(await readFile(join(root, "AGENTS.md"), "utf8")).not.toContain("0.1.0");
+  const refreshedGlobalBe = await readFile(join(globalAgentsDir, "be.md"), "utf8");
+  expect(refreshedGlobalBe).not.toContain("inheritMcp");
+  expect(refreshedGlobalBe).toContain("<!-- catenext:global -->");
+  expect(await readFile(join(globalAgentsDir, "custom.md"), "utf8")).toBe(
+    "---\nname: custom\n---\nuser\n",
+  );
+  // existingOnly: does not create orchestrator.md or skills when they were not previously installed.
+  expect(existsSync(join(globalAgentsDir, "orchestrator.md"))).toBe(false);
+  expect(existsSync(join(home, ".gemini", "config", "skills"))).toBe(false);
+});
+
+it("catenext init CLI auto-refreshes existing managed global Antigravity stubs on version upgrade, ensures scribe, and hints @scribe in Indonesian", async () => {
+  const answersPath = join(root, ".catenext", "init-answers.yaml");
+  await mkdir(join(root, ".catenext"), { recursive: true });
+  await writeFile(
+    answersPath,
+    [
+      "schema_version: 1",
+      "locale: id",
+      "work_style: lean",
+      "platforms: [antigravity]",
+      "persona_seed: minimal",
+      "stack: [node]",
+      "commands:",
+      "  test: [pnpm, test]",
+      "folder_map: []",
+      "conventions:",
+      "  commit: conventional",
+      "docs_index: []",
+      "confirmed: true",
+      "",
+    ].join("\n"),
+  );
+  const runWithHome = (args: string[]) =>
+    spawnSync(process.execPath, [getTestBundlePath(), ...args], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--disable-warning=ExperimentalWarning"]
+          .filter(Boolean)
+          .join(" "),
+      },
+    });
+
+  // Dry-run does not create CHANGELOG.md.
+  const dryInit = runWithHome(["init", "--answers", answersPath, "--dry-run"]);
+  expect(dryInit.status, dryInit.stderr).toBe(0);
+  expect(dryInit.stdout).toContain("CHANGELOG.md");
+  expect(existsSync(join(root, "CHANGELOG.md"))).toBe(false);
+
+  const initRes = runWithHome(["init", "--answers", answersPath, "--yes"]);
+  expect(initRes.status, initRes.stderr).toBe(0);
+  expect(initRes.stdout).toContain("@scribe");
+  expect(englishLines(initRes.stdout)).toEqual([]);
+  expect(existsSync(join(root, "CHANGELOG.md"))).toBe(true);
+  expect(existsSync(join(root, ".agents", "agents", "scribe.md"))).toBe(true);
+
+  // Remove scribe and CHANGELOG.md, then verify sync --dry-run previews and sync --yes restores both.
+  runWithHome(["persona", "remove", "scribe", "--no-sync", "--json"]);
+  await rm(join(root, ".agents", "agents", "scribe.md"));
+  await rm(join(root, "CHANGELOG.md"));
+  const syncDry = runWithHome(["sync", "--dry-run"]);
+  expect(syncDry.status, syncDry.stderr).toBe(0);
+  expect(syncDry.stdout).toContain("scribe");
+  expect(syncDry.stdout).toContain("CHANGELOG.md");
+  expect(existsSync(join(root, "CHANGELOG.md"))).toBe(false);
+  expect(existsSync(join(root, ".agents", "agents", "scribe.md"))).toBe(false);
+
+  const syncApplied = runWithHome(["sync", "--yes"]);
+  expect(syncApplied.status, syncApplied.stderr).toBe(0);
+  expect(syncApplied.stdout).toContain("@scribe");
+  expect(englishLines(syncApplied.stdout)).toEqual([]);
+  expect(existsSync(join(root, "CHANGELOG.md"))).toBe(true);
+  expect(existsSync(join(root, ".agents", "agents", "scribe.md"))).toBe(true);
+
+  // Simulate older version + stale managed global Antigravity stub + unmanaged user file.
+  const agentsBefore = await readFile(join(root, "AGENTS.md"), "utf8");
+  await write(
+    "AGENTS.md",
+    agentsBefore.replace(/catenext:version [^\s]+/, "catenext:version 0.1.0"),
+  );
+  const globalAgentsDir = join(home, ".gemini", "config", "agents");
+  await mkdir(globalAgentsDir, { recursive: true });
+  const staleGlobalBe =
+    "---\nname: be\ninheritMcp: false\n---\n<!-- catenext:global -->\n<!-- catenext:persona -->\nold\n";
+  await writeFile(join(globalAgentsDir, "be.md"), staleGlobalBe);
+  await writeFile(join(globalAgentsDir, "custom.md"), "---\nname: custom\n---\nuser\n");
+
+  const reinitDry = runWithHome(["init", "--answers", answersPath, "--dry-run"]);
+  expect(reinitDry.status, reinitDry.stderr).toBe(0);
+  expect(reinitDry.stdout).toContain("Pembaruan versi Catenext terdeteksi (0.1.0 →");
+  expect(reinitDry.stdout).toContain("~/.gemini/config/agents/be.md");
+  expect(englishLines(reinitDry.stdout)).toEqual([]);
+  expect(await readFile(join(globalAgentsDir, "be.md"), "utf8")).toBe(staleGlobalBe);
+
+  const reinitApplied = runWithHome(["init", "--answers", answersPath, "--yes"]);
+  expect(reinitApplied.status, reinitApplied.stderr).toBe(0);
+  const refreshedGlobalBe = await readFile(join(globalAgentsDir, "be.md"), "utf8");
+  expect(refreshedGlobalBe).not.toContain("inheritMcp");
+  expect(refreshedGlobalBe).toContain("<!-- catenext:global -->");
+  expect(await readFile(join(globalAgentsDir, "custom.md"), "utf8")).toBe(
+    "---\nname: custom\n---\nuser\n",
+  );
+  expect(existsSync(join(globalAgentsDir, "orchestrator.md"))).toBe(false);
+  expect(existsSync(join(home, ".gemini", "config", "skills"))).toBe(false);
 });

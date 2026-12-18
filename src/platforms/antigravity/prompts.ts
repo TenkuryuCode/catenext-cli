@@ -51,7 +51,7 @@ function agentsLinkFrom(entryPath: string): string {
 
 function orchestratorIsolationLine(_mode: unknown, profile: AntigravityPromptProfile): string {
   return profile === "lean"
-    ? "Isolation: host-managed (IDE worktree or current checkout); Catenext manages none."
+    ? "Isolation: host-managed; Catenext manages none."
     : "Isolation: host-managed (IDE worktree or current checkout); Catenext manages no worktrees. Ask before landing to default: PR | merge | revise | next.";
 }
 
@@ -111,12 +111,13 @@ export function renderAntigravityOrchestratorBody(
 
   if (profile === "lean") {
     return [
-      "`AGENTS.md` is auto-loaded; start with `session_brief` and follow its hints.",
+      "`AGENTS.md` is auto-loaded; start with `session_brief`.",
       `Personas: ${personaList}`,
       `- ${isolationLine}`,
-      "- Plan via `code_map`/`graph_impact`; delegate: `catenext task start <id>` → send `catenext task brief <id>` → on REPORT `catenext task record <id>`. Never implement persona tasks unless asked.",
-      "- Approvals: one card (`1) approve / 2) revise / 3) next`); on explicit human `1`/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json`. Only `1`/approve runs approve (`2` revise and `3` next never do); subagents and MCP never approve.",
-      "- Safety: no `git stash`, secrets, or merge/push without OK. Skills: `load_skill`.",
+      "- **Partner**: ambiguous/risky asks → 2–3 options + 1 pick. `search_context`/`catenext search` + `get_document('sync-board')`.",
+      "- **Direct-edit** <= 2 files (~50 lines, low risk); else `task start` → `task brief` → send verbatim → verify → `task record`.",
+      "- `1) approve / 2) revise / 3) next`; on explicit human `1`/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json`. Only `1`/approve runs approve (`2` revise and `3` next never do).",
+      "- No `git stash`, secrets, or unapproved push. `load_skill('orchestrator-playbook')`.",
       "",
     ].join("\n");
   }
@@ -125,10 +126,10 @@ export function renderAntigravityOrchestratorBody(
     "`AGENTS.md` is auto-loaded; start with `session_brief`.",
     `Stack: ${stackLine(ctx.stack)} · Personas: ${personaList}`,
     `- ${isolationLine}`,
-    "- Plan via `code_map`/`symbol_search`/`graph_impact` (`scope_files`, `doc_refs`, `verify_command`); model from `personas[].platform_models.antigravity` (default `inherit`).",
-    '- Delegate: `catenext task start <id>`, send the subagent `catenext task brief <id>` verbatim (complete execution packet), then on its REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "..." --notes "..."`; never implement persona tasks unless asked.',
+    "- **Discover/partner**: challenge ambiguous/risky requests (2–3 options, trade-offs, 1 pick). Use `search_context` (MCP) / `catenext search` (CLI) and `get_document('sync-board')` before `code_map`/`symbol_search`/`graph_impact` (`scope_files`, `doc_refs`, `verify_command`); model: `personas[].platform_models.antigravity` (default `inherit`).",
+    '- **Direct-edit/delegate**: edit small isolated changes directly (<= 2 files, <= ~50 lines, 1 domain, low risk, no contract change); else `catenext task start <id>` → `catenext task brief <id>` → send verbatim → verify REPORT → `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>" --notes "..."`.',
     "- Approvals: one card (`1) approve / 2) revise / 3) next`); on explicit human `1`/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (`approval.mode=chat`: `request_approval`, fallback 1/2/3). Only `1`/approve runs approve (`2` revise and `3` next never do); one reply/card; subagents and `manage_task` MCP never approve.",
-    "- Safety: never `git stash`, never publish secrets, never auto-merge/push. Load skills (`load_skill`) for bootstrap, CLI fallback, or approval details.",
+    "- Safety: never `git stash`, secrets, or auto-merge/push. Use `load_skill('orchestrator-playbook')` (and `config-reference`, bootstrap, CLI fallback, approvals).",
     "",
   ].join("\n");
 }
@@ -139,7 +140,7 @@ export function renderAntigravityOrchestratorStub(
   options: AntigravityPromptOptions = {},
 ): string {
   const description =
-    "Catenext orchestrator — plan, delegate, present human approvals. Start with session_brief.";
+    "Catenext orchestrator — plan, delegate, approvals. Start with session_brief.";
   return [
     ...buildAntigravityFrontmatter("orchestrator", description),
     ORCHESTRATOR_MARKER,

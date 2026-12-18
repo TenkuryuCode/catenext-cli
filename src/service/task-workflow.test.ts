@@ -203,4 +203,53 @@ describe("LocalService orchestrator-recorded task lifecycle", () => {
     },
     slow(15_000),
   );
+
+  it("sets epic_completed and epic_id only when the last remaining task in an epic is approved", async () => {
+    const { epic, id } = await ctx.draft([plan("first"), plan("second"), plan("cancelled")]);
+    // A second epic with an incomplete task must not block completion of the first epic.
+    await ctx.draft([plan("other-epic-task")]);
+
+    await ctx.service.cancelTask(id("cancelled"));
+    await ctx.manage("approve_plan", id("first"));
+    await ctx.manage("approve_plan", id("second"));
+
+    await start(id("first"));
+    await record(id("first"));
+    const firstApproved = await ctx.manage("approve", id("first"));
+    expect(firstApproved.status).toBe("DONE");
+    expect("epic_completed" in firstApproved).toBe(false);
+    expect("epic_id" in firstApproved).toBe(false);
+
+    await start(id("second"));
+    await record(id("second"));
+    const secondApproved = await ctx.manage("approve", id("second"));
+    expect(secondApproved).toMatchObject({
+      status: "DONE",
+      epic_completed: true,
+      epic_id: epic.id,
+    });
+  });
+
+  it("rejects updateTask, cancelTask, and setTaskDependencies on archived tasks with already_archived", async () => {
+    const { epic, id } = await ctx.draft([plan("a"), plan("b")]);
+    for (const ref of ["a", "b"]) {
+      await ctx.manage("approve_plan", id(ref));
+      await start(id(ref));
+      await record(id(ref));
+      await ctx.manage("approve", id(ref));
+    }
+    await ctx.service.archiveEpic(epic.id);
+
+    await expect(ctx.service.updateTask(id("a"), { title: "Renamed" })).rejects.toMatchObject({
+      code: "already_archived",
+    });
+    await expect(ctx.service.cancelTask(id("a"))).rejects.toMatchObject({
+      code: "already_archived",
+    });
+    await expect(
+      ctx.service.setTaskDependencies(id("b"), { depends_on: [id("a")] }),
+    ).rejects.toMatchObject({
+      code: "already_archived",
+    });
+  });
 });

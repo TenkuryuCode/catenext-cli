@@ -22,10 +22,17 @@ import {
 import { AGENTS_MD, BLOCK_START, brokenAgentsBlock, upsertAgentsBlock } from "./agents-md.js";
 import { buildProjectContext, type ReconfigureSlice, selectContextSlice } from "./answers.js";
 import { planClaudeSettings } from "./claude-settings.js";
-import { ensureOptionalConfigComments, renderNewConfig, updateConfig } from "./config-file.js";
+import { renderChangelogTemplate } from "./clean-code-baseline.js";
+import {
+  ensureOptionalConfigComments,
+  renderNewConfig,
+  stripObsoleteConfigKeys,
+  updateConfig,
+} from "./config-file.js";
 import { detectStack } from "./detect.js";
 import { inspectContextInputs } from "./detect-project.js";
 import { ensureGitignore } from "./gitignore.js";
+import { CHANGELOG_MD, detectVersionChange } from "./maintenance.js";
 import {
   adapterServerKeys,
   changeMcp,
@@ -57,6 +64,8 @@ export interface InitOptions {
   mcpCommand: McpServerEntry;
   /** Explicit `--mcp-command`; otherwise keep valid existing launchers. */
   replaceMcpCommand?: boolean;
+  /** Refresh managed artifacts without overwriting unmanaged user files (auto-detected from `version` when omitted). */
+  refresh?: boolean;
   agentsMd?: boolean;
   /** Non-fatal notices (e.g. an unmanaged `catenext-worker` entry left alone). */
   onWarning?: (message: string) => void;
@@ -113,6 +122,11 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     reconfigure === "platforms"
       ? [...(answers?.platforms ?? [])]
       : [...new Set([...previous, ...selected])];
+  const versionInfo =
+    opts.refresh === undefined && configBefore !== null && opts.version
+      ? await detectVersionChange(root, opts.version, platforms)
+      : undefined;
+  const refresh = Boolean(opts.refresh ?? versionInfo?.changed);
   const projectContext = answers
     ? reconfigure && config?.project_context
       ? selectContextSlice(config.project_context, answers, reconfigure)
@@ -155,11 +169,15 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     ...(reconfigure === "platforms" ? { platforms } : {}),
     ...(verify ? { verify } : {}),
   };
+  const configBase =
+    configBefore !== null && !reconfigure && refresh
+      ? stripObsoleteConfigKeys(configBefore).source
+      : configBefore;
   const configAfter =
-    configBefore !== null
+    configBase !== null
       ? reconfigure
-        ? updateConfig(configBefore, scopedFields)
-        : ensureOptionalConfigComments(updateConfig(configBefore, fields))
+        ? updateConfig(configBase, scopedFields)
+        : ensureOptionalConfigComments(updateConfig(configBase, fields))
       : renderNewConfig({
           ...fields,
           project_id: opts.projectId ?? randomUUID(),
@@ -204,7 +222,8 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
         existing &&
         current.compatible &&
         entryMatchesRoot(current.entry, root, adapter) &&
-        (!pinned || entryRole(current.entry) === pinned)
+        (!pinned || entryRole(current.entry) === pinned) &&
+        (!refresh || entryPlatform(current.entry) !== null)
       )
         continue;
       const role =
@@ -230,7 +249,7 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
   }
   if (integrations && integrationPlatforms.includes("claude-code")) {
     // `init` always prunes stale namespace values (ADR claude-permissions-adr §2).
-    const settings = await planClaudeSettings(root, { prune: !reconfigure });
+    const settings = await planClaudeSettings(root, { prune: !reconfigure || refresh });
     for (const message of settings.warnings) warn(message);
     changes.push(...settings.edits);
   }
@@ -263,7 +282,7 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
               before,
               projectContext,
               stack,
-              projectContext ? (opts.version ?? generatorVersion()) : undefined,
+              projectContext || opts.version ? (opts.version ?? generatorVersion()) : undefined,
             ),
     });
   }
@@ -271,12 +290,18 @@ export async function planInit(opts: InitOptions): Promise<FileChange[]> {
     for (const edit of await planEntryPointers(
       root,
       reconfigure === "platforms" ? integrationPlatforms : platforms,
-      { onWarning: warn },
+      { projectContext, onWarning: warn },
     )) {
       // A newly added platform gets its pointer block too; CATENEXT.md is left to `sync`.
       const wanted = !reconfigure || edit.before === null || edit.path !== MASTER_PROMPT_FILE;
       if (edit.after !== null && wanted)
         changes.push({ path: edit.path, before: edit.before, after: edit.after });
+    }
+  }
+  if (!reconfigure) {
+    const changelog = await readRepoFile(root, CHANGELOG_MD);
+    if (changelog === null) {
+      changes.push({ path: CHANGELOG_MD, before: null, after: renderChangelogTemplate() });
     }
   }
   const state = stateFilePath(root, config ?? {});

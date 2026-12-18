@@ -11,6 +11,7 @@ import {
   selectSkillDiscoverySpecs,
   toSkillIndexEntries,
 } from "./index.js";
+import { ensureDefaultSkills } from "./seed-skills.js";
 
 let root: string;
 let home: string;
@@ -312,5 +313,24 @@ describe("skill-catalog discovery & safety", () => {
       "antigravity:user:.gemini/config/skills",
       "antigravity:user:.gemini/antigravity/skills",
     ]);
+  });
+
+  it("discovers and loads seeded orchestrator-playbook and config-reference skills", async () => {
+    root = await mkdtemp(join(tmpdir(), "catenext-skill-cat-root-"));
+    await ensureDefaultSkills(root, new Date("2026-01-01T00:00:00.000Z"));
+
+    const catalog = await discoverSkillCatalog(root, { platforms: [] });
+    expect(catalog.entries.map((e) => e.name)).toEqual(
+      expect.arrayContaining(["orchestrator-playbook", "config-reference"]),
+    );
+    expect(catalog.skipped).toEqual([]);
+
+    const playbook = await loadCatalogSkill(root, "orchestrator-playbook", { platforms: [] });
+    expect(playbook.when_to_use.length).toBeLessThanOrEqual(SKILL_LIMITS.maxWhenToUseLength);
+    expect(playbook.content).toContain("Direct-edit vs Epic");
+
+    const configRef = await loadCatalogSkill(root, "config-reference", { platforms: [] });
+    expect(configRef.when_to_use.length).toBeLessThanOrEqual(SKILL_LIMITS.maxWhenToUseLength);
+    expect(configRef.content).toContain("approval.mode");
   });
 });

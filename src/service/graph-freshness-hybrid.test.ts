@@ -226,7 +226,7 @@ describe("LocalService graph freshness and hybrid search", () => {
       limit: 5,
     });
     expect(hybridSearch.reranked).toBe(true);
-    expect(hybridSearch.degraded).toBe(false);
+    expect(hybridSearch.degraded).toBeUndefined();
     expect(hybridSearch.hits[0]?.ref).toBe("src/b-relevant.ts");
 
     // 2. Graceful fallback to FTS5 when embedding provider fails/times out
@@ -246,8 +246,8 @@ describe("LocalService graph freshness and hybrid search", () => {
       sources: ["code"],
       limit: 5,
     });
-    expect(fallbackSearch.reranked).toBe(false);
-    expect(fallbackSearch.degraded).toBe(false);
+    expect(fallbackSearch.reranked).toBeUndefined();
+    expect(fallbackSearch.degraded).toBeUndefined();
     expect(fallbackSearch.hits.map((h) => h.ref)).toEqual(["src/b-relevant.ts"]);
   });
 

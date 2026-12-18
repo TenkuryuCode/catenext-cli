@@ -15,6 +15,7 @@ import { registerTaskCommands } from "../commands/task.js";
 import { LocalStore } from "../db/store.js";
 import { LocalService } from "../service/index.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { taskBlock, taskRecord, taskReset, taskStart } from "./handlers/orchestrator-lifecycle.js";
 import { boardShow, emptyBoardSummary } from "./handlers/planning-board.js";
 import {
   draftCreatedMessage,
@@ -347,7 +348,7 @@ describe("taskUpdate scope_files / verify / doc_refs", () => {
     const id = await makeTask();
     vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(
-      taskUpdate(service, id, { scopeFiles: Array.from({ length: 21 }, (_, i) => `f${i}`) }),
+      taskUpdate(service, id, { scopeFiles: Array.from({ length: 31 }, (_, i) => `f${i}`) }),
     ).rejects.toThrow(/scope_files/);
     await expect(taskUpdate(service, id, { scopeFiles: [""] })).rejects.toThrow(/scope_files/);
     await expect(taskUpdate(service, id, { verify: "   " })).rejects.toThrow(/verify_command/);
@@ -920,7 +921,10 @@ describe("taskBrief budget", () => {
     return created.created[0]?.task_id ?? "";
   }
 
-  async function brief(id: string, opts: { json?: boolean; maxBytes?: number; delta?: boolean }) {
+  async function brief(
+    id: string,
+    opts: { json?: boolean; pretty?: boolean; maxBytes?: number; delta?: boolean },
+  ) {
     const logs: string[] = [];
     vi.spyOn(console, "log").mockImplementation((m: string) => logs.push(String(m)));
     await taskBrief(
@@ -961,7 +965,9 @@ describe("taskBrief budget", () => {
 
   it("--delta errors without revision feedback", async () => {
     const id = await seedTask(false);
-    await expect(brief(id, { delta: true })).rejects.toThrow(/brief penuh|task brief <id>/);
+    await expect(brief(id, { delta: true })).rejects.toThrow(
+      /No revision feedback.*task brief <id>/,
+    );
   });
 
   it("--delta renders a compact revision brief (text and json)", async () => {
@@ -976,11 +982,14 @@ describe("taskBrief budget", () => {
     expect(lines[3]).toBe("VERIFY: pnpm test");
     expect(lines[4]).toBe("DONE WHEN: feedback applied on BASE branch; VERIFY passes; new commit.");
     expect(delta).toContain("REPORT:");
-    for (const absent of ["GOAL:", "FILES:", "CONTRACTS", "GRAPH_HINTS", "CONSTRAINTS"]) {
+    expect(delta).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>");
+    for (const absent of ["GOAL:", "FILES:", "CONTRACTS", "GRAPH_HINTS", "RULES:", "CONSTRAINTS"]) {
       expect(lines.some((l) => l.startsWith(absent))).toBe(false);
     }
     expect(Buffer.byteLength(delta, "utf8")).toBeLessThan(Buffer.byteLength(full, "utf8") * 0.25);
-    const json = JSON.parse(await brief(id, { delta: true, json: true }));
+    const deltaJsonRaw = await brief(id, { delta: true, json: true });
+    expect(deltaJsonRaw).not.toContain("\n");
+    const json = JSON.parse(deltaJsonRaw);
     expect(json).toMatchObject({
       task_id: id,
       revision: 1,
@@ -1014,7 +1023,7 @@ describe("taskBrief budget", () => {
     expect(step1).toContain("CONTRACTS:");
     expect(step1).toContain("doc api-spec");
     expect(step1).toContain("GRAPH_HINTS:");
-    expect(step1).toContain("jangan jalankan catenext");
+    expect(step1).toContain("Self-contained brief: execute immediately");
 
     // Both persona rules removed exactly: contracts still intact.
     const ruleBytes = [
@@ -1029,7 +1038,7 @@ describe("taskBrief budget", () => {
     const step2 = await brief(id, { maxBytes: size(full) - ruleBytes - 1 });
     expect(step2).not.toContain("doc api-spec");
     expect(step2).toContain("CONTRACTS: (trimmed for --max-bytes)");
-    expect(step2).toContain("GRAPH_HINTS: Graf");
+    expect(step2).toContain("GRAPH_HINTS: Graph not indexed");
 
     // Tiny: everything optional goes, core stays.
     const tiny = await brief(id, { maxBytes: 10 });
@@ -1038,13 +1047,14 @@ describe("taskBrief budget", () => {
       "GOAL:",
       "FILES:",
       "VERIFY: pnpm test",
+      "RULES:",
       "DONE WHEN:",
       "REPORT:",
     ]) {
       expect(tiny).toContain(keep);
     }
-    expect(tiny).toContain("jangan jalankan catenext");
-    expect(tiny).not.toContain("GRAPH_HINTS: Graf");
+    expect(tiny).toContain("Self-contained brief: execute immediately");
+    expect(tiny).not.toContain("GRAPH_HINTS: Graph not indexed");
   });
 
   describe("WORKDIR", () => {
@@ -1104,10 +1114,13 @@ describe("taskBrief budget", () => {
     });
   });
 
-  it("applies the budget to --json with a trimmed list", async () => {
+  it("applies the budget to --json with a trimmed list and minifies by default", async () => {
     const id = await seedTask(true);
-    const full = JSON.parse(await brief(id, { json: true })) as { trimmed?: string[] };
+    const fullRaw = await brief(id, { json: true });
+    expect(fullRaw).not.toContain("\n");
+    const full = JSON.parse(fullRaw) as { trimmed?: string[] };
     expect(full.trimmed).toBeUndefined();
+    expect(await brief(id, { json: true, pretty: true })).toContain("\n");
     const out = JSON.parse(await brief(id, { json: true, maxBytes: 10 })) as {
       trimmed?: string[];
       constraints: string[];
@@ -1116,9 +1129,63 @@ describe("taskBrief budget", () => {
       files: { scope_files: string[] };
     };
     expect(out.trimmed).toEqual(["constraints", "contracts", "graph_hints"]);
-    expect(out.constraints).toHaveLength(1);
+    expect(out.constraints).toHaveLength(3);
     expect(out.contracts.doc_hints ?? []).toHaveLength(0);
     expect(out.graph_hints.note).toBeUndefined();
     expect(out.files.scope_files).toEqual(["src/a.ts"]);
+  });
+
+  it("emits concise English lifecycle outputs and minified JSON by default", async () => {
+    const id = await seedTask(false);
+    const plan = (await service.callTool("session_brief", {})).pending_approvals.find(
+      (a) => a.task_id === id,
+    );
+    await service.callTool(
+      "manage_task",
+      { action: "approve_plan", task_id: id },
+      { approvalSnapshot: plan?.approval_snapshot },
+    );
+
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => logs.push(String(m)));
+
+    await taskStart(service, id, { as: "be" });
+    expect(logs.at(-1)).toBe(
+      `OK STARTED ${id} @be | NEXT: run \`catenext task brief ${id}\` and send verbatim to @be`,
+    );
+
+    await taskReset(service, id, {});
+    expect(logs.at(-1)).toBe(`OK RESET ${id} (TODO)`);
+
+    await taskStart(service, id, { as: "be", json: true });
+    expect(logs.at(-1)).not.toContain("\n");
+    expect(JSON.parse(logs.at(-1) ?? "{}").status).toBe("IN_PROGRESS");
+
+    await taskBlock(service, id, {
+      category: "ambiguous_requirement",
+      reason: "Need API endpoint spec",
+    });
+    expect(logs.at(-1)).toBe(
+      `OK BLOCKED ${id} (BLOCKED) | NEXT: run \`catenext unblock ${id}\` once resolved`,
+    );
+
+    await service.callTool("manage_task", { action: "unblock", task_id: id });
+    await taskStart(service, id, { as: "be" });
+    const handoffFile = join(root, "handoff.json");
+    await writeFile(
+      handoffFile,
+      JSON.stringify({
+        files_modified: ["src/a.ts"],
+        key_decisions: [],
+        notes_for_next_agent: "Done",
+        verification_command: "pnpm test: 1 passed",
+        git_branch: "feat/x",
+        last_commit_hash: "a".repeat(40),
+      }),
+    );
+    await taskRecord(service, id, { handoff: handoffFile, decision: [], file: [] });
+    expect(logs.at(-1)).toBe(
+      `OK RECORDED ${id} (NEEDS_REVIEW) | NEXT: show APPROVAL NEEDED card from \`catenext brief\` to human`,
+    );
   });
 });

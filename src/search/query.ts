@@ -52,6 +52,14 @@ function nestedRootExcludeGlobs(realRoot: string, absRoot: string, excludeDirs: 
 
 const RRF_K = 60;
 
+function normalizeCodeHit(hit: CodeHit): CodeHit {
+  return {
+    ...hit,
+    snippet: hit.snippet.replace(/\s+/g, " ").trim(),
+    score: Number(hit.score.toFixed(3)),
+  };
+}
+
 function fuseRrfHits(
   ftsHits: readonly CodeHit[],
   vectorHits: readonly CodeHit[],
@@ -88,7 +96,7 @@ function fuseRrfHits(
   }
 
   fused.sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
-  return fused.slice(0, limit);
+  return fused.slice(0, limit).map(normalizeCodeHit);
 }
 
 /** Incremental local code index backed by SQLite FTS5 with optional hybrid Vector+BM25 RRF and safe fallback. */
@@ -183,7 +191,7 @@ export async function searchLocalCode(
     }
 
     return {
-      hits: ftsHits.slice(0, safeLimit),
+      hits: ftsHits.slice(0, safeLimit).map(normalizeCodeHit),
       degraded,
       reranked: false,
       note,
@@ -304,5 +312,5 @@ export async function keywordFallback(
       }
     }
   }
-  return hits.slice(0, limit);
+  return hits.slice(0, limit).map(normalizeCodeHit);
 }

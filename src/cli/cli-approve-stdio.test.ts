@@ -173,7 +173,16 @@ describe("CLI dan MCP stdio lokal — approval & state sharing", () => {
         env: { CLAUDECODE: "1" },
       });
       expect(reviewDirect.status).toBe(0);
-      expect(JSON.parse(reviewDirect.stdout)).toMatchObject({ status: "DONE" });
+      expect(JSON.parse(reviewDirect.stdout)).toMatchObject({
+        status: "DONE",
+        epic_completed: true,
+        epic_id: epic.id,
+        next_steps: [
+          expect.stringContaining("sync-board"),
+          expect.stringMatching(/CHANGELOG\.md.*@scribe/),
+          expect.stringMatching(/fresh chat session/i),
+        ],
+      });
       denied("review", fresh, "snapshot_changed");
       expect(status()).toEqual([{ id, status: "DONE" }]);
       expect(audit(id).filter(({ detail }) => detail.dispatch === "conditional_cli")).toMatchObject(

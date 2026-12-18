@@ -144,4 +144,38 @@ describe("skills lokal", () => {
       expect(combined).toContain(token);
     }
   });
+
+  it("DEFAULT_SKILLS stay aligned on config-reference, docs-hygiene, and human-approval-flow", () => {
+    const byName = (name: string) => DEFAULT_SKILLS.find((s) => s.name === name)?.content ?? "";
+
+    const configRef = byName("config-reference");
+    const coreSection = configRef.split("## `.catenext/init-answers.yaml`")[0] ?? "";
+    const initAnswersSection = configRef.split("## `.catenext/init-answers.yaml`")[1] ?? "";
+    expect(coreSection).not.toContain("- `locale`:");
+    expect(initAnswersSection).toContain("`locale`");
+    expect(coreSection).toContain("- `project_context`:");
+    for (const nested of [
+      "  - `work_style`:",
+      "  - `persona_seed`:",
+      "  - `commands`:",
+      "  - `folder_map`:",
+      "  - `conventions`:",
+      "  - `docs_index`:",
+    ]) {
+      expect(coreSection).toContain(nested);
+    }
+    expect(configRef).toContain("`thorough`");
+    expect(configRef).toContain("`.env.dist`");
+    expect(configRef).toContain("Do not hand-edit `.catenext/config.yaml`");
+    expect(configRef).not.toMatch(/Prefer .* over hand-editing/);
+
+    const docsHygiene = byName("docs-hygiene");
+    expect(docsHygiene).toContain("**only the orchestrator**");
+    expect(docsHygiene).toContain("proposed edits in `REPORT`");
+
+    const approvalFlow = byName("human-approval-flow");
+    expect(approvalFlow).toContain("approval.mode: chat");
+    expect(approvalFlow).toContain("snapshot_changed");
+    expect(approvalFlow).not.toMatch(/\bworktree\b|\bworker\b/i);
+  });
 });

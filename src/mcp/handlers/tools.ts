@@ -1,4 +1,10 @@
-import { MCP_TOOLS, type McpToolName, type RuntimeContext } from "@catenext/shared";
+import {
+  formatSearchHitsText,
+  MCP_TOOLS,
+  type McpToolName,
+  type RuntimeContext,
+  type SearchHit,
+} from "@catenext/shared";
 import type { z } from "zod";
 import { requireHumanApproval } from "../../core/approval-policy.js";
 import { findProjectRoot, readConfig } from "../../core/config.js";
@@ -7,6 +13,7 @@ import {
   describeRedactions,
   SCRUB_TOOL_FIELDS,
   scrubDeep,
+  scrubText,
 } from "../../core/scrubber.js";
 import { LocalService } from "../../service/index.js";
 import { loadCatalogSkill, saveSkill } from "../../skills/index.js";
@@ -34,11 +41,12 @@ const json = (
   notes: string[] = [],
   links: ResourceLinkContent[] = [],
   includeStructuredContent = false,
+  textOverride?: string,
 ): CallToolResult => {
   const structured = includeStructuredContent && isPlainObject(data);
   return {
     content: [
-      { type: "text", text: JSON.stringify(data) },
+      { type: "text", text: textOverride ?? JSON.stringify(data) },
       ...links,
       ...notes.map((n) => ({ type: "text" as const, text: n })),
     ],
@@ -177,9 +185,22 @@ export function createToolInvoker(opts: {
         scrubbedOut.value,
         opts.supportsResourceLinks(),
       );
-      return json(linked.payload, notes, linked.links, opts.supportsStructuredContent());
+      const textOverride =
+        name === "search_context" &&
+        isPlainObject(linked.payload) &&
+        Array.isArray(linked.payload.hits)
+          ? formatSearchHitsText(linked.payload.hits as SearchHit[])
+          : undefined;
+      return json(
+        linked.payload,
+        notes,
+        linked.links,
+        opts.supportsStructuredContent(),
+        textOverride,
+      );
     } catch (err) {
-      return text(`Catenext: ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      return text(`Catenext: ${scrubText(message)}`);
     }
   };
 

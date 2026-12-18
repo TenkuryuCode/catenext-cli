@@ -46,9 +46,14 @@ export interface TaskCreateOpts {
   dependsOn?: string[];
   requiresApproval?: boolean;
   json?: boolean;
+  pretty?: boolean;
 }
 
-export function taskTemplates(asJson: boolean) {
+function formatJson(value: unknown, pretty?: boolean): string {
+  return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+}
+
+export function taskTemplates(asJson: boolean, pretty = false) {
   const templates = TASK_TEMPLATES.map((t) => ({
     id: t.id,
     aliases: t.aliases ?? [],
@@ -58,7 +63,7 @@ export function taskTemplates(asJson: boolean) {
     role: t.role,
     stacks: Object.keys(t.profiles),
   }));
-  if (asJson) return console.log(JSON.stringify({ templates }, null, 2));
+  if (asJson) return console.log(formatJson({ templates }, pretty));
   for (const t of templates) {
     console.log(`${t.id.padEnd(16)} ${t.name} — ${t.summary} [role: ${t.role}]`);
   }
@@ -140,7 +145,7 @@ export async function taskCreate(service: LocalService, opts: TaskCreateOpts) {
     "persona",
   ]);
   const res = await service.callTool("create_tasks", body);
-  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  if (opts.json) return console.log(formatJson(res, opts.pretty));
   for (const t of res.created) console.log(`+ ${t.ref.padEnd(16)} ${t.task_id}  ${t.status}`);
   console.log(draftCreatedMessage(res.created.length));
 }
@@ -162,6 +167,7 @@ export async function taskUpdate(
     docRefs?: string[];
     clearDocRefs?: boolean;
     json?: boolean;
+    pretty?: boolean;
   },
 ) {
   if (opts.clearScopeFiles && opts.scopeFiles !== undefined) {
@@ -219,13 +225,17 @@ export async function taskUpdate(
     ["persona", "role", "target_repo"],
   );
   const updated = await service.updateTask(taskId, body);
-  if (opts.json) return console.log(JSON.stringify({ task: updated }, null, 2));
+  if (opts.json) return console.log(formatJson({ task: updated }, opts.pretty));
   console.log(`✓ Task "${updated.title}" diperbarui (${updated.id}).`);
 }
 
-export async function taskCancel(service: LocalService, taskId: string, opts: { json?: boolean }) {
+export async function taskCancel(
+  service: LocalService,
+  taskId: string,
+  opts: { json?: boolean; pretty?: boolean },
+) {
   const res = await service.cancelTask(taskId);
-  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  if (opts.json) return console.log(formatJson(res, opts.pretty));
   console.log(
     `✓ Task "${res.title}" (${res.task_id}) dibatalkan (status sebelumnya: ${res.previous_status}).`,
   );
@@ -235,11 +245,11 @@ export async function taskDeps(
   service: LocalService,
   taskId: string,
   depIds: string[],
-  opts: { json?: boolean },
+  opts: { json?: boolean; pretty?: boolean },
 ) {
   const body = prepare(SetDependenciesInput, { depends_on: depIds }, ["depends_on"]);
   const res = await service.setTaskDependencies(taskId, body);
-  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  if (opts.json) return console.log(formatJson(res, opts.pretty));
   console.log(`✓ Dependensi task ${res.task_id} diperbarui (${res.depends_on.length} dependensi).`);
 }
 
@@ -251,11 +261,17 @@ const REPORT_FORMAT = [
   "  FILES: <changed paths, comma separated>",
   "  VERIFY: <command>: <real output summary, e.g. 42 passed, 0 failed>",
   "  NOTES: <=300 chars for the next task",
-  "  (blocked: ASK: <need> · BLOCKS: <task_id>)",
+  "  (blocked: ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>)",
 ];
 
 const FIXED_EXECUTION_RULE =
-  "Brief ini lengkap: langsung eksekusi; jangan jalankan catenext, jangan baca ulang AGENTS.md/CATENEXT.md, jangan push/merge/approve, jangan stash, jangan tulis secret atau code dump.";
+  "Self-contained brief: execute immediately; never run catenext, re-read AGENTS.md/CATENEXT.md, push/merge/approve, stash, or dump secrets/code.";
+
+const FIXED_EXECUTION_RULES: readonly string[] = [
+  FIXED_EXECUTION_RULE,
+  "Edit only FILES unless strictly required.",
+  "If VERIFY fails: fix within FILES (max 2 retries); else stop and reply ASK.",
+];
 
 /** Repo slice text minus the generic header and commit-convention lines; "" when nothing task-specific remains. */
 function repoSliceData(slice: string): string {
@@ -284,7 +300,7 @@ export function fitBriefPayload(
   };
   const over = () => measure({ ...work, trimmed }) > maxBytes;
   const dropConstraint = () => {
-    const i = work.constraints.findIndex((c) => c !== FIXED_EXECUTION_RULE);
+    const i = work.constraints.findIndex((c) => !FIXED_EXECUTION_RULES.includes(c));
     if (i < 0) return false;
     work.constraints.splice(i, 1);
     mark("constraints");
@@ -412,17 +428,17 @@ export async function taskBrief(
   root: string,
   config: CatenextConfig,
   taskId: string,
-  opts: { json?: boolean; maxBytes?: number; delta?: boolean } = {},
+  opts: { json?: boolean; pretty?: boolean; maxBytes?: number; delta?: boolean } = {},
 ): Promise<void> {
   if (!IdSchema.safeParse(taskId).success) {
-    throw new PlanningInputError("task_id harus UUID yang valid.");
+    throw new PlanningInputError("task_id must be a valid UUID.");
   }
 
   const store = new LocalStore(stateFilePath(root, config));
   const payload = await store.read(config.project_id, (project, db): TaskBriefOutput => {
     const task = project.tasks.find((t) => t.id === taskId);
     if (!task) {
-      throw new LocalServiceError("not_found", `Task ${taskId} tidak ditemukan di proyek ini.`);
+      throw new LocalServiceError("not_found", `Task ${taskId} not found in this project.`);
     }
 
     const tasksMap = new Map(project.tasks.map((t) => [t.id, t]));
@@ -447,9 +463,9 @@ export async function taskBrief(
     let graphNote: string | undefined;
 
     if (!graphIndexed) {
-      graphNote = "Graf belum diindeks. Jalankan `catenext index`.";
+      graphNote = "Graph not indexed. Run `catenext index`.";
     } else if (seedFiles.length === 0) {
-      graphNote = "Tidak ada seed file; gunakan `catenext graph search <symbol>`.";
+      graphNote = "No seed files; use `catenext graph search <symbol>`.";
     } else {
       graphSlice = queryClaimGraphSlice(db, config.project_id, seedFiles, graphRootDirs).map(
         (file) => ({
@@ -508,20 +524,18 @@ export async function taskBrief(
         `Repo slice: ${scrubText(sliceData)}${convention ? `; Commit convention: ${scrubText(convention)}` : ""}`,
       );
     }
-    constraints.push(FIXED_EXECUTION_RULE);
+    constraints.push(...FIXED_EXECUTION_RULES);
 
     const actor = { alias: task.persona ?? "", role: persona?.role ?? task.role ?? "" };
     const readOnly = isReadVerifyPersona(actor);
     const doneWhen: string[] = [];
-    if (verifyCmd) doneWhen.push(`Verifikasi lulus: ${verifyCmd}`);
+    if (verifyCmd) doneWhen.push("VERIFY passes");
     doneWhen.push(
       readOnly
-        ? "Tanpa edit file; laporkan temuan dengan bukti (path:line)."
-        : "Commit terfokus (conventional) di branch aktif; hanya file dalam FILES kecuali benar-benar perlu.",
+        ? "No file edits; report findings with path:line evidence."
+        : "Focused conventional commit on active branch.",
     );
-    doneWhen.push(
-      "Balas orchestrator persis dalam format REPORT di bawah; bila terhambat, satu baris ASK lalu berhenti.",
-    );
+    doneWhen.push("Reply with REPORT below; if blocked, reply ASK and stop.");
 
     const raw: TaskBriefOutput = {
       task_id: task.id,
@@ -569,11 +583,11 @@ export async function taskBrief(
   if (opts.delta) {
     if (!payload.goal.feedback) {
       throw new PlanningInputError(
-        "Task ini belum punya feedback revisi; --delta tidak berlaku. Gunakan `catenext task brief <id>` (brief penuh).",
+        "No revision feedback for this task; --delta does not apply. Run `catenext task brief <id>` for the full brief.",
       );
     }
     const delta = buildDeltaPayload(payload);
-    if (opts.json) console.log(JSON.stringify(delta, null, 2));
+    if (opts.json) console.log(formatJson(delta, opts.pretty));
     else console.log(renderDeltaLines(delta).join("\n"));
     return;
   }
@@ -582,8 +596,8 @@ export async function taskBrief(
 
   if (opts.json) {
     const measureJson = (p: TaskBriefOutput) =>
-      Buffer.byteLength(JSON.stringify(p, null, 2), "utf8");
-    console.log(JSON.stringify(fitBriefPayload(payload, measureJson, opts.maxBytes), null, 2));
+      Buffer.byteLength(formatJson(p, opts.pretty), "utf8");
+    console.log(formatJson(fitBriefPayload(payload, measureJson, opts.maxBytes), opts.pretty));
     return;
   }
 
@@ -598,9 +612,8 @@ export async function taskBrief(
 function renderBriefLines(payload: TaskBriefOutput): string[] {
   const lines: string[] = [];
   const actorTag = payload.persona ? `@${payload.persona}` : (payload.role ?? "unassigned");
-  lines.push(
-    `TASK_ID: ${payload.task_id} (${payload.status}, ${actorTag}, repo=${payload.target_repo ?? "-"})`,
-  );
+  const meta = [payload.status, actorTag, payload.target_repo].filter(Boolean).join(", ");
+  lines.push(`TASK_ID: ${payload.task_id} (${meta})`);
   if (payload.workdir) lines.push(`WORKDIR: ${payload.workdir}`);
 
   lines.push(`GOAL: ${payload.goal.title}`);
@@ -665,7 +678,7 @@ function renderBriefLines(payload: TaskBriefOutput): string[] {
 
   lines.push(`VERIFY: ${payload.verify ?? "(none specified)"}`);
 
-  lines.push("CONSTRAINTS:");
+  lines.push("RULES:");
   for (const c of payload.constraints) lines.push(`  - ${c}`);
 
   lines.push("DONE WHEN:");

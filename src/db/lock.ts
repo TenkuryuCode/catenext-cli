@@ -1,14 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, type Stats } from "node:fs";
-import { link, lstat, mkdtemp, readFile, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Win32Exec, win32PowerShellPath } from "../commands/approval-host.js";
 import { LocalServiceError } from "../core/errors.js";
-import { renameWithRetry, rmWithRetry, unlinkWithRetry, withFsRetry } from "../core/fs-retry.js";
+import { rmWithRetry, unlinkWithRetry, withFsRetry } from "../core/fs-retry.js";
 import { toPosix } from "../core/paths.js";
 import { dbHasProjects, getSchemaVersion, legacyStateJsonPath } from "./migrate.js";
 import { openDatabaseAt } from "./open.js";
@@ -398,6 +398,48 @@ async function tryCreateLockFile(lockPath: string, payload: string): Promise<boo
   }
 }
 
+async function tryAcquireRecoveryLock(
+  recoveryLockPath: string,
+  staleLockMs: number,
+  processInfo: ProcessInfoFn,
+): Promise<LockMetadata | null> {
+  const info = currentProcInfo(processInfo);
+  const meta: LockMetadata = {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    ...(info.start ? { procStart: info.start } : {}),
+    ...(info.cmd ? { procCmd: info.cmd } : {}),
+  };
+  const payload = JSON.stringify(meta);
+  if (await tryCreateLockFile(recoveryLockPath, payload)) return meta;
+  let st: Stats;
+  try {
+    st = await withFsRetry(() => lstat(recoveryLockPath));
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) {
+      return (await tryCreateLockFile(recoveryLockPath, payload)) ? meta : null;
+    }
+    return null;
+  }
+  if (!st.isFile() || st.nlink !== 1) return null;
+  let raw: string;
+  try {
+    raw = await withFsRetry(() => readFile(recoveryLockPath, "utf8"));
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) {
+      return (await tryCreateLockFile(recoveryLockPath, payload)) ? meta : null;
+    }
+    return null;
+  }
+  if (!isLockContentStale(raw, st.mtimeMs, staleLockMs, processInfo)) return null;
+  try {
+    await unlinkWithRetry(recoveryLockPath);
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) return null;
+  }
+  return (await tryCreateLockFile(recoveryLockPath, payload)) ? meta : null;
+}
+
 async function tryRecoverStaleLock(
   lockPath: string,
   staleLockMs: number,
@@ -444,33 +486,46 @@ async function tryRecoverStaleLock(
 
   if (!isLockContentStale(raw, st.mtimeMs, staleLockMs, processInfo)) return false;
 
-  const reapPath = `${lockPath}.reap.${process.pid}.${randomUUID()}`;
-  try {
-    await renameWithRetry(lockPath, reapPath);
-  } catch (error) {
-    if (hasCode(error, "ENOENT")) return true;
-    throw error;
-  }
+  const recoveryLockPath = `${lockPath}.recover`;
+  const recoveryOwner = await tryAcquireRecoveryLock(recoveryLockPath, staleLockMs, processInfo);
+  if (!recoveryOwner) return false;
 
   try {
-    const reapedRaw = await readFile(reapPath, "utf8");
-    const reapedStat = await lstat(reapPath);
-    if (isLockContentStale(reapedRaw, reapedStat.mtimeMs, staleLockMs, processInfo)) {
-      await rmWithRetry(reapPath, { force: true });
-      return true;
-    }
-    // Another process replaced the stale lock with a live one right before rename: restore it.
+    let currentSt: Stats;
     try {
-      await link(reapPath, lockPath);
-    } catch {
-      /* ignore if another process already recreated lockPath */
+      currentSt = await withFsRetry(() => lstat(lockPath));
+    } catch (error) {
+      if (hasCode(error, "ENOENT")) return true;
+      throw error;
     }
-    await rmWithRetry(reapPath, { force: true });
-    return false;
-  } catch (error) {
-    await rmWithRetry(reapPath, { force: true });
-    if (hasCode(error, "ENOENT")) return true;
-    throw error;
+    if (currentSt.isSymbolicLink() || !currentSt.isFile() || currentSt.nlink !== 1) {
+      throw new LocalServiceError(
+        "invalid_state_file",
+        "Use a regular lock file, not a symlink or hardlink.",
+      );
+    }
+    if (currentSt.dev !== st.dev || currentSt.ino !== st.ino) {
+      return false;
+    }
+    let currentRaw: string;
+    try {
+      currentRaw = await withFsRetry(() => readFile(lockPath, "utf8"));
+    } catch (error) {
+      if (hasCode(error, "ENOENT")) return true;
+      throw error;
+    }
+    if (currentRaw !== raw) return false;
+    if (!isLockContentStale(currentRaw, currentSt.mtimeMs, staleLockMs, processInfo)) {
+      return false;
+    }
+    try {
+      await unlinkWithRetry(lockPath);
+    } catch (error) {
+      if (!hasCode(error, "ENOENT")) throw error;
+    }
+    return true;
+  } finally {
+    await releaseLock(recoveryLockPath, recoveryOwner);
   }
 }
 
@@ -577,7 +632,11 @@ export function runSqlTransaction(db: DatabaseSync, run: () => void): void {
     run();
     db.exec("COMMIT");
   } catch (error) {
-    db.exec("ROLLBACK");
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      /* ignore rollback failure so the original error propagates */
+    }
     throw error;
   }
 }

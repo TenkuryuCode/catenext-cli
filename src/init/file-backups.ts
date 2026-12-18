@@ -1,8 +1,20 @@
 import { createHash } from "node:crypto";
-import { constants, copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import {
+  constants,
+  copyFile,
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { ConfigError, isMissingFile } from "../core/config.js";
 import { rmWithRetry } from "../core/fs-retry.js";
+import { isWithinRoot } from "../workspace/index.js";
 
 /**
  * Pre-write snapshots of project files that `sync`/`init`/`remove` overwrite or delete.
@@ -125,6 +137,72 @@ export async function hasBackup(root: string, id: string): Promise<boolean> {
   }
 }
 
+function isSafeBackupRelPath(filePath: unknown): filePath is string {
+  if (typeof filePath !== "string" || filePath.length === 0) return false;
+  if (filePath.includes("\0") || filePath.includes("\\")) return false;
+  if (isAbsolute(filePath) || posix.isAbsolute(filePath) || win32.isAbsolute(filePath)) {
+    return false;
+  }
+  return filePath.split("/").every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
+async function assertNoSymlinkDir(
+  dirPath: string,
+  realParent: string,
+  id: string,
+): Promise<string> {
+  const st = await lstat(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new ConfigError(`Backup ${id} memuat symlink atau direktori tidak valid.`);
+  }
+  const real = await realpath(dirPath);
+  if (!isWithinRoot(realParent, real)) {
+    throw new ConfigError(`Backup ${id} keluar dari direktori backup.`);
+  }
+  return real;
+}
+
+async function readRegularFileNoFollow(
+  filePath: string,
+  realParent: string,
+  id: string,
+): Promise<Buffer> {
+  const st = await lstat(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new ConfigError(`Backup ${id} memuat symlink atau file tidak valid.`);
+  }
+  const real = await realpath(filePath);
+  if (!isWithinRoot(realParent, real)) {
+    throw new ConfigError(`Backup ${id} keluar dari direktori backup.`);
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, flags);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ELOOP") {
+      throw new ConfigError(`Backup ${id} memuat symlink tidak diizinkan.`);
+    }
+    throw error;
+  }
+  try {
+    const fstat = await handle.stat();
+    if (!fstat.isFile()) {
+      throw new ConfigError(`Backup ${id} memuat file tidak valid.`);
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function throwMissingBackup(root: string, id: string): Promise<never> {
+  const known = await listBackups(root);
+  throw new ConfigError(
+    `Backup ${id} tidak ditemukan di ${BACKUPS_DIR}.${known.length ? ` Tersedia: ${known.slice(0, 10).join(", ")}` : ""}`,
+  );
+}
+
 /**
  * Read a backup and verify every copy against its recorded hash. Returns the exact
  * original contents keyed by repo-relative path.
@@ -134,16 +212,26 @@ export async function loadBackup(
   id: string,
 ): Promise<{ manifest: BackupManifest; contents: Map<string, Buffer> }> {
   if (!BACKUP_ID_RE.test(id)) throw new ConfigError(`ID backup tidak valid: ${id}`);
-  if (!(await hasBackup(root, id))) {
-    const known = await listBackups(root);
-    throw new ConfigError(
-      `Backup ${id} tidak ditemukan di ${BACKUPS_DIR}.${known.length ? ` Tersedia: ${known.slice(0, 10).join(", ")}` : ""}`,
-    );
+  const base = backupRoot(root);
+  const dir = resolve(base, id);
+  const manifestPath = resolve(dir, MANIFEST);
+  let realDir: string;
+  let rawManifest: Buffer;
+  try {
+    const baseStat = await lstat(base);
+    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+      throw new ConfigError(`Direktori backup ${BACKUPS_DIR} tidak valid.`);
+    }
+    const realBase = await realpath(base);
+    realDir = await assertNoSymlinkDir(dir, realBase, id);
+    rawManifest = await readRegularFileNoFollow(manifestPath, realDir, id);
+  } catch (error) {
+    if (isMissingFile(error)) await throwMissingBackup(root, id);
+    throw error;
   }
-  const dir = join(backupRoot(root), id);
   let manifest: BackupManifest;
   try {
-    manifest = JSON.parse(await readFile(join(dir, MANIFEST), "utf8")) as BackupManifest;
+    manifest = JSON.parse(rawManifest.toString("utf8")) as BackupManifest;
   } catch {
     throw new ConfigError(`Manifest backup ${id} rusak.`);
   }
@@ -151,11 +239,25 @@ export async function loadBackup(
     throw new ConfigError(`Manifest backup ${id} tidak dikenali.`);
   }
   const contents = new Map<string, Buffer>();
+  if (manifest.files.length === 0) return { manifest, contents };
+  const filesDir = resolve(dir, FILES_DIR);
+  let realFilesDir: string | null = null;
   for (const { path, sha256: expected } of manifest.files) {
-    if (typeof path !== "string" || path.split("/").includes("..")) {
+    if (!isSafeBackupRelPath(path)) {
       throw new ConfigError(`Manifest backup ${id} memuat path tidak valid: ${String(path)}`);
     }
-    const data = await readFile(join(dir, FILES_DIR, path));
+    if (realFilesDir === null) {
+      realFilesDir = await assertNoSymlinkDir(filesDir, realDir, id);
+    }
+    const segments = path.split("/");
+    let cur = filesDir;
+    let curReal = realFilesDir;
+    for (const seg of segments.slice(0, -1)) {
+      cur = resolve(cur, seg);
+      curReal = await assertNoSymlinkDir(cur, curReal, id);
+    }
+    const targetPath = resolve(cur, segments[segments.length - 1] as string);
+    const data = await readRegularFileNoFollow(targetPath, curReal, id);
     if (sha256(data) !== expected) {
       throw new ConfigError(`Salinan ${path} di backup ${id} tidak cocok dengan hash manifest.`);
     }

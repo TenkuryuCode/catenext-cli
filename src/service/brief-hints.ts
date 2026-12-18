@@ -3,6 +3,7 @@ import { BRIEF_LIMITS, briefText } from "@catenext/shared";
 import { generatorVersion } from "../agents/subagents.js";
 import { scrubText } from "../core/scrubber.js";
 import { checkGraphFreshness } from "../db/graph-index.js";
+import { LocalStore } from "../db/store.js";
 import {
   isAutoReindexDisabled,
   reindexStaleGraph,
@@ -18,15 +19,23 @@ import type { ServiceContext, SessionBriefHintSnapshot } from "./types.js";
  * only hinting. Skipped (null) when disabled, when another writer holds the state lock, or on any
  * failure: the caller then falls back to the stale hint.
  */
+/** Short lock timeout for best-effort auto-reindex paths so callers fall back quickly. */
+export const AUTO_REINDEX_LOCK_TIMEOUT_MS = 150;
+
 export async function autoReindexStaleGraph(
-  ctx: Pick<ServiceContext, "config" | "store" | "stateFile">,
+  ctx: Pick<ServiceContext, "config" | "store" | "stateFile"> &
+    Partial<Pick<ServiceContext, "capabilities">>,
   graphRoots: GraphRootDirs,
   freshness: GraphFreshnessResult,
 ): Promise<StaleGraphReindexOutcome | null> {
-  if (isAutoReindexDisabled()) return null;
+  if (isAutoReindexDisabled() || ctx.capabilities?.readOnly) return null;
   try {
     if (!ctx.stateFile || existsSync(`${ctx.stateFile}.lock`)) return null;
-    return await ctx.store.writeRaw((db) =>
+    const store = new LocalStore(ctx.stateFile, {
+      lockTimeoutMs: AUTO_REINDEX_LOCK_TIMEOUT_MS,
+      readOnly: Boolean(ctx.capabilities?.readOnly),
+    });
+    return await store.writeRaw((db) =>
       reindexStaleGraph(db, ctx.config.project_id, graphRoots, freshness),
     );
   } catch {

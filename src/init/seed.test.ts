@@ -10,6 +10,7 @@ import { buildRepoLayoutPlan } from "../workspace/layout.js";
 import {
   applyProjectSeed,
   customPersonaAliases,
+  ensureScribePersona,
   generateStackPersonas,
   personasForSeed,
   recommendPersonaAliases,
@@ -32,33 +33,67 @@ function emptyProject(): LocalProject {
 }
 
 describe("recommendPersonaAliases", () => {
-  it("picks fe+be+reviewer for full-stack web", () => {
-    expect(recommendPersonaAliases(["node", "react", "hono"])).toEqual(["be", "fe", "reviewer"]);
+  it("picks fe+be+reviewer+scribe for full-stack web", () => {
+    expect(recommendPersonaAliases(["node", "react", "hono"])).toEqual([
+      "be",
+      "fe",
+      "reviewer",
+      "scribe",
+    ]);
   });
 
-  it("picks fe+reviewer for frontend-only", () => {
-    expect(recommendPersonaAliases(["node", "react", "nextjs"])).toEqual(["fe", "reviewer"]);
+  it("picks fe+reviewer+scribe for frontend-only", () => {
+    expect(recommendPersonaAliases(["node", "react", "nextjs"])).toEqual([
+      "fe",
+      "reviewer",
+      "scribe",
+    ]);
   });
 
-  it("picks be+reviewer for API-only", () => {
-    expect(recommendPersonaAliases(["go"])).toEqual(["be", "reviewer"]);
+  it("picks be+reviewer+scribe for API-only", () => {
+    expect(recommendPersonaAliases(["go"])).toEqual(["be", "reviewer", "scribe"]);
   });
 
-  it("includes android when detected", () => {
-    expect(recommendPersonaAliases(["android", "kotlin"])).toEqual(["android", "reviewer"]);
+  it("includes android and scribe when detected", () => {
+    expect(recommendPersonaAliases(["android", "kotlin"])).toEqual([
+      "android",
+      "reviewer",
+      "scribe",
+    ]);
   });
 
-  it("falls back to be+fe+reviewer when stack is empty", () => {
-    expect(recommendPersonaAliases([])).toEqual(["be", "fe", "reviewer"]);
+  it("falls back to be+fe+reviewer+scribe when stack is empty", () => {
+    expect(recommendPersonaAliases([])).toEqual(["be", "fe", "reviewer", "scribe"]);
   });
 });
 
 describe("personasForSeed", () => {
-  it("matched excludes tester/security/scribe by default", () => {
-    const aliases = personasForSeed("matched", ["react", "hono"]).map((p) => p.alias);
-    expect(aliases).toEqual(["be", "fe", "reviewer"]);
+  it("matched excludes tester/security and always includes scribe", () => {
+    const personas = personasForSeed("matched", ["react", "hono"]);
+    const aliases = personas.map((p) => p.alias);
+    expect(aliases).toEqual(["be", "fe", "reviewer", "scribe"]);
     expect(aliases).not.toContain("tester");
-    expect(aliases).not.toContain("scribe");
+    expect(aliases).not.toContain("security");
+    const scribe = personas.find((p) => p.alias === "scribe");
+    expect(scribe?.role).toBe("docs");
+    const rules = scribe?.rules.join("\n") ?? "";
+    expect(rules).toContain("sync-board");
+    expect(rules).toContain("blueprint");
+    expect(rules).toContain("docs_index");
+    expect(rules).toContain("CHANGELOG.md");
+    expect(rules).not.toMatch(/save_document/i);
+    expect(rules).toContain("orchestrator applies them");
+    expect(rules).toContain("No `catenext`/MCP calls");
+  });
+
+  it("minimal includes scribe and none returns empty", () => {
+    expect(personasForSeed("minimal").map((p) => p.alias)).toEqual([
+      "be",
+      "fe",
+      "reviewer",
+      "scribe",
+    ]);
+    expect(personasForSeed("none")).toEqual([]);
   });
 
   it("all seeds the full catalog", () => {
@@ -87,7 +122,7 @@ describe("reconfigurePersonaAdditions", () => {
     const aliases = reconfigurePersonaAdditions("matched", ["go"], [{ alias: "be" }]).map(
       (p) => p.alias,
     );
-    expect(aliases).toEqual(["reviewer"]);
+    expect(aliases).toEqual(["reviewer", "scribe"]);
   });
 
   it("explicit all still merges missing catalog personas without duplicates", () => {
@@ -107,10 +142,20 @@ describe("applyProjectSeed", () => {
   it("defaults to matched seed and documents the aliases", () => {
     const project = emptyProject();
     applyProjectSeed(project, { stack: ["nextjs", "react"] });
-    expect(project.personas.map((p) => p.alias)).toEqual(["fe", "reviewer"]);
+    expect(project.personas.map((p) => p.alias)).toEqual(["fe", "reviewer", "scribe"]);
     expect(project.documents.find((d) => d.slug === "blueprint")?.content).toContain(
-      "fe, reviewer",
+      "fe, reviewer, scribe",
     );
+  });
+
+  it("adds missing scribe persona on existing projects unless personaSeed is none", () => {
+    const project = emptyProject();
+    project.personas = [{ alias: "be", role: "backend", repos: [], rules: [] }];
+    applyProjectSeed(project, { personaSeed: "none" });
+    expect(project.personas.map((p) => p.alias)).toEqual(["be"]);
+    applyProjectSeed(project, { personaSeed: "matched" });
+    expect(project.personas.map((p) => p.alias)).toEqual(["be", "scribe"]);
+    expect(ensureScribePersona(project.personas)).toBe(false);
   });
 });
 
@@ -123,28 +168,58 @@ describe("DEFAULT_SKILLS & ensureDefaultSkills", () => {
     }
   });
 
-  it("includes all 4 default skills and writes missing ones without overwriting existing", async () => {
-    expect(DEFAULT_SKILLS.map((s) => s.name)).toEqual([
+  it("includes all 6 default skills and writes missing ones without overwriting existing", async () => {
+    const expectedNames = [
       "docs-hygiene",
       "safe-edit-impact",
       "human-approval-flow",
       "board-tidy",
-    ]);
+      "orchestrator-playbook",
+      "config-reference",
+    ];
+    expect(DEFAULT_SKILLS.map((s) => s.name)).toEqual(expectedNames);
 
     const root = await mkdtemp(join(tmpdir(), "catenext-skills-"));
     dirs.push(root);
 
     const created = await ensureDefaultSkills(root, new Date("2026-01-01T00:00:00.000Z"));
-    expect(created).toEqual([
-      "docs-hygiene",
-      "safe-edit-impact",
-      "human-approval-flow",
-      "board-tidy",
-    ]);
+    expect(created).toEqual(expectedNames);
 
     const boardTidyContent = await readFile(join(root, ".catenext/skills/board-tidy.md"), "utf8");
     expect(boardTidyContent).toContain("epic_summary_fts");
     expect(boardTidyContent).toContain("human approval");
+
+    const playbookContent = await readFile(
+      join(root, ".catenext/skills/orchestrator-playbook.md"),
+      "utf8",
+    );
+    expect(playbookContent).toContain("Direct-edit vs Epic");
+    expect(playbookContent).toContain("NOTES <= 240");
+    expect(playbookContent).toContain("sync-board");
+    expect(playbookContent).not.toMatch(/catenext approve|\blease\b|\bisolation\b/i);
+
+    const configRefContent = await readFile(
+      join(root, ".catenext/skills/config-reference.md"),
+      "utf8",
+    );
+    for (const key of [
+      "schema_version",
+      "locale",
+      "work_style",
+      "approval.mode",
+      "platforms",
+      "persona_seed",
+      "stack",
+      "commands",
+      "folder_map",
+      "conventions",
+      "docs_index",
+      ".env.example",
+      "init-answers.yaml",
+    ]) {
+      expect(configRefContent).toContain(key);
+    }
+    expect(configRefContent).not.toMatch(/catenext approve|\blease\b|\bisolation\b/i);
 
     const quickStartPath = join(root, ".catenext/skills/docs-hygiene.md");
     expect(await readFile(quickStartPath, "utf8")).toContain("docs-hygiene");

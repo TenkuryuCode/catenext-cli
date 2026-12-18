@@ -123,8 +123,9 @@ describe("registry tool MCP", () => {
     ).toBe(true);
   });
 
-  it("search_context defaults to document/skill/task/epic_summary and allows code source", () => {
+  it("search_context defaults to code/document/skill/task/epic_summary", () => {
     expect(SearchContextInput.parse({ query: "auth" }).sources).toEqual([
+      "code",
       "document",
       "skill",
       "task",
@@ -503,7 +504,7 @@ describe("registry tool MCP", () => {
         ref: "t1",
         title: "Bad",
         prompt_instruction: "Too many files",
-        scope_files: Array.from({ length: 21 }, (_, i) => `f${i}.ts`),
+        scope_files: Array.from({ length: 31 }, (_, i) => `f${i}.ts`),
       }).success,
     ).toBe(false);
     expect(

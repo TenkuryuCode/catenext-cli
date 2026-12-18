@@ -19,6 +19,9 @@ export const CODE_EXT = new Set([
   ".svelte",
 ]);
 
+export const DOC_EXT = new Set([".md", ".mdx"]);
+export const INDEXABLE_EXT = new Set([...CODE_EXT, ...DOC_EXT]);
+
 export const TS_JS_EXT = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 export const SFC_EXT = new Set([".vue", ".svelte"]);
 

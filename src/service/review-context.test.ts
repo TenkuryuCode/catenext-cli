@@ -119,13 +119,13 @@ describe("LocalService reviews and context", () => {
       });
       const { hits } = await restarted.callTool("search_context", { query: "quota" });
       expect(hits.map(({ source }) => source).sort()).toEqual(["document", "skill", "task"]);
-      expect(
-        await restarted.callTool("search_context", {
-          query: "quota",
-          sources: ["skill"],
-          limit: 1,
-        }),
-      ).toMatchObject({ hits: [{ ref: "be:limits" }], reranked: false });
+      const skillSearch = await restarted.callTool("search_context", {
+        query: "quota",
+        sources: ["skill"],
+        limit: 1,
+      });
+      expect(skillSearch).toMatchObject({ hits: [{ ref: "be:limits" }] });
+      expect(skillSearch.reranked).toBeUndefined();
       expect(await restarted.callTool("get_project_context", {})).toMatchObject({
         project: { name: "Offline" },
         documents: [{ slug: doc.slug, version: 2 }],
@@ -312,7 +312,7 @@ describe("LocalService reviews and context", () => {
           sources: ["code"],
           limit: 5,
         });
-        expect(codeSearch.degraded).toBe(false);
+        expect(codeSearch.degraded).toBeUndefined();
         expect(codeSearch.hits.map((h) => h.ref).sort()).toEqual([
           "@web-app/pages/billing.tsx",
           "src/billing.ts",

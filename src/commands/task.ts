@@ -76,7 +76,7 @@ export function registerTaskCommands(program: Command) {
     .option("--role <role>", "New role")
     .option("--repo <name>", "New target repo")
     .option("--clear-stale", "Clear stale flag (is_stale=false)")
-    .option("--scope-files <paths...>", "Replace scope_files list (max 20 paths)")
+    .option("--scope-files <paths...>", "Replace scope_files list (max 30 paths)")
     .option("--clear-scope-files", "Clear scope_files (incompatible with --scope-files)")
     .option("--verify <cmd>", "Replace verify_command (1-300 chars)")
     .option("--clear-verify", "Clear verify_command (incompatible with --verify)")

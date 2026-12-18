@@ -226,6 +226,8 @@ describe("antigravity frontmatter", () => {
   it("emits mainAgent: true, subagent: false, default orchestrator tools, and inheritMcp: true for orchestrator unless overridden by globalConfig", () => {
     expect(ANTIGRAVITY_ORCHESTRATOR_TOOLS).toEqual([
       "read_file",
+      "edit_file",
+      "write_file",
       "run_command",
       "invoke_subagent",
       "define_subagent",
@@ -250,7 +252,7 @@ describe("antigravity frontmatter", () => {
       "model: inherit",
       "subagent: false",
       "mainAgent: true",
-      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
+      "tools: [read_file, edit_file, write_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
       "---",
     ]);
 
@@ -288,7 +290,7 @@ describe("antigravity frontmatter", () => {
       },
     );
     expect(restrictedDefault).toContain(
-      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task]",
+      "tools: [read_file, edit_file, write_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task]",
     );
     expect(restrictedDefault).not.toContain("disallowedTools:");
 

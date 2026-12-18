@@ -42,7 +42,12 @@ describe("blok AGENTS.md", () => {
     const block = upsertAgentsBlock(null);
     expect(block).toContain("**orchestrator**");
     expect(block).toContain("CATENEXT.md");
-    expect(block).toContain("then this file in full, before any reply or tool call");
+    expect(block).toContain(
+      "then this file in full (if not already auto-loaded), before any reply or tool call",
+    );
+    expect(block).toContain("search_context");
+    expect(block).toContain("catenext search");
+    expect(block).toContain("get_document('sync-board')");
     expect(block).toContain("pending_approvals");
     expect(block).toContain("session_brief");
     expect(block).toContain("catenext revise");
@@ -74,9 +79,11 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("2) revise");
     expect(block).toContain("3) next");
     expect(block).toContain(
-      "`catenext task approve <id> --if-snapshot <approval_snapshot> --json` for a draft or `catenext review approve <id> --if-snapshot <approval_snapshot> --json` for a handoff",
+      "`catenext task approve <id> --if-snapshot <approval_snapshot> --json` (draft) or `catenext review approve <id> --if-snapshot <approval_snapshot> --json` (handoff)",
     );
-    expect(block).toContain("these fixed names, the validated task UUID");
+    expect(block).toContain(
+      "using validated UUID and original 64-character lowercase hex snapshot",
+    );
     expect(block).not.toContain("human-terminal queue");
     expect(block).not.toContain("approve --watch");
     expect(block).not.toContain("--bell");
@@ -86,14 +93,12 @@ describe("blok AGENTS.md", () => {
     expect(block).toContain("`snapshot_changed`");
     expect(block).not.toContain("click Allow");
     expect(block).not.toContain("Execute that command via Bash");
-    expect(block).toContain("If a snapshot or status changed, stop and present a fresh decision.");
+    expect(block).toContain("if changed, stop and present a fresh decision.");
     expect(block).toContain("catenext board --task <id> --json");
     expect(block).toContain("MCP never approves");
-    expect(block).toContain("PR review is a recommendation only");
+    expect(block).toContain("PR review is advisory");
     expect(block).toContain("Merge, push, tag, and publish need a separate explicit human request");
-    expect(block).toContain(
-      "task approval never authorizes any PR, push, merge, tag, or publication",
-    );
+    expect(block).toContain("task approval never authorizes them.");
     expect(block).not.toContain("human_tty_required");
   });
 

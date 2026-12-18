@@ -772,7 +772,12 @@ describe("folder_map owner validation", () => {
 
   it("expects the catalog seed only when the project has no personas yet", () => {
     const seed = { persona_seed: "minimal" as const, stack: [] };
-    expect(expectedPersonas([], seed).map((p) => p.alias)).toEqual(["be", "fe", "reviewer"]);
+    expect(expectedPersonas([], seed).map((p) => p.alias)).toEqual([
+      "be",
+      "fe",
+      "reviewer",
+      "scribe",
+    ]);
     expect(expectedPersonas(FLEET, seed).map((p) => p.alias)).toEqual(FLEET.map((p) => p.alias));
   });
 

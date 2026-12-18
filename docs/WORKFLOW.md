@@ -12,7 +12,7 @@ Think of building a feature like renovating a house:
 | --- | --- | --- |
 | **You** | **Owner** | Ask for features, approve plans and results, and decide when code lands on `main`. |
 | **Orchestrator** | **Project manager** | Your main AI assistant in chat. Splits goals into tasks, briefs the specialists, and reports to you. It is the only agent that talks to Catenext. |
-| **Persona / subagent** | **Specialist contractor** | A focused AI role such as `be` (backend), `fe` (frontend), `tester`, or `reviewer`. It does one task from one brief and reports back. |
+| **Persona / subagent** | **Specialist contractor** | A focused AI role such as `be` (backend), `fe` (frontend), `tester`, `reviewer`, or `scribe` (docs, read-only). It does one task from one brief and reports back. |
 | **Catenext** | **Site office** | The local task board, rulebook, and code map the orchestrator works from (`.catenext/catenext.sqlite`). |
 
 **Golden rule:** no plan starts and no task finishes without your explicit approval.
@@ -34,7 +34,7 @@ catenext start   # runs init, sync, index, doctor, verify in one flow
 (`catenext init` alone runs only the setup wizard.) The wizard asks for:
 
 1. **Chat language** (for example `en`, `id`, `pt-BR`). Agents answer you in this language; their internal rules stay in English for reliability.
-2. **Work style**: `balanced`, `fast`, or `careful`.
+2. **Work style**: `lean`, `balanced`, or `thorough`.
 3. **Your AI app(s)**: `claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `vscode`.
 4. **Persona team** that fits your repository's stack and layout.
 5. **Repo facts.** For an existing repo, Catenext suggests the detected stack, commands, and folder ownership; type `use`, `skip`, or edit them. It **never runs project commands during setup**. For a new, empty project it can interview you about requirements, suggest stacks with trade-offs, record the choice as an ADR, and plan a starting skeleton (web, browser extension, or Android APK presets).
@@ -111,6 +111,8 @@ Talk to the orchestrator normally:
 
 #### Step 2: approve the plan (`DRAFT → TODO`)
 
+For small, isolated edits (`<= 2 files, <= ~50 lines`, or trivial mechanical edits up to `3–4 files`), the orchestrator can apply the change directly instead of creating an epic. For ambiguous or risky work, it discusses 2–3 options and trade-offs with one recommendation before drafting tasks.
+
 The orchestrator does not start editing code. It first checks the code map to find the files involved, then creates an epic with `DRAFT` tasks. Each task lists its files, the checks to run, its persona, and what it depends on. For a new app it may also save a multi-epic roadmap. Then it shows one card at a time:
 
 ```text
@@ -147,7 +149,7 @@ The recorded task shows the commit, the changed files (read from Git), and the r
 
 #### Steps 5 and 6: you decide how it lands
 
-Replying `1` on `NEEDS_REVIEW` marks the task `DONE` and unlocks tasks that depend on it. The orchestrator then asks how to land the work:
+Replying `1` on `NEEDS_REVIEW` marks the task `DONE`, unlocks tasks that depend on it, and automatically refreshes a stale code graph (best-effort, respecting `CATENEXT_NO_AUTO_REINDEX`). When the final task of an epic completes, Catenext also reports `epic_completed` and next steps (update `sync-board`, ask `@scribe` to check `CHANGELOG.md`, and start a fresh chat session). The orchestrator then asks how to land the work:
 
 - **open a pull request**,
 - **merge**,
@@ -174,14 +176,14 @@ Catenext creates no worktrees, branches, or locks. Your AI app decides where eac
 - **One brief per task.** Everything the specialist needs arrives in one message. `--max-bytes` (default 3000) keeps it small: when space runs out, the least important parts (extra rules, then contracts, then graph hints) are shortened first, and the goal, files, verify command, and safety rules are never cut.
 - **Short revisions.** `catenext task brief <id> --delta` sends only what changed.
 - **Read one symbol, not one file.** The orchestrator uses `read_symbol` to read a single function or class instead of a whole file.
-- **Fresh code map.** Graph queries re-index small changes automatically; `catenext index --install-hooks` keeps it fresh after every commit, checkout, and merge.
-- **Small tasks.** Set `overrides.max_scope_files` (1–20, or `null`) in `.catenext/config.yaml` to keep tasks focused, and start a fresh chat for each new epic.
+- **Fresh code & docs map.** `catenext index` covers both code and Markdown (`.md`/`.mdx` headings and links). Graph queries re-index small changes automatically, approvals auto-reindex stale graphs after `DONE`, and `catenext index --install-hooks` keeps it fresh after every commit, checkout, and merge.
+- **Small tasks & session rotation.** Set `overrides.max_scope_files` (1–30, or `null`; <= 12–15 recommended) in `.catenext/config.yaml` to keep tasks focused, and start a fresh chat after each finished epic, major context shift, or version-upgrade `sync`.
 - **Section-level documents.** Working documents such as `sync-board` and `blueprint` can be updated or archived one Markdown section at a time.
 
 ### Watching progress
 
 - `catenext board --status todo,needs_review --watch` shows the board live in your terminal.
-- `catenext ui` opens a read-only local dashboard in your browser.
+- `catenext ui` opens a loopback-only local dashboard (`127.0.0.1`) in your browser with the board, approval actions, and a **Settings & Health** tab.
 - `catenext explain <topic>` explains any error code or term.
 - `catenext doctor` checks layer boundaries, file sizes, and folder ownership against your personas (`--deep` also checks other MCP servers and Git hooks).
 
@@ -217,7 +219,7 @@ No. Your database (`.catenext/catenext.sqlite`) is kept. Back it up first, then 
 Right after setup, and whenever you change `.catenext/init-answers.yaml` (commands, folder ownership, or the docs list), to confirm the saved repo context still matches the repository.
 
 **6. A specialist asked a question instead of finishing. What now?**
-That is an `ASK`. The orchestrator marks the task blocked and passes the question to you. Answer it, and the task continues with `catenext unblock <task_id>`.
+That is an `ASK` (`ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>`). The orchestrator marks the task blocked and passes the question to you. Answer it, and the task continues with `catenext unblock <task_id>`.
 
 ---
 

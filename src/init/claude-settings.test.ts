@@ -220,6 +220,9 @@ describe("editClaudeSettings (pure)", () => {
           deny: [
             "Bash(catenext task approve *)",
             "Bash(catenext review approve *)",
+            "Read(**/.env.*)",
+            "Read(**/.env.dev*)",
+            "Read(**/.env.prod*)",
             "Read(**/secrets/**)",
             ...CLAUDE_DENY_RULES,
           ],
@@ -232,13 +235,22 @@ describe("editClaudeSettings (pure)", () => {
     expect(kept.stale).toEqual([
       "permissions.deny Bash(catenext task approve *)",
       "permissions.deny Bash(catenext review approve *)",
+      "permissions.deny Read(**/.env.*)",
+      "permissions.deny Read(**/.env.dev*)",
+      "permissions.deny Read(**/.env.prod*)",
     ]);
     const pruned = shared(sharedSrc, true);
     expect(pruned.pruned).toEqual(kept.stale);
-    expect(value(pruned.after).permissions.deny).toEqual([
-      "Read(**/secrets/**)",
-      ...CLAUDE_DENY_RULES,
-    ]);
+    const prunedDeny = value(pruned.after).permissions.deny as string[];
+    expect(prunedDeny).toEqual(["Read(**/secrets/**)", ...CLAUDE_DENY_RULES]);
+    expect(prunedDeny).not.toContain("Read(**/.env.*)");
+    expect(prunedDeny).not.toContain("Read(**/.env.dev*)");
+    expect(prunedDeny).not.toContain("Read(**/.env.prod*)");
+    expect(prunedDeny).toContain("Read(**/.env)");
+    expect(prunedDeny).toContain("Read(**/.env.local)");
+    expect(prunedDeny).toContain("Read(**/.env.production)");
+    expect(prunedDeny).toContain("Grep(**/.env)");
+    expect(prunedDeny).toContain("Grep(**/.env.production)");
 
     const localSrc = JSON.stringify(
       {

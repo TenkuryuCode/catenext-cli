@@ -91,14 +91,14 @@ describe("buildInterviewSetup", () => {
     expect(unknown.recommended_ids).toEqual(["matched"]);
     expect(unknown.options.map((o) => o.id)).toEqual(["matched", "minimal", "all", "none"]);
     expect(unknown.options[0]?.why).toContain("Matched to stack [unknown].");
-    expect(unknown.options[0]?.label).toContain("be, fe, reviewer");
+    expect(unknown.options[0]?.label).toContain("be, fe, reviewer, scribe");
 
     const stacked = buildInterviewSetup(root, "personas", ["react", "hono", "android"]);
     expect(stacked.options[0]?.why).toContain("Matched to stack [react, hono, android].");
-    expect(stacked.options[0]?.label).toBe("Seed for this repo: be, fe, android, reviewer");
+    expect(stacked.options[0]?.label).toBe("Seed for this repo: be, fe, android, reviewer, scribe");
 
     const backendOnly = buildInterviewSetup(root, "personas", ["node", "typescript"]);
-    expect(backendOnly.options[0]?.label).toBe("Seed for this repo: be, reviewer");
+    expect(backendOnly.options[0]?.label).toBe("Seed for this repo: be, reviewer, scribe");
   });
 
   it("builds locale setup cards with follow_user recommended", () => {

@@ -158,6 +158,47 @@ describe("git hook install/uninstall", () => {
       ).toBe(true);
     },
   );
+
+  it.skipIf(isWindows)(
+    "treats CATENEXT_NO_AUTO_REINDEX=0, false, FALSE, and empty as enabled, and 1/true as disabled",
+    async () => {
+      const bin = await mkdtemp(join(tmpdir(), "catenext-hook-env-"));
+      temps.push(bin);
+      const fake = join(bin, "fake-catenext");
+      const log = join(bin, "calls.log");
+      const hookPath = join(bin, "post-commit");
+      await writeFile(fake, `#!/bin/sh\necho "$MARKER" >> "${log}"\n`, { mode: 0o755 });
+      await writeFile(hookPath, renderHookScript("post-commit", fake), { mode: 0o755 });
+
+      const runCase = (marker: string, envValue?: string) => {
+        const env: NodeJS.ProcessEnv = { ...process.env, MARKER: marker };
+        if (envValue === undefined) delete env.CATENEXT_NO_AUTO_REINDEX;
+        else env.CATENEXT_NO_AUTO_REINDEX = envValue;
+        execFileSync("/bin/sh", [hookPath], { cwd: bin, env, stdio: "ignore" });
+      };
+
+      runCase("empty", "");
+      runCase("zero", "0");
+      runCase("false-lower", "false");
+      runCase("false-upper", "FALSE");
+      runCase("one", "1");
+      runCase("true-lower", "true");
+      // Run one trailing enabled sentinel so we know all earlier background jobs had a chance to execute.
+      runCase("sentinel", "0");
+
+      const expected = ["empty", "zero", "false-lower", "false-upper", "sentinel"];
+      expect(
+        await waitFor(async () => {
+          if (!existsSync(log)) return false;
+          const lines = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean);
+          return expected.every((m) => lines.includes(m));
+        }),
+      ).toBe(true);
+      const lines = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean);
+      expect(lines).not.toContain("one");
+      expect(lines).not.toContain("true-lower");
+    },
+  );
 });
 
 describe("runHookReindex", () => {

@@ -16,7 +16,7 @@ export function renderBootstrap(lang?: string): string {
     "6. Only on my explicit 1, run the same command without --dry-run.",
     "7. Run `catenext doctor` and `catenext context verify`. Report results.",
     "8. Ask me to restart this IDE/CLI, then read CATENEXT.md.",
-    "Host permissions (advisory; Catenext writes no allow rules): allow permanently repo test/build/lint argv, read-only git, read of registered workspace_roots. Ask each time for installs, migrations, one-off scripts, branch-changing git, gh pr create, writes outside WORKDIR. Deny for subagents: .catenext/**, .mcp.json, host permission configs, .env*, catenext * approve *, push, merge.",
+    "Host permissions (advisory; Catenext writes no allow rules): allow permanently repo test/build/lint argv, read-only git, read of registered workspace_roots. Ask each time for installs, migrations, one-off scripts, branch-changing git, gh pr create, writes outside WORKDIR. Deny for subagents: .catenext/**, .mcp.json, host permission configs, .env and secret .env.* globs (excluding .env.example/.sample/.template/.dist), catenext * approve *, push, merge.",
     "If a required command fails, show a secret-free error and stop; do not improvise.",
   ].join("\n");
 }

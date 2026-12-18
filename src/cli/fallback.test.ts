@@ -84,7 +84,7 @@ describe("fallback CLI", () => {
     ).rejects.toThrow(/--pr/);
     await expect(
       buildRecordHandoff({ ...base, cwd: dir, notes: "x", commit: "deadbeef" }),
-    ).rejects.toThrow(/tidak ditemukan/);
+    ).rejects.toThrow(/not found/);
     await expect(
       buildRecordHandoff({ ...base, cwd: dir, notes: "x", commit: git("rev-parse", "HEAD") }),
     ).rejects.toThrow(/--branch/);

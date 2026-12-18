@@ -10,14 +10,16 @@ import { requireHumanApproval } from "../core/approval-policy.js";
 import { LocalServiceError } from "../core/errors.js";
 import { DEFAULT_SCRUB_SKIP_KEYS, scrubDeep } from "../core/scrubber.js";
 import { loadSessionBriefSlice } from "../db/project-codec.js";
+import { LocalStore } from "../db/store.js";
 import { insertTaskEvents } from "../db/task-events.js";
+import { isAutoReindexDisabled } from "../graph/auto-reindex.js";
 import { checkGraphFreshness } from "../graph/freshness.js";
 import { microReindexModifiedFiles } from "../graph/micro-reindex.js";
 import { readSymbol } from "../graph/read-symbol.js";
 import { enrichReviewResult, type PreparedReviewResult } from "../review/workflow.js";
 import { formatBoardSlice } from "./board.js";
 import { buildSessionBriefFromSlice } from "./brief.js";
-import { sessionBriefHints } from "./brief-hints.js";
+import { AUTO_REINDEX_LOCK_TIMEOUT_MS, sessionBriefHints } from "./brief-hints.js";
 import { requireCrudPermission } from "./permissions.js";
 import { resolveEmbeddingClient } from "./search.js";
 import { callCrudTool } from "./task-mutations.js";
@@ -54,7 +56,11 @@ function isServiceReadOnlyTool(
 function isLockContentionError(err: unknown): boolean {
   return (
     err instanceof LocalServiceError &&
-    (err.code === "lock_timeout" || err.code === "busy" || err.code === "locked")
+    (err.code === "state_busy" ||
+      err.code === "preview_read_only" ||
+      err.code === "lock_timeout" ||
+      err.code === "busy" ||
+      err.code === "locked")
   );
 }
 
@@ -129,7 +135,11 @@ export async function callServiceTool<K extends McpToolName>(
     }
 
     const readPhase = await ctx.store.read(ctx.config.project_id, async (project, db) => {
-      if (AUTO_MICRO_REINDEX_TOOLS.has(toolName) && existsSync(ctx.stateFile)) {
+      if (
+        AUTO_MICRO_REINDEX_TOOLS.has(toolName) &&
+        !isAutoReindexDisabled() &&
+        existsSync(ctx.stateFile)
+      ) {
         const rootDirs = [
           { rootId: null, dir: ctx.repoRoot },
           ...(project.workspace_roots ?? []).map((r) => ({ rootId: r.id, dir: r.path })),
@@ -187,7 +197,11 @@ export async function callServiceTool<K extends McpToolName>(
     }
 
     try {
-      await ctx.store.writeRaw(async (db) => {
+      const store = new LocalStore(ctx.stateFile, {
+        lockTimeoutMs: AUTO_REINDEX_LOCK_TIMEOUT_MS,
+        readOnly: ctx.capabilities.readOnly,
+      });
+      await store.writeRaw(async (db) => {
         await microReindexModifiedFiles(
           db,
           ctx.config.project_id,

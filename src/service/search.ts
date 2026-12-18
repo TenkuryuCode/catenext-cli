@@ -55,12 +55,25 @@ export function searchEpicSummaryFts(
         ref: row.epic_id,
         title: row.title || row.epic_id,
         snippet: briefText(row.overview || row.title, 240),
-        score: Number((0.5 + 0.5 * (pos / (1 + pos))).toFixed(4)),
+        score: Number((0.5 + 0.5 * (pos / (1 + pos))).toFixed(3)),
       };
     });
   } catch {
     return null;
   }
+}
+
+function normalizeSearchHit(hit: SearchHit): SearchHit {
+  const normalized: SearchHit = {
+    source: hit.source,
+    ref: hit.ref,
+    snippet: hit.snippet.replace(/\s+/g, " ").trim(),
+    score: Number(hit.score.toFixed(3)),
+  };
+  if (hit.title && hit.title !== hit.ref) {
+    normalized.title = hit.title;
+  }
+  return normalized;
 }
 
 export async function searchContext(
@@ -168,10 +181,11 @@ export async function searchContext(
     .sort(
       (a, b) => b.score - a.score || a.source.localeCompare(b.source) || a.ref.localeCompare(b.ref),
     )
-    .slice(0, input.limit);
+    .slice(0, input.limit)
+    .map(normalizeSearchHit);
   return {
     hits,
-    reranked,
-    degraded,
+    ...(reranked ? { reranked: true } : {}),
+    ...(degraded ? { degraded: true } : {}),
   };
 }

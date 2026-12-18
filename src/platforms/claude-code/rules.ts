@@ -94,6 +94,40 @@ export function isManagedSharedAskRule(rule: string): boolean {
   return CLAUDE_ASK_BASH_RULES.includes(rule);
 }
 
+/** Secret `.env` filename patterns denied for both `Read` and `Grep` (keeps template files readable). */
+const ENV_DENY_PATTERNS: readonly string[] = [
+  ".env",
+  ".env.local",
+  ".env.*.local",
+  ".env.dev",
+  ".env.development",
+  ".env.test",
+  ".env.testing",
+  ".env.e2e",
+  ".env.staging",
+  ".env.stage",
+  ".env.stg",
+  ".env.prod",
+  ".env.production",
+  ".env.preview",
+  ".env.qa",
+  ".env.uat",
+  ".env.ci",
+  ".env.docker",
+  ".env.vercel",
+  ".env.live",
+  ".env.sandbox",
+  ".env.secret",
+  ".env.secrets",
+  ".env.keys",
+  ".env.vault",
+  ".env.private",
+  ".env.credentials",
+  ".env.bak",
+  ".env.backup",
+  ".env.override",
+];
+
 /** Shared `.claude/settings.json` `permissions.deny`, exact strings (matrix order). */
 export const CLAUDE_DENY_RULES: readonly string[] = [
   "Edit(/.mcp.json)",
@@ -101,14 +135,20 @@ export const CLAUDE_DENY_RULES: readonly string[] = [
   "Edit(/.claude/settings.local.json)",
   "Edit(/.claude/agents/**)",
   "Edit(/.catenext/**)",
-  "Read(**/.env)",
-  "Read(**/.env.*)",
+  ...ENV_DENY_PATTERNS.map((pattern) => `Read(**/${pattern})`),
+  ...ENV_DENY_PATTERNS.map((pattern) => `Grep(**/${pattern})`),
 ];
 
 /** Deny strings Catenext once wrote; pruned by `sync --fix` / `init`. */
 export const CLAUDE_DENY_RULES_RETIRED: readonly string[] = [
   ...CLAUDE_ASK_BASH_RULES,
   "Bash(catenext epic run start *)",
+  "Read(**/.env.*)",
+  "Read(**/.env.dev*)",
+  "Read(**/.env.test*)",
+  "Read(**/.env.staging*)",
+  "Read(**/.env.prod*)",
+  "Read(**/.env.secret*)",
 ];
 
 /**

@@ -2,8 +2,11 @@ import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SYMBOL_REFERENCES_MAX_BYTES } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalServiceError } from "../core/errors.js";
 import * as graphIndex from "../db/graph-index.js";
+import { LocalStore } from "../db/store.js";
 import { slow } from "../test-helpers/slow.js";
+import { LocalService } from "./index.js";
 import { createServiceContext, plan } from "./test-helpers.js";
 
 const ctx = createServiceContext();
@@ -536,4 +539,52 @@ describe("LocalService code graph tools", () => {
     },
     slow(30_000),
   );
+
+  it("falls back to stale read on state_busy / preview_read_only and skips micro-reindex when disabled", async () => {
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    const file = join(ctx.root, "src/mod.ts");
+    await writeFile(file, "export function origSym() { return 1; }\n");
+    await ctx.service.callTool("create_epic", { title: "Fallback seed" });
+    await graphIndex.indexProjectGraph(ctx.service.stateFile, ctx.config.project_id, ctx.root);
+
+    await writeFile(
+      file,
+      "export function origSym() { return 2; }\nexport function addedSym() { return 3; }\n",
+    );
+    const shifted = new Date(Date.now() + 5_000);
+    await utimes(file, shifted, shifted);
+
+    // BE-6: CATENEXT_NO_AUTO_REINDEX=1 skips opportunistic micro-reindex and returns stale result.
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    const writeSpy = vi.spyOn(LocalStore.prototype, "writeRaw");
+    try {
+      const disabledOut = await ctx.service.callTool("symbol_search", { query: "origSym" });
+      expect(disabledOut).toMatchObject({ stale: true, stale_reason: "modified_files" });
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    // BE-2: state_busy and preview_read_only fall back cleanly to stale read.
+    for (const code of ["state_busy", "preview_read_only"] as const) {
+      writeSpy.mockRejectedValueOnce(new LocalServiceError(code, `simulated ${code}`));
+      const fallback = await ctx.service.callTool("symbol_search", { query: "origSym" });
+      expect(fallback).toMatchObject({ stale: true, stale_reason: "modified_files" });
+    }
+
+    // BE-2: real readOnly LocalService also falls back without throwing preview_read_only.
+    writeSpy.mockRestore();
+    const roService = new LocalService(ctx.root, ctx.config, "human", { readOnly: true });
+    const roOut = await roService.callTool("symbol_search", { query: "origSym" });
+    expect(roOut).toMatchObject({ stale: true, stale_reason: "modified_files" });
+
+    // Unexpected errors are still rethrown.
+    const errSpy = vi
+      .spyOn(LocalStore.prototype, "writeRaw")
+      .mockRejectedValueOnce(new LocalServiceError("io_error", "disk failure"));
+    await expect(ctx.service.callTool("symbol_search", { query: "origSym" })).rejects.toMatchObject(
+      { code: "io_error" },
+    );
+    errSpy.mockRestore();
+  });
 });

@@ -15,12 +15,13 @@ export const SUBAGENT_REPORT_LINES = [
 
 /** One-line tool hygiene for confirmed stubs (the long section is appended otherwise). */
 const COMPACT_HYGIENE =
-  "- Tools: host search or grep/rg; git as plain single commands from the worktree root (no cd/-C/chaining).";
+  "- Tools: host search or grep/rg; plain single git commands from worktree root (no cd/-C/chaining).";
 
 const GIT_WORKDIR =
-  "- Inspect git compact-first: `git status -s` → `git diff --stat` → `git diff -- <file>`; run VERIFY before any full suite. Run every command from WORKDIR (or the checkout root when absent); never cd elsewhere.";
-// Lean confirmed stubs fold the plain-git hygiene into this line instead of a separate Tools line.
-const LEAN_GIT_WORKDIR = `${GIT_WORKDIR.slice(0, -1)} (no cd/-C/chaining).`;
+  "- Git: `git status -s` → `git diff --stat` → `git diff -- <file>`; VERIFY before full suite. Run every command from WORKDIR (or checkout root); never cd elsewhere.";
+// Lean confirmed stubs fold the plain-git hygiene into a compact line.
+const LEAN_GIT_WORKDIR =
+  "- `git status -s` → `git diff --stat` → `git diff -- <file>`; VERIFY first. Run every command from WORKDIR (no cd/-C/chaining).";
 const NEVER_EXTRA =
   "git reset --hard, git clean, forced checkout/switch, file rewrites via sed -i/perl -pi/heredoc/python -c/node -e";
 
@@ -49,15 +50,16 @@ export function renderExecutionBody(
   const intro = nick
     ? `You are Catenext persona **${p.alias}** (nickname: ${nick}; role: ${p.role}): an execution-only subagent.`
     : `You are Catenext persona **${p.alias}** (role: ${p.role}): an execution-only subagent.`;
+  const isProject = options.project !== false;
   const work = readOnly
     ? reviewer
       ? "- Review the commit named in the brief: read the diff and FILES, run VERIFY. Do not edit files."
       : "- Read FILES, run VERIFY. Do not edit files (docs text in NOTES)."
-    : "- Implement inside FILES (name any extra file), run VERIFY, commit (conventional message).";
+    : "- **Anti-AI-slop**: smallest correct diff in FILES (name extras); no unused helpers, obvious comments, placeholder `TODO`s, or unrequested refactors. Run VERIFY, commit (conventional).";
   const d = roleDecisions(p);
   const scan = [
-    '- Context in FILES/GRAPH_HINTS/CONTRACTS/handoffs: act on turn 1; no repo-wide scans; outside symbol: one `rg -n "<name>"`.',
-    "- Missing file or conflict: reply `ASK: <persona> · NEED: <one line> · BLOCKS: <task id>` and stop; never guess or invent results.",
+    `- **Fast**: batch parallel reads of FILES/GRAPH_HINTS/CONTRACTS${isProject ? "/sync-board" : ""} on turn 1; no repo scans; missing symbol: one \`rg -n "<name>"\`.`,
+    "- Missing file/conflict: reply `ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>` and stop; never invent results.",
   ];
   const decisions = [
     `- Default: ${d.default}`,
@@ -67,8 +69,8 @@ export function renderExecutionBody(
   ];
   // The brief carries the full REPORT block; the stub only names its fields to avoid repeating it.
   const report = reviewer
-    ? "- Done: reply with the brief's `REPORT:` (BRANCH, SHA = reviewed commit, FILES, VERIFY, NOTES = approve|request_changes + top findings)."
-    : "- Done: reply with the brief's `REPORT:` (BRANCH, SHA, FILES, VERIFY = real output, NOTES <=300).";
+    ? "- Done: reply with the brief's `REPORT:` (SHA = reviewed commit; NOTES = approve|request_changes + top findings)."
+    : "- Done: reply with the brief's `REPORT:` (VERIFY = real output, NOTES <=300).";
   const gate = [
     work,
     `- VERIFY fails: fix in FILES, rerun (max ${MAX_VERIFY_RETRIES} retries); else ASK with failure+path.`,
@@ -81,38 +83,43 @@ export function renderExecutionBody(
     // Unconfirmed stubs get the full `## Tool hygiene` section appended instead.
     ...(confirmed ? [COMPACT_HYGIENE] : []),
   ];
-  // Global (project-agnostic) stubs never name repos.
+  // Global (project-agnostic) stubs never name repos, stack, or sync-board.
   const owned =
-    options.project !== false && p.repos.length > 0
+    isProject && p.repos.length > 0
       ? [`- Owned repos: ${p.repos.map((r) => `\`${r}\``).join(", ")}`]
       : [];
-  const project =
-    options.project === false
-      ? ["- Project facts arrive in the delegated brief."]
-      : confirmed
-        ? owned
-        : [
-            `- Stack: ${stackLine(ctx.stack)}`,
-            ...(p.repos.length > 0
-              ? [`- Owned repos: ${p.repos.map((r) => `\`${r}\``).join(", ")}`]
-              : []),
-          ];
+  const project = !isProject
+    ? ["- Project facts arrive in the delegated brief."]
+    : confirmed
+      ? owned
+      : [
+          `- Stack: ${stackLine(ctx.stack)}`,
+          "- Context: `sync-board` arrives via brief.",
+          ...(p.repos.length > 0
+            ? [`- Owned repos: ${p.repos.map((r) => `\`${r}\``).join(", ")}`]
+            : []),
+        ];
   if (lean) {
     const leanWork = readOnly
       ? reviewer
-        ? "review the named commit (no edits; cite `path:line`)"
-        : "inspect only (no edits)"
-      : "implement inside FILES, commit focused changes";
+        ? "review commit (no edits; `path:line`)"
+        : "inspect only"
+      : "minimal diff in FILES; no unused helpers, obvious comments, TODOs, or unrequested refactors; commit focused";
+    const leanIntro = nick
+      ? `Catenext **${p.alias}** (${nick}; ${p.role}): execution-only subagent.`
+      : `Catenext **${p.alias}** (${p.role}): execution-only subagent.`;
     return [
-      intro,
+      leanIntro,
       "",
-      "- The orchestrator's message is your whole brief; execute it. No `catenext`, no Catenext MCP, no re-reading AGENTS.md.",
-      "- Act on turn 1 from FILES/GRAPH_HINTS/CONTRACTS; no repo-wide scans; one exact-name `rg` for a missing symbol, else reply `ASK: <persona> · NEED: <line> · BLOCKS: <task id>` and stop.",
-      `- Work: ${leanWork}; run VERIFY; fix inside FILES (max ${MAX_VERIFY_RETRIES} retries), else ASK.`,
+      "- Whole brief only. No `catenext`, MCP, or AGENTS.md.",
+      `- **Fast**: parallel read FILES/GRAPH_HINTS${isProject ? "/sync-board" : ""} turn 1; one \`rg\` if missing, else \`ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>\`.`,
+      `- **Work**: ${leanWork}; VERIFY; fix in FILES (max ${MAX_VERIFY_RETRIES} retries), else ASK.`,
       `- Default: ${d.default} Never: ${d.never}`,
-      `- Current checkout/branch only; never git stash, push, merge, approve, ${NEVER_EXTRA}. No secrets or invented results.`,
+      `- Current branch; no git stash/push/merge/approve, ${NEVER_EXTRA}. No secrets.`,
       confirmed ? LEAN_GIT_WORKDIR : GIT_WORKDIR,
-      report,
+      reviewer
+        ? "- Done: brief's `REPORT:` (SHA = reviewed; NOTES = approve|request_changes + findings)."
+        : "- Done: brief's `REPORT:` (VERIFY = real output, NOTES <=300).",
       ...owned,
       "",
       "## Rules",

@@ -27,7 +27,7 @@ import {
 } from "./db-helpers.js";
 import { clearGraphFreshnessCache } from "./freshness.js";
 import { createImportResolver } from "./indexer-resolver.js";
-import { CODE_EXT, parseSymbols } from "./parser.js";
+import { INDEXABLE_EXT, parseSymbols } from "./parser.js";
 
 export async function indexProjectGraph(
   dbOrPath: DatabaseSync | string,
@@ -48,7 +48,7 @@ export async function indexProjectGraph(
 
     for (const target of targets) {
       const { realRoot, files: walkedFiles } = await walkWorkspaceFiles(target.absRoot, {
-        extensions: CODE_EXT,
+        extensions: INDEXABLE_EXT,
         skipDirs: DEFAULT_SKIP_DIRS,
         skipDotEntries: true,
         maxFileBytes,

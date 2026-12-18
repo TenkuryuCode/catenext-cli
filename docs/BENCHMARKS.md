@@ -1,6 +1,6 @@
 # Token Savings & Speed: Benchmark Results
 
-These numbers come from Catenext's own checkout and from the synthetic repositories used by `pnpm bench`, measured on **v0.25.1**. The code-graph and search tools measured here are unchanged in 1.x. Rows that describe pre-1.0 features (worker roles, worktree status, `catenext run`) are kept for the record and marked.
+These numbers come from Catenext's own checkout and from the synthetic repositories used by `pnpm bench`, measured on **v0.25.1**. The core code-graph tools remain the same in 1.x; in **v1.1.0**, `search_context` also switched to compact single-line plain text by default (including `"code"` in default `sources`) and `catenext index` added `.md`/`.mdx` Markdown indexing — run `catenext benchmark` on your own repo for live 1.1.0 numbers. Rows that describe pre-1.0 features (worker roles, worktree status, `catenext run`) are kept for the record and marked.
 
 **How tokens are counted:** proxy tokens, `ceil(bytes / 4)` of the UTF-8 payload. This keeps results fast, offline, and comparable across models. Latency comes from a local run with three calls per tool.
 

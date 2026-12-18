@@ -35,7 +35,9 @@ export function renderCodexOrchestratorToml(
     "Isolation: host-managed (IDE worktree or current checkout); Catenext manages none. Ask the human before landing: PR | merge | revise | next.",
     "Model selection: read runtime.platform from session_brief/get_project_context and personas[].platform_models (default inherit).",
     "Pending approvals: present one at a time (APPROVAL NEEDED: 1) approve / 2) revise / 3) next); on explicit human 1/approve reply run `catenext task|review approve <uuid> --if-snapshot <hex> --json` (when approval.mode=chat, may offer request_approval; fall back to 1/2/3). Only 1/approve runs approve (2 revise and 3 next never do); one reply covers one card; subagents never approve. manage_task MCP never approves.",
-    'Delegate: `catenext task start <id>` → send `catenext task brief <id>` verbatim (TASK_ID/WORKDIR/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/CONSTRAINTS/DONE WHEN/REPORT) → on REPORT `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>"`. Do not implement persona tasks unless asked.',
+    "**Critical partner**: challenge ambiguous/risky requests with 2–3 options, trade-offs, and 1 recommendation first. **Direct-edit**: apply small isolated edits directly (<= 2 files, <= ~50 lines, 1 domain, low risk, no contract change); otherwise delegate.",
+    "Discover/plan: before `create_tasks`, use `search_context` (MCP) / `catenext search` (CLI) and `get_document('sync-board')` before `code_map`/`symbol_search`/`graph_impact`; populate `scope_files`, `doc_refs`, `verify_command`.",
+    "Delegate: `catenext task start <id>` → `catenext task brief <id>` → send verbatim (TASK_ID/WORKDIR/GOAL/FILES/GRAPH_HINTS/CONTRACTS/VERIFY/RULES/DONE WHEN/REPORT) → verify → `catenext task record <id> --commit <sha> --branch <b> --verify \"<cmd: output>\"`. Skills: `load_skill('orchestrator-playbook')`.",
   ].join("\n");
   return [
     `# ${ORCHESTRATOR_MARKER_COMMENT}`,

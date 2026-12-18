@@ -433,4 +433,92 @@ describe("MCP server — resources, templates & subscriptions", () => {
       await rmTemp(repoDir);
     }
   });
+
+  it("enforces catalog.allowedTools on resources/list, resources/read, and completion/complete", async () => {
+    const calls: string[] = [];
+    const server = createCatenextMcpServer({
+      version: "test",
+      mcpConfig: {
+        exclude_tools: [
+          "get_project_context",
+          "get_document",
+          "list_epics",
+          "get_project_board",
+          "list_personas",
+        ],
+      },
+      context: async () => ({
+        ok: true,
+        root: "/tmp/nonexistent-catenext-root",
+        service: {
+          async callTool(name: string) {
+            calls.push(name);
+            return {};
+          },
+        } as Extract<ServerContext, { ok: true }>["service"],
+      }),
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "claude-code", version: "1.0.0" });
+    const transport: McpTransport = {
+      async start() {
+        a.onmessage = transport.onmessage;
+        a.onclose = transport.onclose;
+        await a.start();
+      },
+      close: () => a.close(),
+      send: (msg) => a.send("error" in msg ? { ...msg, id: msg.id ?? undefined } : msg),
+    };
+    await Promise.all([server.connect(transport), client.connect(b)]);
+    try {
+      const listed = await client.listResources();
+      expect(listed.resources).toEqual([]);
+
+      await expect(
+        client.readResource({ uri: "catenext://documents/sync-board" }),
+      ).rejects.toMatchObject({ code: -32002 });
+
+      await expect(
+        client.readResource({ uri: `catenext://handoffs/${TASK}` }),
+      ).rejects.toMatchObject({ code: -32002 });
+
+      for (const argName of ["epic_id", "task_id", "personas", "slug"]) {
+        const res = await client.complete({
+          ref: { type: "ref/prompt", name: "rc-plan" },
+          argument: { name: argName, value: "" },
+        });
+        expect(res.completion.values).toEqual([]);
+      }
+
+      expect(calls).toEqual([]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("scrubs secrets from document and handoff resource titles in resources/list", async () => {
+    const fakeStripe = ["sk_live", "testfixture0123456789"].join("_");
+    const fakeGh = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
+    const { client } = await setup((call) => {
+      if (call.name === "get_project_context") {
+        return {
+          documents: [
+            { slug: "notes", title: `Deploy with ${fakeStripe}`, kind: "decision", version: 1 },
+          ],
+          recent_handoffs: [{ task_id: TASK, title: `Rotate ${fakeGh}`, handoff_summary: HANDOFF }],
+        };
+      }
+      return {};
+    });
+
+    const listed = await client.listResources();
+    expect(listed.resources[0]?.title).toBe("Deploy with [REDACTED:stripe_key]");
+    expect(listed.resources[1]?.title).toBe("Handoff: Rotate [REDACTED:github_token]");
+    expect(listed.resources[1]?.description).toBe(
+      "Task handoff for Rotate [REDACTED:github_token]",
+    );
+    expect(JSON.stringify(listed.resources)).not.toContain(fakeStripe);
+    expect(JSON.stringify(listed.resources)).not.toContain(fakeGh);
+  });
 });

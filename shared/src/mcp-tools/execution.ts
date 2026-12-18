@@ -122,6 +122,9 @@ export const ManageTaskOutput = z.object({
   revision_count: z.number().int().min(0),
   stale_task_ids: z.array(IdSchema),
   unlocked_task_ids: z.array(IdSchema).optional(),
+  epic_completed: z.boolean().optional(),
+  epic_id: IdSchema.optional(),
+  next_steps: z.array(z.string()).optional(),
   cleanup_warning: z.string().optional(),
   /** record: non-blocking warnings (e.g. files outside scope_files). */
   warnings: z.array(z.string()).optional(),

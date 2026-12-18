@@ -153,8 +153,8 @@ async function callMcpTool(
   const first = (result.content as Array<{ type: string; text?: string }>)[0];
   const rawText = first?.text ?? "";
   expect(result.isError, `${name}: ${rawText}`).not.toBe(true);
-  // Server emits compact JSON text identical to structuredContent (no "ok" placeholder).
-  if (result.structuredContent !== undefined) {
+  // Server emits compact JSON text identical to structuredContent, except search_context (plain text).
+  if (result.structuredContent !== undefined && name !== "search_context") {
     expect(rawText, `${name}: text must equal JSON.stringify(structuredContent)`).toBe(
       JSON.stringify(result.structuredContent),
     );
@@ -764,12 +764,7 @@ describe("MCP context pack, compact handoffs, and artifact retrieval benchmark",
       const searchCall = await callMcpTool(client, "search_context", {
         query: "BENCH-ARCHIVE-DECISION-1",
       });
-      const searchOut = JSON.parse(searchCall.text) as {
-        hits: Array<{ source: string; ref: string }>;
-      };
-      expect(searchOut.hits.some((h) => h.source === "epic_summary" && h.ref === firstDoneId)).toBe(
-        true,
-      );
+      expect(searchCall.text).toContain(`[epic_summary] ${firstDoneId}`);
     },
     slow(30_000),
   );

@@ -49,70 +49,66 @@ const DECISIONS: Record<RoleDecisionKind, RoleDecisions> = {
   backend: {
     default: "keep public contracts, error codes, and transaction boundaries.",
     ambiguous: "fail fast with explicit validation; no silent fallback.",
-    tradeoff: "optimize queries on hot paths or multi-row reads; keep rare paths simple.",
-    never:
-      "unrequested dependencies; breaking GRAPH_HINTS callers; schema changes without a migration.",
+    tradeoff: "optimize hot paths or multi-row reads; keep rare paths simple.",
+    never: "unrequested dependencies; breaking GRAPH_HINTS callers; unmigrated schema changes.",
   },
   frontend: {
     default: "compose existing UI primitives, state patterns, and styles.",
-    ambiguous: "keep behavior minimal, accessible, and consistent with nearby components.",
+    ambiguous: "minimal, accessible behavior matching nearby components.",
     tradeoff:
-      "memoize or cancel for frequent updates, lists, or async work; render small local state directly.",
-    never:
-      "a parallel styling system; unrequested global styles; client-side API contract changes.",
+      "memoize/cancel frequent updates, lists, or async work; keep small local state direct.",
+    never: "parallel styling systems; unrequested global styles; client-side API contract changes.",
   },
   mobile: {
-    default: "follow the existing platform architecture, navigation, and resources.",
+    default: "follow existing platform architecture, navigation, and resources.",
     ambiguous: "match current device behavior; keep shared contracts unchanged.",
-    tradeoff:
-      "move I/O, lists, or heavy rendering off the main thread; keep small UI state inline.",
-    never: "raising minSdk, new permissions, or native dependencies unless asked.",
+    tradeoff: "move I/O, lists, or heavy work off main thread; keep small UI state inline.",
+    never: "raising minSdk, new permissions, or native deps unless asked.",
   },
   testing: {
-    default: "a test that fails before the fix and passes after; reuse fixtures.",
+    default: "test fails before fix, passes after; reuse fixtures.",
     ambiguous: "test observable behavior, not internals; flag unclear expectations.",
-    tradeoff:
-      "unit tests for pure logic and edge cases; integration tests where a contract changed.",
+    tradeoff: "unit tests for pure logic/edge cases; integration tests for contract changes.",
     never: "weakening assertions or skipping tests to get green.",
   },
   security: {
-    default: "deny by default; validate input at the boundary; authz stays server-side.",
-    ambiguous: "pick the safer option and state the residual risk in NOTES.",
+    default: "deny by default; validate at the boundary; server-side authz.",
+    ambiguous: "pick the safer option; state residual risk in NOTES.",
     tradeoff:
-      "block exploitable issues (injection, auth bypass, secret exposure); note hardening as non-blocking.",
+      "block exploitable flaws (injection, auth bypass, secrets); note hardening separately.",
     never: "printing secrets; disabling checks to pass tests; unvetted dependencies.",
   },
   reviewer: {
     default:
-      "flag concrete bugs, contract breaks, auth gaps, and missing error handling with path:line.",
-    ambiguous: "do not block on style unless it breaks project rules or adds risk.",
+      "flag concrete bugs, contract breaks, auth gaps, missing error handling with path:line.",
+    ambiguous: "skip style nits unless they violate project rules or add risk.",
     tradeoff:
-      "request_changes for bugs, broken callers, security flaws, or unmet DONE WHEN; approve with notes otherwise.",
+      "request_changes for bugs, broken callers, security flaws, unmet DONE WHEN; else approve with notes.",
     never: "editing source or test files.",
   },
   docs: {
-    default: "short, factual docs that match current code and recorded decisions.",
-    ambiguous: "document what the code does now; list open questions in NOTES.",
-    tradeoff: "update the existing section for small changes; add a section only for a new topic.",
+    default: "short, factual docs matching current code and recorded decisions.",
+    ambiguous: "document current behavior; list open questions in NOTES.",
+    tradeoff: "edit the existing section for small changes; add a section only for new topics.",
     never: "code edits; secrets or code dumps; rewriting handoff history.",
   },
   architect: {
     default: "extend existing boundaries and contracts before adding new ones.",
-    ambiguous: "write two options with trade-offs and recommend one.",
-    tradeoff: "favor fewer moving parts unless the brief names a scale or isolation need.",
-    never: "code edits; designs needing unrequested infrastructure.",
+    ambiguous: "give two options with trade-offs and recommend one.",
+    tradeoff: "fewer moving parts unless the brief names a scale or isolation need.",
+    never: "code edits; unrequested infrastructure.",
   },
   devops: {
-    default: "reproducible builds: pin versions; reuse existing scripts and CI conventions.",
-    ambiguous: "make changes additive and reversible; keep current pipelines working.",
-    tradeoff: "automate repeated or error-prone steps; document one-off steps.",
-    never: "production credentials or deploy targets; disabling CI checks; force-push.",
+    default: "reproducible builds: pin versions; reuse scripts and CI conventions.",
+    ambiguous: "additive, reversible changes; keep pipelines working.",
+    tradeoff: "automate repeated/error-prone steps; document one-off steps.",
+    never: "prod credentials or deploy targets; disabling CI checks; force-push.",
   },
   general: {
     default: "follow existing patterns in FILES with the smallest correct diff.",
-    ambiguous: "prefer backward compatibility and a minimal diff over speculative refactors.",
-    tradeoff: "correctness, then readability; optimize only on a hot path named in the brief.",
-    never: "unrequested dependencies; unlisted edits outside FILES.",
+    ambiguous: "prefer backward compatibility and minimal diff over speculative refactors.",
+    tradeoff: "correctness, then readability; optimize only named hot paths.",
+    never: "unrequested dependencies; edits outside FILES.",
   },
 };
 

@@ -791,6 +791,7 @@ async function getCachedCompletionData<T>(
 export async function completePrompt(
   context: () => Promise<ServerContext>,
   params: unknown,
+  allowedTools?: ReadonlySet<string>,
 ): Promise<HandlerResult<McpCompletionResult>> {
   if (!isPlainObject(params) || !isPlainObject(params.ref) || !isPlainObject(params.argument)) {
     return {
@@ -855,6 +856,9 @@ export async function completePrompt(
 
   try {
     if (argName === "epic_id") {
+      if (allowedTools && !allowedTools.has("list_epics")) {
+        return buildCompletionResult([]);
+      }
       const ids = await getCachedCompletionData(ctx.service, "epic_id", async () => {
         const raw: unknown = await ctx.service.callTool("list_epics", {});
         const epics = isPlainObject(raw) && Array.isArray(raw.epics) ? raw.epics : [];
@@ -864,6 +868,9 @@ export async function completePrompt(
     }
 
     if (argName === "task_id") {
+      if (allowedTools && !allowedTools.has("get_project_board")) {
+        return buildCompletionResult([]);
+      }
       const items = await getCachedCompletionData(ctx.service, "task_id", async () => {
         const raw: unknown = await ctx.service.callTool("get_project_board", {
           compact: true,
@@ -897,6 +904,9 @@ export async function completePrompt(
     }
 
     if (argName === "personas" || argName === "persona") {
+      if (allowedTools && !allowedTools.has("list_personas")) {
+        return buildCompletionResult([]);
+      }
       const aliases = await getCachedCompletionData(ctx.service, "personas", async () => {
         const raw: unknown = await ctx.service.callTool("list_personas", {});
         const personas = isPlainObject(raw) && Array.isArray(raw.personas) ? raw.personas : [];
@@ -912,6 +922,9 @@ export async function completePrompt(
     }
 
     // slug / slugs
+    if (allowedTools && !allowedTools.has("get_project_context")) {
+      return buildCompletionResult([]);
+    }
     const slugs = await getCachedCompletionData(ctx.service, "slugs", async () => {
       const raw: unknown = await ctx.service.callTool("get_project_context", {});
       const docs = isPlainObject(raw) && Array.isArray(raw.documents) ? raw.documents : [];

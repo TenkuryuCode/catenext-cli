@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import {
   ArchiveDocumentInput,
+  formatSearchHitsText,
   GetDocumentInput,
   GetProjectContextInput,
   RestoreDocumentInput,
@@ -22,7 +23,7 @@ export async function docList(
   );
   const res = await service.callTool("get_project_context", body);
   const documents = res.documents ?? [];
-  if (opts.json) return console.log(JSON.stringify({ documents }, null, 2));
+  if (opts.json) return console.log(JSON.stringify({ documents }));
   if (documents.length === 0)
     return console.log(
       "Belum ada dokumen proyek. Buat dengan: catenext doc save <slug> --file <path.md>",
@@ -51,7 +52,7 @@ export async function docGet(
     ["slug", "outline_only", "section"],
   );
   const res = await service.callTool("get_document", body);
-  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  if (opts.json) return console.log(JSON.stringify(res));
   if (opts.outline) {
     console.log(`<!-- ${res.slug} v${res.version} (${res.kind}) · outline -->`);
     for (const h of res.outline ?? []) {
@@ -74,14 +75,14 @@ export async function docGet(
 export async function docArchive(service: LocalService, slug: string, asJson: boolean) {
   const body = prepare(ArchiveDocumentInput, { slug }, ["slug"]);
   const res = await service.callTool("archive_document", body);
-  if (asJson) return console.log(JSON.stringify(res, null, 2));
+  if (asJson) return console.log(JSON.stringify(res));
   console.log(`✓ Dokumen "${res.document.slug}" diarsipkan (v${res.document.version}).`);
 }
 
 export async function docRestore(service: LocalService, slug: string, asJson: boolean) {
   const body = prepare(RestoreDocumentInput, { slug }, ["slug"]);
   const res = await service.callTool("restore_document", body);
-  if (asJson) return console.log(JSON.stringify(res, null, 2));
+  if (asJson) return console.log(JSON.stringify(res));
   console.log(`✓ Dokumen "${res.document.slug}" dipulihkan (v${res.document.version}).`);
 }
 
@@ -103,7 +104,7 @@ export async function docSave(
     ["slug", "kind", "expected_version"],
   );
   const res = await service.callTool("save_document", body);
-  if (opts.json) return console.log(JSON.stringify(res, null, 2));
+  if (opts.json) return console.log(JSON.stringify(res));
   console.log(
     `✓ Dokumen "${res.document.slug}" ${res.created ? "dibuat" : "diperbarui"} (v${res.document.version}).`,
   );
@@ -150,23 +151,11 @@ export async function searchShow(
         .filter((hit) => matchesSearchPathPrefix(hit.ref, pathPrefix))
         .slice(0, body.limit)
     : context.hits;
-  const hits = filteredHits.map((hit) => ({ ...hit, origin: "local" as const }));
   const payload = {
-    hits,
-    reranked: context.reranked,
-    degraded: context.degraded,
+    hits: filteredHits,
+    ...(context.reranked ? { reranked: true } : {}),
+    ...(context.degraded ? { degraded: true } : {}),
   };
-  if (opts.json) return console.log(JSON.stringify(payload, null, 2));
-  if (hits.length === 0) return console.log("Tidak ada hasil.");
-  for (const h of hits) {
-    if (opts.compact) {
-      const label = h.title && h.title !== h.ref ? `${h.ref} (${h.title})` : h.ref;
-      const snippet = h.snippet.replace(/\s+/g, " ").trim().slice(0, 80);
-      console.log(`${h.score.toFixed(3)}  [${h.source}]  ${label}  ${snippet}`);
-    } else {
-      console.log(
-        `${h.score.toFixed(3)}  [${h.source}]  ${h.ref}  ${h.title}\n    ${h.snippet.slice(0, 120)}`,
-      );
-    }
-  }
+  if (opts.json) return console.log(JSON.stringify(payload));
+  console.log(formatSearchHitsText(filteredHits));
 }

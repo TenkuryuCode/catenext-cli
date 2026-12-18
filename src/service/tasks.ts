@@ -172,6 +172,7 @@ export function manageTask(
   if (input.action === "approve") {
     return (async () => {
       const unlocked = finalizeApproveTask(wf, task, "approve");
+      const epicCompleted = isEpicCompleted(wf, task.epicId);
       wf.recordEvent({
         task_id: task.id,
         event: "approve",
@@ -193,6 +194,7 @@ export function manageTask(
         revision_count: task.revision,
         stale_task_ids: [],
         ...(unlocked ? { unlocked_task_ids: unlocked } : {}),
+        ...(epicCompleted ? { epic_completed: true as const, epic_id: task.epicId } : {}),
       };
     })();
   }
@@ -417,6 +419,19 @@ function resetTask(wf: WorkflowContext, task: LocalTask): McpToolOutput<"manage_
   return lifecycleOutput(task);
 }
 
+const EPIC_COMPLETED_NEXT_STEPS = [
+  "Summarize the completed epic in `sync-board`.",
+  "Delegate a quick docs/`CHANGELOG.md` audit to `@scribe`.",
+  "Start a fresh chat session before the next epic.",
+] as const;
+
+/** True when the epic has at least one task and every remaining task is `DONE` (cancelled tasks are removed). */
+function isEpicCompleted(wf: WorkflowContext, epicId: string): boolean {
+  if (!epicId) return false;
+  const epicTasks = wf.project.tasks.filter((t) => t.epicId === epicId);
+  return epicTasks.length > 0 && epicTasks.every((t) => t.status === "DONE");
+}
+
 function finalizeApproveTask(
   wf: WorkflowContext,
   task: LocalTask,
@@ -519,6 +534,7 @@ export async function applyElicitationDecisionInWorkflow(
   }
 
   const unlocked = finalizeApproveTask(wf, task, input.action);
+  const epicCompleted = input.action === "approve" && isEpicCompleted(wf, task.epicId);
   wf.recordEvent({
     task_id: task.id,
     event: input.action,
@@ -537,6 +553,14 @@ export async function applyElicitationDecisionInWorkflow(
     action: input.action,
     status: "approved",
     new_status: task.status,
+    ...(unlocked ? { unlocked_task_ids: unlocked } : {}),
+    ...(epicCompleted
+      ? {
+          epic_completed: true as const,
+          epic_id: task.epicId,
+          next_steps: [...EPIC_COMPLETED_NEXT_STEPS],
+        }
+      : {}),
   };
 }
 

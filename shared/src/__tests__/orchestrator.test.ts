@@ -86,7 +86,7 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
   it("session start makes reading CATENEXT.md then AGENTS.md in full mandatory before any reply", () => {
     const rules = ORCHESTRATOR_RULES.join("\n");
     expect(rules).toContain(
-      "Mandatory: read `CATENEXT.md`, then this file in full, before any reply or tool call.",
+      "Mandatory: read `CATENEXT.md`, then this file in full (if not already auto-loaded), before any reply or tool call.",
     );
   });
 
@@ -107,12 +107,26 @@ describe("orchestrator approval rules (1/2/3 only)", () => {
     expect(renderCore()).toContain("Do not hand-edit `.catenext/config.yaml` or IDE MCP configs");
     expect(renderCore()).toContain("Never publish credentials");
     expect(renderCore()).toContain(
-      "Before `create_tasks`, locate targets via `code_map`/`symbol_search`/`graph_impact`",
+      "Before `create_tasks`, discover via `search_context`/`catenext search` and `get_document('sync-board')`, locate targets via `code_map`/`symbol_search`/`graph_impact`",
     );
     expect(renderCore()).toContain("`scope_files`, `doc_refs`, `verify_command`");
     expect(renderCore()).toContain("output of `catenext task brief <id>` verbatim");
     expect(renderCore()).toContain("send `catenext task brief <id> --delta` to the same subagent");
     expect(renderCore()).toContain("subagents never do");
+  });
+
+  it("includes direct-edit, critical partner, session rotation, env template, and skill pointers", () => {
+    const core = renderCore();
+    expect(core).toContain("**Direct-edit**");
+    expect(core).toContain("<= 2 files, <= ~50 lines");
+    expect(core).toContain("**critical partner**");
+    expect(core).toContain("2–3 options, trade-offs, and 1 recommendation");
+    expect(core).toContain("**Session rotation**");
+    expect(core).toContain("version-upgrade `sync`");
+    expect(core).toContain("`.env.example`/`.env.sample`");
+    expect(core).toContain("`load_skill`");
+    expect(core).toContain("`orchestrator-playbook`");
+    expect(core).toContain("`config-reference`");
   });
 
   it("never mentions the removed catenext approve queue, --watch or --bell", () => {

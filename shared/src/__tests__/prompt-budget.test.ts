@@ -145,7 +145,7 @@ describe("canonical prompt budgets", () => {
     );
     const core = renderCore();
     expect(core).not.toMatch(/\b(?:pnpm|poetry|go test|node)\b/i);
-    expect(core).toContain("<= 8-10 `scope_files`");
+    expect(core).toContain("<= 12-15 `scope_files`");
     expect(core).toContain("overrides.max_scope_files");
     expect(core).toContain("targeted tests");
     expect(core).toContain("`session_brief` + `sync-board`");

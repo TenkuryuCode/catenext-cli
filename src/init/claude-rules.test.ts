@@ -99,15 +99,117 @@ describe("claude-rules matrix", () => {
   });
 
   it("lists the fixed shared deny rules and retired deny rules", () => {
-    expect(CLAUDE_DENY_RULES).toHaveLength(7);
+    expect(CLAUDE_DENY_RULES).toHaveLength(65);
     expect(CLAUDE_DENY_RULES).not.toContain("Bash(catenext task approve *)");
     expect(CLAUDE_DENY_RULES).not.toContain("Bash(catenext epic run start *)");
-    expect(CLAUDE_DENY_RULES).toContain("Read(**/.env.*)");
+    for (const retired of [
+      "Read(**/.env.*)",
+      "Read(**/.env.dev*)",
+      "Read(**/.env.test*)",
+      "Read(**/.env.staging*)",
+      "Read(**/.env.prod*)",
+      "Read(**/.env.secret*)",
+    ]) {
+      expect(CLAUDE_DENY_RULES).not.toContain(retired);
+    }
     expect(CLAUDE_DENY_RULES_RETIRED).toEqual([
       "Bash(catenext task approve *)",
       "Bash(catenext review approve *)",
       "Bash(catenext epic run start *)",
+      "Read(**/.env.*)",
+      "Read(**/.env.dev*)",
+      "Read(**/.env.test*)",
+      "Read(**/.env.staging*)",
+      "Read(**/.env.prod*)",
+      "Read(**/.env.secret*)",
     ]);
+
+    const readEnvRules = CLAUDE_DENY_RULES.filter((rule) => rule.startsWith("Read(**/.env"));
+    const grepEnvRules = CLAUDE_DENY_RULES.filter((rule) => rule.startsWith("Grep(**/.env"));
+    expect(readEnvRules).toHaveLength(30);
+    expect(grepEnvRules).toEqual(readEnvRules.map((rule) => `Grep(${rule.slice("Read(".length)}`));
+
+    const toEnvRegexes = (rules: readonly string[], tool: "Read" | "Grep") =>
+      rules.map(
+        (rule) =>
+          new RegExp(
+            `^(?:.+/)?${rule
+              .slice(`${tool}(**/`.length, -1)
+              .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+              .replace(/\*/g, "[^/]*")}$`,
+          ),
+      );
+    const readEnvPatterns = toEnvRegexes(readEnvRules, "Read");
+    const grepEnvPatterns = toEnvRegexes(grepEnvRules, "Grep");
+
+    for (const safe of [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.dist",
+      ".env.development.example",
+      ".env.dev.example",
+      ".env.test.example",
+      ".env.staging.example",
+      ".env.production.example",
+      ".env.secret.example",
+      "apps/web/.env.example",
+      "apps/web/.env.development.example",
+    ]) {
+      expect(
+        readEnvPatterns.some((re) => re.test(safe)),
+        `Read ${safe}`,
+      ).toBe(false);
+      expect(
+        grepEnvPatterns.some((re) => re.test(safe)),
+        `Grep ${safe}`,
+      ).toBe(false);
+    }
+    for (const secret of [
+      ".env",
+      ".env.local",
+      ".env.dev",
+      ".env.development",
+      ".env.development.local",
+      ".env.test",
+      ".env.testing",
+      ".env.e2e",
+      ".env.staging",
+      ".env.stage",
+      ".env.stg",
+      ".env.prod",
+      ".env.production",
+      ".env.production.local",
+      ".env.preview",
+      ".env.qa",
+      ".env.uat",
+      ".env.ci",
+      ".env.docker",
+      ".env.vercel",
+      ".env.live",
+      ".env.sandbox",
+      ".env.secret",
+      ".env.secrets",
+      ".env.keys",
+      ".env.vault",
+      ".env.private",
+      ".env.credentials",
+      ".env.bak",
+      ".env.backup",
+      ".env.override",
+      "apps/api/.env",
+      "apps/api/.env.production",
+      "apps/api/.env.stage",
+    ]) {
+      expect(
+        readEnvPatterns.some((re) => re.test(secret)),
+        `Read ${secret}`,
+      ).toBe(true);
+      expect(
+        grepEnvPatterns.some((re) => re.test(secret)),
+        `Grep ${secret}`,
+      ).toBe(true);
+    }
   });
 
   it("recognizes the managed namespace only", () => {

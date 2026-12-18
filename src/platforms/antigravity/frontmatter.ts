@@ -3,9 +3,11 @@ import { markdownFrontmatterLines, resolveModel, yamlScalar } from "../shared/se
 import type { PersonaItem } from "../types.js";
 import type { AntigravityGlobalAgentFrontmatter } from "./global-discovery.js";
 
-/** Default tools granted to Antigravity orchestrator so it can inspect files, run commands, and delegate to subagents natively. */
+/** Default tools granted to Antigravity orchestrator so it can inspect/edit files, run commands, and delegate to subagents natively. */
 export const ANTIGRAVITY_ORCHESTRATOR_TOOLS = [
   "read_file",
+  "edit_file",
+  "write_file",
   "run_command",
   "invoke_subagent",
   "define_subagent",

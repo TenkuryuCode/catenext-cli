@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,12 @@ import {
   assertHumanTty,
   injectApprovalTty,
 } from "../commands/shared.js";
+import { checkGraphFreshness, symbolSearch } from "../db/graph-index.js";
+import { LocalStore } from "../db/store.js";
+import { MICRO_REINDEX_MAX_FILES } from "../graph/freshness.js";
+import { indexProjectGraph } from "../graph/indexer.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
+import { slow } from "../test-helpers/slow.js";
 import { assertAllowedWorkspaceRoot, assertRootPathPolicy } from "./context.js";
 import { LocalService } from "./index.js";
 import { createServiceContext, handoff, plan } from "./test-helpers.js";
@@ -265,7 +271,11 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
       stdout.push(String(line));
     });
   });
-  afterEach(() => injectApprovalTty(undefined));
+  afterEach(() => {
+    injectApprovalTty(undefined);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   const card = async (taskId: string) => {
     const brief = await ctx.service.callTool("session_brief", { verbose: true });
@@ -467,6 +477,282 @@ describe("CLI approve gate (catenext task approve / review approve)", () => {
     ).rejects.toMatchObject({ code: "invalid_transition" });
     expect(prompts).toEqual([]);
   });
+
+  it("emits epic_completed next_steps in JSON and human output, and never fails when auto-reindex errors", async () => {
+    const { epic, id } = await ctx.draft([plan("only")]);
+    const taskId = id("only");
+    await ctx.manage("approve_plan", taskId);
+    await ctx.service.callTool("manage_task", { action: "start", task_id: taskId });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: taskId,
+      handoff_summary: handoff(),
+    });
+    const reviewCard = await card(taskId);
+    const inspectSpy = vi
+      .spyOn(LocalStore.prototype, "inspect")
+      .mockRejectedValueOnce(new Error("reindex boom"));
+
+    await approveWithHumanGate(ctx.service, "approve", taskId, {
+      ifSnapshot: reviewCard.approval_snapshot,
+      json: true,
+    });
+    expect(inspectSpy).toHaveBeenCalledTimes(1);
+    expect(stdout).toHaveLength(1);
+    const parsed = JSON.parse(stdout[0] ?? "{}") as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      task_id: taskId,
+      status: "DONE",
+      epic_completed: true,
+      epic_id: epic.id,
+      next_steps: [
+        expect.stringContaining("sync-board"),
+        expect.stringMatching(/CHANGELOG\.md.*@scribe/),
+        expect.stringMatching(/fresh chat session/i),
+      ],
+    });
+    expect(await status(taskId)).toBe("DONE");
+
+    // Human output prints concise next_steps; CATENEXT_NO_AUTO_REINDEX=1 skips inspect on approve.
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    stdout.length = 0;
+    const { epic: epic2, id: id2 } = await ctx.draft([plan("solo")]);
+    const taskId2 = id2("solo");
+    await ctx.manage("approve_plan", taskId2);
+    await ctx.service.callTool("manage_task", { action: "start", task_id: taskId2 });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: taskId2,
+      handoff_summary: handoff(),
+    });
+    const reviewCard2 = await card(taskId2);
+    inspectSpy.mockClear();
+    await approveWithHumanGate(ctx.service, "approve", taskId2, {
+      ifSnapshot: reviewCard2.approval_snapshot,
+    });
+    expect(inspectSpy).not.toHaveBeenCalled();
+    const out = stdout.join("\n");
+    expect(out).toContain(`Epic completed (${epic2.id})`);
+    expect(out).toContain("sync-board");
+    expect(out).toContain("CHANGELOG.md");
+    expect(out).toContain("@scribe");
+    expect(out).toMatch(/fresh chat session/i);
+  });
+
+  it("auto-reindexes a stale code graph after review approve unless disabled", async () => {
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    const { id } = await ctx.draft([plan("g1")]);
+    await ctx.manage("approve_plan", id("g1"));
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("g1") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: id("g1"),
+      handoff_summary: handoff(),
+    });
+    const reviewCard = await card(id("g1"));
+
+    const file = join(ctx.root, "sample.ts");
+    await writeFile(file, "export const v = 1;\n");
+    const store = new LocalStore(ctx.service.stateFile);
+    await store.writeRaw((db) => indexProjectGraph(db, ctx.config.project_id, ctx.root));
+    const isStale = () =>
+      store.inspect(
+        (db) =>
+          checkGraphFreshness(db, ctx.config.project_id, [{ rootId: null, dir: ctx.root }]).stale,
+      );
+    expect(await isStale()).toBe(false);
+
+    // Mutate file with a newer mtime so graph becomes stale; approve should refresh it.
+    await writeFile(file, "export const v = 2;\nexport const extra = 3;\n");
+    const future = new Date(Date.now() + 2000);
+    await utimes(file, future, future);
+    expect(await isStale()).toBe(true);
+    vi.unstubAllEnvs();
+
+    await approveWithHumanGate(ctx.service, "approve", id("g1"), {
+      ifSnapshot: reviewCard.approval_snapshot,
+      json: true,
+    });
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0] ?? "{}")).toMatchObject({ task_id: id("g1"), status: "DONE" });
+    expect(await isStale()).toBe(false);
+  });
+
+  it(
+    "post-DONE auto-reindex picks up newly committed and older committed files in >100-file clean git repo and falls back above MICRO_REINDEX_MAX_FILES",
+    async () => {
+      const git = (...args: string[]) =>
+        execFileSync(
+          "git",
+          ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", ...args],
+          { cwd: ctx.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        ).trim();
+
+      git("init", "-q", "-b", "main");
+      await writeFile(join(ctx.root, ".gitignore"), ".catenext/\n");
+      await mkdir(join(ctx.root, "src"), { recursive: true });
+      const baseTime = Date.now() - 120_000;
+      for (let i = 0; i < 105; i++) {
+        const p = join(ctx.root, `src/f-${String(i).padStart(3, "0")}.ts`);
+        await writeFile(p, `export const sym_${i} = ${i};\n`);
+        const t = new Date(baseTime + i * 1000);
+        await utimes(p, t, t);
+      }
+      git("add", ".");
+      git("commit", "-q", "-m", "seed");
+
+      vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+      const { id } = await ctx.draft([plan("t-small"), plan("t-large")]);
+      const store = new LocalStore(ctx.service.stateFile);
+      await store.writeRaw((db) => indexProjectGraph(db, ctx.config.project_id, ctx.root));
+
+      // Warm freshness cache as clean.
+      await store.inspect((db) =>
+        checkGraphFreshness(db, ctx.config.project_id, [{ rootId: null, dir: ctx.root }]),
+      );
+
+      // Commit 1 brand-new file and 1 modification to the oldest file (index 0); git status stays clean.
+      const brandNew = join(ctx.root, "src/brand-new.ts");
+      await writeFile(brandNew, "export function brandNewSymbol() { return 99; }\n");
+      const oldest = join(ctx.root, "src/f-000.ts");
+      await writeFile(
+        oldest,
+        "export const sym_0 = 0;\nexport function oldestUpdated() { return 1; }\n",
+      );
+      const future = new Date(Date.now() + 5_000);
+      await utimes(oldest, future, future);
+      git("add", ".");
+      git("commit", "-q", "-m", "small change");
+      expect(git("status", "--porcelain")).toBe("");
+
+      await ctx.manage("approve_plan", id("t-small"));
+      await ctx.service.callTool("manage_task", { action: "start", task_id: id("t-small") });
+      await ctx.service.callTool("manage_task", {
+        action: "record",
+        task_id: id("t-small"),
+        handoff_summary: handoff({ files_modified: ["src/brand-new.ts", "src/f-000.ts"] }),
+      });
+      const smallCard = await card(id("t-small"));
+      vi.unstubAllEnvs();
+
+      await approveWithHumanGate(ctx.service, "approve", id("t-small"), {
+        ifSnapshot: smallCard.approval_snapshot,
+        json: true,
+      });
+      expect(
+        symbolSearch(ctx.service.stateFile, ctx.config.project_id, "brandNewSymbol"),
+      ).toHaveLength(1);
+      expect(
+        symbolSearch(ctx.service.stateFile, ctx.config.project_id, "oldestUpdated"),
+      ).toHaveLength(1);
+
+      // Now commit > MICRO_REINDEX_MAX_FILES new files; approve must fall back to full/incremental index.
+      const batchCount = MICRO_REINDEX_MAX_FILES + 2;
+      const batchPaths: string[] = [];
+      for (let i = 0; i < batchCount; i++) {
+        const rel = `src/batch-${i}.ts`;
+        batchPaths.push(rel);
+        await writeFile(join(ctx.root, rel), `export function batchFn_${i}() { return ${i}; }\n`);
+      }
+      git("add", ".");
+      git("commit", "-q", "-m", "large batch");
+      expect(git("status", "--porcelain")).toBe("");
+      const batchSha = git("rev-parse", "HEAD");
+
+      vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+      await ctx.manage("approve_plan", id("t-large"));
+      await ctx.service.callTool("manage_task", { action: "start", task_id: id("t-large") });
+      await ctx.service.callTool("manage_task", {
+        action: "record",
+        task_id: id("t-large"),
+        handoff_summary: handoff({
+          files_modified: batchPaths.slice(0, 15),
+          last_commit_hash: batchSha,
+        }),
+      });
+      const largeCard = await card(id("t-large"));
+      vi.unstubAllEnvs();
+
+      await approveWithHumanGate(ctx.service, "approve", id("t-large"), {
+        ifSnapshot: largeCard.approval_snapshot,
+        json: true,
+      });
+      expect(
+        symbolSearch(ctx.service.stateFile, ctx.config.project_id, `batchFn_${batchCount - 1}`),
+      ).toHaveLength(1);
+    },
+    slow(30_000),
+  );
+
+  it("post-DONE auto-reindex fails fast when lock is contended during writeRaw", async () => {
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    const { id } = await ctx.draft([plan("lock-fast")]);
+    await ctx.manage("approve_plan", id("lock-fast"));
+    await ctx.service.callTool("manage_task", { action: "start", task_id: id("lock-fast") });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: id("lock-fast"),
+      handoff_summary: handoff({ files_modified: ["src/lock-test.ts"] }),
+    });
+    const reviewCard = await card(id("lock-fast"));
+
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    const file = join(ctx.root, "src/lock-test.ts");
+    await writeFile(file, "export const a = 1;\n");
+    const store = new LocalStore(ctx.service.stateFile);
+    await store.writeRaw((db) => indexProjectGraph(db, ctx.config.project_id, ctx.root));
+    await writeFile(file, "export const a = 2;\n");
+    const future = new Date(Date.now() + 5_000);
+    await utimes(file, future, future);
+    vi.unstubAllEnvs();
+
+    const lockPath = `${ctx.service.stateFile}.lock`;
+    const origWriteRaw = LocalStore.prototype.writeRaw;
+    vi.spyOn(LocalStore.prototype, "writeRaw").mockImplementationOnce(async function (
+      this: LocalStore,
+      run,
+    ) {
+      await writeFile(
+        lockPath,
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+      );
+      return await origWriteRaw.call(this, run);
+    });
+    try {
+      const t0 = Date.now();
+      await approveWithHumanGate(ctx.service, "approve", id("lock-fast"), {
+        ifSnapshot: reviewCard.approval_snapshot,
+        json: true,
+      });
+      expect(Date.now() - t0).toBeLessThan(2_000);
+      expect(await status(id("lock-fast"))).toBe("DONE");
+    } finally {
+      await rm(lockPath, { force: true });
+    }
+  });
+
+  it("omits epic_completed and next_steps when other tasks in the epic remain open", async () => {
+    const { id } = await ctx.draft([plan("part-1"), plan("part-2")]);
+    const taskId = id("part-1");
+    await ctx.manage("approve_plan", taskId);
+    await ctx.service.callTool("manage_task", { action: "start", task_id: taskId });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: taskId,
+      handoff_summary: handoff(),
+    });
+    const reviewCard = await card(taskId);
+    await approveWithHumanGate(ctx.service, "approve", taskId, {
+      ifSnapshot: reviewCard.approval_snapshot,
+      json: true,
+    });
+    expect(stdout).toHaveLength(1);
+    const parsed = JSON.parse(stdout[0] ?? "{}") as Record<string, unknown>;
+    expect(parsed).toMatchObject({ task_id: taskId, status: "DONE" });
+    expect("epic_completed" in parsed).toBe(false);
+    expect("epic_id" in parsed).toBe(false);
+    expect("next_steps" in parsed).toBe(false);
+  });
 });
 
 describe("human gate matrix (assertHumanTty for `approval mode` and `unlock`; real detectAgentHost, injected env/process table)", () => {
@@ -614,5 +900,163 @@ describe("workspace root path policy (injected platform)", () => {
       expect(() => check("/ETC/app")).not.toThrow();
       denied(() => check("/ETC/app", "darwin"), /system/);
     });
+  });
+});
+
+describe("elicitation / human decision approval parity (BE-3)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  async function enableChatApproval() {
+    await mkdir(join(ctx.root, ".catenext"), { recursive: true });
+    await writeFile(
+      join(ctx.root, ".catenext", "config.yaml"),
+      JSON.stringify({ ...ctx.config, approval: { mode: "chat" } }),
+    );
+  }
+
+  async function moveToReview(taskId: string, filesModified: string[] = []) {
+    await ctx.service.callTool("manage_task", { action: "start", task_id: taskId });
+    await ctx.service.callTool("manage_task", {
+      action: "record",
+      task_id: taskId,
+      handoff_summary: handoff({ files_modified: filesModified }),
+    });
+    const brief = await ctx.service.callTool("session_brief", {});
+    const pending = brief.pending_approvals.find((c) => c.task_id === taskId);
+    expect(pending?.approval_snapshot).toBeTruthy();
+    if (!pending?.approval_snapshot) throw new Error(`Missing pending approval for ${taskId}`);
+    return pending.approval_snapshot;
+  }
+
+  it("returns unlocked_task_ids, epic_completed, epic_id, and next_steps from applyElicitationDecision", async () => {
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    await enableChatApproval();
+    const { epic, id } = await ctx.draft([
+      plan("first"),
+      plan("second", { depends_on: ["first"] }),
+    ]);
+
+    const brief0 = await ctx.service.callTool("session_brief", {});
+    const planCard1 = brief0.pending_approvals.find((c) => c.task_id === id("first"));
+    expect(planCard1?.approval_snapshot).toBeTruthy();
+    if (!planCard1?.approval_snapshot) return;
+    const planOutcome = await ctx.service.applyElicitationDecision({
+      taskId: id("first"),
+      action: "approve_plan",
+      ifSnapshot: planCard1.approval_snapshot,
+      decision: "approve",
+    });
+    expect(planOutcome).toMatchObject({
+      task_id: id("first"),
+      action: "approve_plan",
+      status: "approved",
+      new_status: "TODO",
+    });
+    expect("unlocked_task_ids" in planOutcome).toBe(false);
+    expect("epic_completed" in planOutcome).toBe(false);
+
+    await ctx.manage("approve_plan", id("second"));
+    const reviewSnap1 = await moveToReview(id("first"));
+    const firstOutcome = await ctx.service.applyElicitationDecision({
+      taskId: id("first"),
+      action: "approve",
+      ifSnapshot: reviewSnap1,
+      decision: "approve",
+    });
+    expect(firstOutcome).toMatchObject({
+      task_id: id("first"),
+      status: "approved",
+      new_status: "DONE",
+      unlocked_task_ids: [id("second")],
+    });
+    expect("epic_completed" in firstOutcome).toBe(false);
+    expect("epic_id" in firstOutcome).toBe(false);
+    expect("next_steps" in firstOutcome).toBe(false);
+
+    const reviewSnap2 = await moveToReview(id("second"));
+    const secondOutcome = await ctx.service.applyElicitationDecision({
+      taskId: id("second"),
+      action: "approve",
+      ifSnapshot: reviewSnap2,
+      decision: "approve",
+    });
+    expect(secondOutcome).toMatchObject({
+      task_id: id("second"),
+      status: "approved",
+      new_status: "DONE",
+      unlocked_task_ids: [],
+      epic_completed: true,
+      epic_id: epic.id,
+      next_steps: [
+        expect.stringContaining("sync-board"),
+        expect.stringMatching(/CHANGELOG\.md.*@scribe/),
+        expect.stringMatching(/fresh chat session/i),
+      ],
+    });
+  });
+
+  it("runs best-effort post-approve auto-reindex after applyElicitationDecision commits and skips on approve_plan or error", async () => {
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    await enableChatApproval();
+    const { id } = await ctx.draft([plan("r1"), plan("r2")]);
+
+    const file = join(ctx.root, "elicit.ts");
+    await writeFile(file, "export const v = 1;\n");
+    const store = new LocalStore(ctx.service.stateFile);
+    await store.writeRaw((db) => indexProjectGraph(db, ctx.config.project_id, ctx.root));
+
+    await ctx.manage("approve_plan", id("r1"));
+    const snap1 = await moveToReview(id("r1"), ["elicit.ts"]);
+    const brief = await ctx.service.callTool("session_brief", {});
+    const planCard2 = brief.pending_approvals.find((c) => c.task_id === id("r2"));
+    expect(planCard2?.approval_snapshot).toBeTruthy();
+    if (!planCard2?.approval_snapshot) return;
+
+    await writeFile(file, "export const v = 2;\nexport const added = 3;\n");
+    const future = new Date(Date.now() + 2000);
+    await utimes(file, future, future);
+    vi.unstubAllEnvs();
+
+    // approve_plan does not invoke post-approve auto-reindex.
+    const inspectSpy = vi.spyOn(LocalStore.prototype, "inspect");
+    await ctx.service.applyElicitationDecision({
+      taskId: id("r2"),
+      action: "approve_plan",
+      ifSnapshot: planCard2.approval_snapshot,
+      decision: "approve",
+    });
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    // approve triggers auto-reindex and refreshes the stale graph.
+    await ctx.service.applyElicitationDecision({
+      taskId: id("r1"),
+      action: "approve",
+      ifSnapshot: snap1,
+      decision: "approve",
+    });
+    expect(inspectSpy).toHaveBeenCalledTimes(1);
+    const staleAfter = await store.inspect(
+      (db) =>
+        checkGraphFreshness(db, ctx.config.project_id, [{ rootId: null, dir: ctx.root }]).stale,
+    );
+    expect(staleAfter).toBe(false);
+
+    // Best-effort: inspect failure must not fail an already-committed approval.
+    vi.stubEnv("CATENEXT_NO_AUTO_REINDEX", "1");
+    const snap2 = await moveToReview(id("r2"));
+    vi.unstubAllEnvs();
+    inspectSpy.mockClear();
+    inspectSpy.mockRejectedValueOnce(new Error("reindex exploded"));
+    const outcome2 = await ctx.service.applyHumanDecision({
+      taskId: id("r2"),
+      action: "approve",
+      ifSnapshot: snap2,
+      decision: "approve",
+    });
+    expect(outcome2).toMatchObject({ status: "approved", new_status: "DONE" });
+    expect(inspectSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -161,7 +161,7 @@ export function lockScopeKey(projectId: string, repoName: string): string {
 // Entitas task
 // ---------------------------------------------------------------------------
 
-export const TaskScopeFilesSchema = z.array(z.string().trim().min(1).max(300)).max(20);
+export const TaskScopeFilesSchema = z.array(z.string().trim().min(1).max(300)).max(30);
 export const TaskVerifyCommandSchema = z.string().trim().min(1).max(300);
 export const TaskDocRefsSchema = z.array(z.string().trim().min(1).max(160)).max(10);
 

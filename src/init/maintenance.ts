@@ -12,8 +12,10 @@ import {
 import { catenextSubagentFiles, generatorVersion, SUBAGENT_DIRS } from "../agents/subagents.js";
 import { CONFIG_PATH, configuredPlatforms, parseConfig, stateFilePath } from "../core/config.js";
 import {
+  type AntigravityGlobalManagedStatus,
   type AntigravityGlobalSyncPlan,
   applyAntigravityGlobalEdits,
+  detectManagedAntigravityGlobal,
   planAntigravityGlobalClean,
   planAntigravityGlobalSync,
   summarizeAntigravityGlobalEdits,
@@ -24,6 +26,7 @@ import {
   AGENTS_MD,
   BLOCK_START,
   brokenAgentsBlock,
+  extractAgentsBlock,
   removeAgentsBlock,
   upsertAgentsBlock,
 } from "./agents-md.js";
@@ -33,7 +36,9 @@ import {
   planClaudeSettings,
   planClaudeSettingsRemoval,
 } from "./claude-settings.js";
+import { renderChangelogTemplate } from "./clean-code-baseline.js";
 import { stripObsoleteConfigKeys, updateConfig } from "./config-file.js";
+import { readGeneratedVersion } from "./drift.js";
 import { ensureGitignore } from "./gitignore.js";
 import {
   adapterServerKeys,
@@ -55,12 +60,136 @@ import { applyRepoEdits, type FileEdit, readRepoFile } from "./repo-files.js";
 
 export type { FileEdit } from "./repo-files.js";
 export {
+  type AntigravityGlobalManagedStatus,
   type AntigravityGlobalSyncPlan,
   applyAntigravityGlobalEdits,
+  detectManagedAntigravityGlobal,
   planAntigravityGlobalClean,
   planAntigravityGlobalSync,
   summarizeAntigravityGlobalEdits,
 };
+
+export const CHANGELOG_MD = "CHANGELOG.md";
+
+/** Concise Indonesian next-step hint when context/docs changed (keeps CLI locale-id output English-free). */
+export const SCRIBE_DOC_TIDY_HINT =
+  "Delegasikan audit singkat dokumen (`sync-board`, `blueprint`, `docs_index`, `CHANGELOG.md`) ke `@scribe` lalu terapkan perubahan lewat `save_document`.";
+
+const CONTEXT_OR_DOC_PATHS = new Set([CONFIG_PATH, AGENTS_MD, MASTER_PROMPT_FILE, CHANGELOG_MD]);
+
+/** Return true when planned or applied paths touch project context or managed docs. */
+export function hasContextOrDocsChanges(paths: readonly string[]): boolean {
+  return paths.some(
+    (path) => CONTEXT_OR_DOC_PATHS.has(path) || (path.endsWith(".md") && path.includes("CATENEXT")),
+  );
+}
+
+const normalizeChangelogKey = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * Pure helper to insert a single concise bullet under `## [Unreleased]` without duplicates.
+ * Creates `## [Unreleased]` only when missing and preserves existing history and line endings.
+ */
+export function insertChangelogUnreleasedEntry(content: string, entry: string): string {
+  const normalized = entry
+    .trim()
+    .replace(/^[-*]\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return content;
+
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  if (content.trim().length === 0) {
+    return `# Changelog${eol}${eol}## [Unreleased]${eol}${eol}- ${normalized}${eol}`;
+  }
+
+  const hadTrailingNewline = content.endsWith("\n");
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  if (hadTrailingNewline) lines.pop();
+
+  const bullet = `- ${normalized}`;
+  const key = normalizeChangelogKey(normalized);
+  const unreleasedIdx = lines.findIndex((line) => /^##\s+\[Unreleased\]\s*$/i.test(line));
+
+  if (unreleasedIdx !== -1) {
+    const nextIdx = lines.findIndex((line, idx) => idx > unreleasedIdx && /^##\s+/.test(line));
+    const sectionEnd = nextIdx === -1 ? lines.length : nextIdx;
+    for (let i = unreleasedIdx + 1; i < sectionEnd; i++) {
+      const match = /^\s*[-*]\s+(.+?)\s*$/.exec(lines[i] ?? "");
+      if (match?.[1] && normalizeChangelogKey(match[1]) === key) return content;
+    }
+
+    let i = unreleasedIdx + 1;
+    while (i < sectionEnd && (lines[i] ?? "").trim() === "") i++;
+
+    if (i < sectionEnd && /^###\s+/.test(lines[i] ?? "")) {
+      const insert = i === unreleasedIdx + 1 ? ["", bullet, ""] : [bullet, ""];
+      lines.splice(i, 0, ...insert);
+    } else if (i === sectionEnd) {
+      if (i === unreleasedIdx + 1) {
+        const needsAfter = i < lines.length && (lines[i] ?? "").trim() !== "";
+        lines.splice(i, 0, "", bullet, ...(needsAfter ? [""] : []));
+      } else {
+        const needsAfter = sectionEnd < lines.length && (lines[sectionEnd] ?? "").trim() !== "";
+        lines.splice(unreleasedIdx + 2, 0, bullet, ...(needsAfter ? [""] : []));
+      }
+    } else {
+      let insertAt = i;
+      while (insertAt < sectionEnd && /^\s*[-*]\s+/.test(lines[insertAt] ?? "")) insertAt++;
+      lines.splice(insertAt, 0, bullet);
+    }
+  } else {
+    const firstH2 = lines.findIndex((line) => /^##\s+/.test(line));
+    if (firstH2 !== -1) {
+      const block = ["## [Unreleased]", "", bullet, ""];
+      if (firstH2 > 0 && (lines[firstH2 - 1] ?? "").trim() !== "") block.unshift("");
+      lines.splice(firstH2, 0, ...block);
+    } else {
+      if (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() !== "") lines.push("");
+      lines.push("## [Unreleased]", "", bullet);
+    }
+  }
+
+  return `${lines.join(eol)}${hadTrailingNewline ? eol : ""}`;
+}
+
+export interface VersionChangeInfo {
+  changed: boolean;
+  previousVersions: string[];
+  currentVersion: string;
+}
+
+/**
+ * Inspect existing managed AGENTS.md block and subagent stubs for `catenext:version` headers.
+ * Returns `changed: true` when at least one recorded version differs from `currentVersion`.
+ */
+export async function detectVersionChange(
+  root: string,
+  currentVersion: string | undefined,
+  platforms?: readonly PlatformId[],
+): Promise<VersionChangeInfo> {
+  const version = currentVersion ?? "";
+  if (!version) return { changed: false, previousVersions: [], currentVersion: "" };
+  const found = new Set<string>();
+  const agents = await readRepoFile(root, AGENTS_MD).catch(() => null);
+  const block = agents ? extractAgentsBlock(agents) : undefined;
+  const agentsVersion = block ? readGeneratedVersion(block) : undefined;
+  if (agentsVersion) found.add(agentsVersion);
+
+  const stubPaths = await catenextSubagentFiles(root, platforms).catch(() => [] as string[]);
+  for (const stubPath of stubPaths) {
+    const content = await readRepoFile(root, stubPath).catch(() => null);
+    const stubVersion = readGeneratedVersion(content);
+    if (stubVersion) found.add(stubVersion);
+  }
+
+  const previousVersions = [...found].filter((v) => v !== version).sort();
+  return {
+    changed: previousVersions.length > 0,
+    previousVersions,
+    currentVersion: version,
+  };
+}
 
 export interface Finding {
   level: "ok" | "fixable" | "warn";
@@ -83,21 +212,27 @@ export interface AntigravityGlobalSyncOption {
   homeDir?: string;
   personas?: readonly PersonaItem[];
   pruneObsolete?: boolean;
+  /** Disable auto-refreshing existing managed global files during a version upgrade (default true). */
+  autoRefresh?: boolean;
 }
 
 export interface SyncPlan {
   edits: FileEdit[];
   findings: Finding[];
-  /** Opt-in Antigravity global sync plan (present only when explicitly requested). */
+  /** Opt-in Antigravity global sync plan (present when requested or auto-refreshed on version upgrade). */
   global?: AntigravityGlobalSyncPlan;
+  /** True when a version-upgrade refresh of managed artifacts was triggered. */
+  versionChanged?: boolean;
 }
 
-/** Plan repo-only maintenance (plus opt-in Antigravity global sync when explicitly requested); malformed files are never forcibly replaced. */
+/** Plan repo-only maintenance (plus Antigravity global sync when requested or auto-refreshed); malformed files are never forcibly replaced. */
 export async function planSync(opts: {
   root: string;
   platforms?: readonly PlatformId[];
   fix: boolean;
   force?: boolean;
+  /** Refresh all managed artifacts without overwriting unmanaged user files (auto-detected from `version` when omitted). */
+  refresh?: boolean;
   version?: string;
   defaultCommand: () => McpServerEntry;
   antigravityGlobal?: AntigravityGlobalSyncOption;
@@ -114,6 +249,11 @@ export async function planSync(opts: {
   const previous = configuredPlatforms(config);
   const platforms = opts.platforms ?? previous;
   const configured = new Set(previous);
+  const versionInfo =
+    opts.refresh === undefined && opts.version
+      ? await detectVersionChange(root, opts.version, platforms)
+      : undefined;
+  const refresh = Boolean(opts.refresh ?? versionInfo?.changed);
   const edits: FileEdit[] = [];
   const findings: Finding[] = [];
   const add = (path: string, before: string | null, after: string | null) => {
@@ -130,7 +270,7 @@ export async function planSync(opts: {
   const obsolete = configBefore ? stripObsoleteConfigKeys(configBefore) : null;
   let configSource = configBefore;
   if (obsolete && obsolete.removed.length > 0) {
-    if (opts.fix || opts.force) {
+    if (opts.fix || opts.force || refresh) {
       configSource = obsolete.source;
       add(CONFIG_PATH, configBefore, configSource);
       findings.push({
@@ -148,7 +288,7 @@ export async function planSync(opts: {
     findings.push({ level: "warn", message: WINDSURF_UNSUPPORTED });
   const compat = checkConfigCompatibility(config.schema_version);
   if (!compat.ok && compat.reason === "too_old") {
-    if (opts.fix) {
+    if (opts.fix || refresh) {
       add(CONFIG_PATH, configBefore, updateConfig(configSource ?? "", {}));
     } else {
       findings.push({ level: "warn", message: compat.message });
@@ -195,7 +335,7 @@ export async function planSync(opts: {
             (!current.compatible ||
               !entryMatchesRoot(current.entry, root, adapter) ||
               (!!pinned && entryRole(current.entry) !== pinned)));
-        if (needsFix && !opts.fix && !opts.force) {
+        if (needsFix && !opts.fix && !opts.force && !refresh) {
           blocked = true;
           findings.push({
             level: "fixable",
@@ -243,7 +383,7 @@ export async function planSync(opts: {
       }
       const pruned = pruneRetiredServers(text, adapter);
       if (pruned.removed.length > 0) {
-        if (!opts.fix && !opts.force) {
+        if (!opts.fix && !opts.force && !refresh) {
           blocked = true;
           findings.push({
             level: "fixable",
@@ -284,8 +424,8 @@ export async function planSync(opts: {
     );
   }
   if (platforms.includes("claude-code")) {
-    // Additive by default; stale namespace values are pruned only with --fix/--force.
-    const settings = await planClaudeSettings(root, { prune: opts.fix || !!opts.force });
+    // Additive by default; stale namespace values are pruned on --fix/--force or version-upgrade refresh.
+    const settings = await planClaudeSettings(root, { prune: opts.fix || !!opts.force || refresh });
     for (const message of settings.warnings) findings.push({ level: "warn", message });
     for (const value of settings.pruned)
       findings.push({ level: "ok", message: `${value} dipangkas (basi).` });
@@ -324,37 +464,64 @@ export async function planSync(opts: {
         agents,
         config.project_context,
         config.stack,
-        config.project_context ? (opts.version ?? generatorVersion()) : undefined,
+        config.project_context || opts.version ? (opts.version ?? generatorVersion()) : undefined,
       ),
     );
   const master = await readRepoFile(root, MASTER_PROMPT_FILE);
   if (master?.includes(MASTER_MARKER)) add(MASTER_PROMPT_FILE, master, renderMasterPrompt());
 
+  const changelog = await readRepoFile(root, CHANGELOG_MD);
+  if (changelog === null) add(CHANGELOG_MD, null, renderChangelogTemplate());
+
   let globalPlan: AntigravityGlobalSyncPlan | undefined;
   const wantGlobal = Boolean(opts.antigravityGlobal?.agents || opts.antigravityGlobal?.skills);
-  if (wantGlobal && platforms.includes("antigravity")) {
-    globalPlan = await planAntigravityGlobalSync({
-      homeDir: opts.antigravityGlobal?.homeDir,
-      agents: Boolean(opts.antigravityGlobal?.agents),
-      skills: Boolean(opts.antigravityGlobal?.skills),
-      personas: opts.antigravityGlobal?.personas,
-      pruneObsolete: opts.antigravityGlobal?.pruneObsolete,
-    });
-    for (const skipped of globalPlan.skipped) {
-      findings.push({
-        level: "warn",
-        message: `${skipped.displayPath} bukan file yang dikelola Catenext; dilewati.`,
+  const autoGlobal =
+    !wantGlobal &&
+    refresh &&
+    opts.antigravityGlobal?.autoRefresh !== false &&
+    platforms.includes("antigravity");
+  if ((wantGlobal || autoGlobal) && platforms.includes("antigravity")) {
+    const managedGlobal = autoGlobal
+      ? await detectManagedAntigravityGlobal(opts.antigravityGlobal?.homeDir)
+      : undefined;
+    const syncAgents = wantGlobal
+      ? Boolean(opts.antigravityGlobal?.agents)
+      : Boolean(managedGlobal?.hasAgents);
+    const syncSkills = wantGlobal
+      ? Boolean(opts.antigravityGlobal?.skills)
+      : Boolean(managedGlobal?.hasSkills);
+    if (syncAgents || syncSkills) {
+      globalPlan = await planAntigravityGlobalSync({
+        homeDir: opts.antigravityGlobal?.homeDir,
+        agents: syncAgents,
+        skills: syncSkills,
+        personas: opts.antigravityGlobal?.personas,
+        pruneObsolete: opts.antigravityGlobal?.pruneObsolete,
+        ...(autoGlobal ? { existingOnly: true } : {}),
       });
-    }
-    if (globalPlan.edits.length > 0) {
-      findings.push({
-        level: "ok",
-        message: `Antigravity global sync (opt-in): ${globalPlan.edits.length} file direncanakan (workspace .agents/agents/ tetap dipertahankan).`,
-      });
+      for (const skipped of globalPlan.skipped) {
+        findings.push({
+          level: "warn",
+          message: `${skipped.displayPath} bukan file yang dikelola Catenext; dilewati.`,
+        });
+      }
+      if (globalPlan.edits.length > 0) {
+        findings.push({
+          level: "ok",
+          message: autoGlobal
+            ? `Antigravity global (pembaruan versi): ${globalPlan.edits.length} file direncanakan (workspace .agents/agents/ tetap dipertahankan).`
+            : `Antigravity global sync (opt-in): ${globalPlan.edits.length} file direncanakan (workspace .agents/agents/ tetap dipertahankan).`,
+        });
+      }
     }
   }
 
-  return globalPlan ? { edits, findings, global: globalPlan } : { edits, findings };
+  return {
+    edits,
+    findings,
+    ...(globalPlan ? { global: globalPlan } : {}),
+    ...(refresh ? { versionChanged: true } : {}),
+  };
 }
 
 /** Remove only local adapter entries; keep project identity, state and skills by default. */

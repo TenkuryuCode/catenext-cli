@@ -91,7 +91,7 @@ When a plan (`DRAFT → TODO`) or a finished handoff (`NEEDS_REVIEW → DONE`) n
 
 ## Built-in skills
 
-`catenext init` installs 4 Markdown skills in `.catenext/skills/` to keep the orchestrator consistent:
+`catenext init` installs **6** on-demand Markdown skills in `.catenext/skills/` (0 idle tokens until loaded via `load_skill`) to keep the orchestrator consistent:
 
 | Skill | Purpose |
 | --- | --- |
@@ -99,6 +99,8 @@ When a plan (`DRAFT → TODO`) or a finished handoff (`NEEDS_REVIEW → DONE`) n
 | `human-approval-flow` | Approval gate rules (explicit `1/2/3`), `--if-snapshot`, and separate consent for PRs and merges |
 | `docs-hygiene` | Keep `sync-board` and project docs short, secret-free, and archived cleanly |
 | `board-tidy` | Archive and compact finished epics with a preview and your approval, keeping `epic_summary_fts` and docs |
+| `orchestrator-playbook` | Direct-edit vs epic thresholds, critical-partner discussion, parallel waves, anti-AI-slop, low-token `REPORT`, and session rotation |
+| `config-reference` | Safe guide to `.catenext/config.yaml` and `.catenext/init-answers.yaml` |
 
 `quick-start` is an MCP prompt, not a skill file. Older skill files (`quick-start.md`, `cross-agent-sync.md`) are no longer installed and are not deleted; remove them if you do not use them.
 
@@ -122,7 +124,7 @@ When a plan (`DRAFT → TODO`) or a finished handoff (`NEEDS_REVIEW → DONE`) n
 
 - **One MCP server** in `.mcp.json`: `catenext` (`--role orchestrator`) with an absolute `--root`. `init`/`sync` remove a legacy `catenext-worker` entry; until then `verify`/`doctor` report it as `mcp.claude.worker`.
 - **Local settings** (`.claude/settings.local.json`, gitignored) hold `enabledMcpjsonServers`, `permissions.allow`, and `permissions.ask` (mutating MCP tools plus `Bash(catenext task approve *)` and `Bash(catenext review approve *)`).
-- **Shared settings** (`.claude/settings.json`) hold the same two `ask` rules and `permissions.deny`: `Edit` on `.mcp.json`, `.claude/settings*.json`, `.claude/agents/**`, `.catenext/**`, and `Read` on `**/.env` and `**/.env.*`.
+- **Shared settings** (`.claude/settings.json`) hold the same two `ask` rules and `permissions.deny`: `Edit` on `.mcp.json`, `.claude/settings*.json`, `.claude/agents/**`, `.catenext/**`, plus explicit `Read` and `Grep` deny rules on 30 secret `.env` patterns (`**/.env`, `**/.env.local`, `**/.env.*.local`, `**/.env.dev`/`.development`, `**/.env.test`/`.testing`/`.e2e`, `**/.env.staging`/`.stage`/`.stg`, `**/.env.prod`/`.production`/`.preview`, `**/.env.qa`/`.uat`/`.ci`, `**/.env.docker`/`.vercel`/`.live`/`.sandbox`, `**/.env.secret`/`.secrets`/`.keys`/`.vault`/`.private`/`.credentials`, `**/.env.bak`/`.backup`/`.override`); templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) remain readable/editable. **Trade-off:** because deny beats allow in Claude Code, Catenext lists known secret filenames explicitly instead of `.env.*`, so unlisted `.env.<custom>` files remain readable unless you deny them yourself.
 - **Workspace trust:** run `claude` once at the project root (or open the folder in the desktop app) and accept workspace trust so `enabledMcpjsonServers` takes effect.
 - **Your own `CLAUDE.md`:** if it already has your text, `init`/`sync` add a small managed block (`<!-- catenext:entry:start -->` … `<!-- catenext:entry:end -->`) and keep every other line; `remove` takes out only the block.
 
@@ -137,8 +139,8 @@ Read-only personas are `reviewer`, `docs`, `scribe`, and `architect` (matched by
 | Codex | `sandbox_mode = "workspace-write"` | `sandbox_mode = "read-only"` | Plain agent; Codex may apply the parent session's sandbox and MCP config to every agent |
 | OpenCode 1.x | `mode: subagent`, `permission: { edit: allow, bash: allow }`, `tools: { "catenext_*": false }` | `permission: { edit: deny, bash: allow }`, same `tools` | `mode: primary`, `permission: { bash: { "*": allow, "catenext * approve *": ask } }` |
 | OpenCode 2+ | `mode: subagent`, `permissions:` rules `shell` allow, then `catenext_*` deny | Same, plus `edit` deny | Same as 1.x |
-| Antigravity | `tools: [read_file, write_file, edit_file, run_command, send_message]`, `commandExecutionPolicy: auto` | `tools: [read_file, run_command, send_message]`, `commandExecutionPolicy: sandbox` | `mainAgent: true` with delegation tools |
-| VS Code | `tools: ['read', 'edit', 'search', 'execute']` | `tools: ['read', 'search', 'execute']` | `tools: ['agent', 'read', 'search', 'execute', 'web', 'catenext/*']` |
+| Antigravity | `tools: [read_file, write_file, edit_file, run_command, send_message]`, `commandExecutionPolicy: auto` | `tools: [read_file, run_command, send_message]`, `commandExecutionPolicy: sandbox` | `mainAgent: true` with delegation tools plus `edit_file`/`write_file` |
+| VS Code | `tools: ['read', 'edit', 'search', 'execute']` | `tools: ['read', 'search', 'execute']` | `tools: ['agent', 'read', 'edit', 'search', 'execute', 'web', 'catenext/*']` |
 
 Notes:
 
@@ -156,7 +158,7 @@ All six apps get the same body, at most 550 tokens:
 - **Role decisions:** the default approach, what to do when the brief is ambiguous, trade-offs, and hard "never" rules for that role.
 - **Git discipline:** inspect changes compact-first (`git status -s` → `git diff --stat` → `git diff -- <file>`), run VERIFY before any full suite, and run every command from the brief's `WORKDIR` (or the checkout root) without `cd`. Stay on the current checkout and branch; never stash, push, merge, rebase, approve, `git reset --hard`, `git clean`, force a checkout, or rewrite files through `sed -i`/`perl -pi`/heredocs/`python -c`/`node -e`. Implementers commit their own work.
 - **Verify gate:** fix failures inside FILES with at most 2 retries, then reply `ASK`.
-- **Reply format:** one `REPORT` block, or one `ASK:` line when blocked.
+- **Reply format:** one `REPORT` block, or one unified `ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>` line when blocked.
 
 Project-specific rules come from `catenext persona set`.
 
@@ -166,7 +168,7 @@ Catenext writes no allow rules for you. The setup prompt suggests these host set
 
 - **Allow permanently:** the repo's test/build/lint commands, read-only Git, and reading registered `workspace_roots`.
 - **Ask each time:** package installs, migrations, one-off scripts, branch-changing Git, `gh pr create`, and writes outside `WORKDIR`.
-- **Deny for subagents:** `.catenext/**`, `.mcp.json`, host permission configs, `.env*`, `catenext * approve *`, push, and merge.
+- **Deny for subagents:** `.catenext/**`, `.mcp.json`, host permission configs, `.env` and secret `.env.*` globs (excluding `.env.example`/`.sample`/`.template`/`.dist`), `catenext * approve *`, push, and merge.
 
 ---
 
@@ -202,7 +204,7 @@ Only the orchestrator calls Catenext. A persona subagent receives one brief, doe
 | Step | Command | What happens |
 | --- | --- | --- |
 | Start | `catenext task start <id> [--as <alias>]` | A ready `TODO` / `REVISION_REQUESTED` task becomes `IN_PROGRESS`; the delegation (`repo`, `alias`, `startedAt`) is recorded |
-| Brief | `catenext task brief <id> [--max-bytes 3000] [--json]` | Prints the execution package to send verbatim |
+| Brief | `catenext task brief <id> [--max-bytes 3000] [--json]` | Prints the concise English execution package to send verbatim (`--json` is minified by default across `task start`/`brief`/`record`/`block`/`reset`) |
 | Revision brief | `catenext task brief <id> --delta` | After `catenext revise`, prints only the revision number, your feedback, the base branch and commit, VERIFY, and the report format |
 | Record | `catenext task record <id> --commit <sha> --branch <b> --verify "<cmd: output>" [--notes …] [--decision …] [--pr <url> --pr-base <b>]` | Turns the REPORT into a handoff (`NEEDS_REVIEW`); changed files come from Git unless you pass `--file` |
 | Block | `catenext task block <id> --category <c> --reason "<ASK line>"` | The subagent is blocked; `catenext unblock <id>` reopens it |
@@ -210,7 +212,7 @@ Only the orchestrator calls Catenext. A persona subagent receives one brief, doe
 
 ### What the brief contains
 
-`TASK_ID`, `WORKDIR` (only when the task targets another workspace root), `GOAL`, `FILES`, `GRAPH_HINTS` (impact count, symbols, related tests), `CONTRACTS`, prerequisite handoffs, `VERIFY`, `CONSTRAINTS`, `DONE WHEN`, and the `REPORT` format. Empty sections are left out.
+`TASK_ID`, `WORKDIR` (only when the task targets another workspace root), `GOAL`, `FILES`, `GRAPH_HINTS` (impact count, symbols, related tests), `CONTRACTS`, prerequisite handoffs, `VERIFY`, `RULES`, `DONE WHEN` (`VERIFY passes`), and the `REPORT` format. Empty sections are left out.
 
 `--max-bytes` (default 3000) keeps it small. When the brief is too long, Catenext shortens sections in this order: extra constraints, then contracts, then graph hints. The goal, files, `WORKDIR`, VERIFY, and the fixed execution rule are never cut. `--json` lists what was shortened in `trimmed`.
 
@@ -260,7 +262,7 @@ Catenext creates no worktrees or branches; isolation belongs to your app (an IDE
 ## Monitoring, diagnostics, benchmark, retention & backup
 
 ```bash
-# Read-only monitor and local web dashboard (no approve button)
+# Read-only terminal monitor and loopback web dashboard (board, approvals, Settings & Health)
 catenext watch --once
 catenext watch --interval 2000 --epic <epic_id>
 catenext ui [--port 4173] [--host 127.0.0.1] [--interval 2000] [--epic <id>] [--open|--no-open]
@@ -284,7 +286,7 @@ catenext restore ./catenext-backup.sqlite --force
 catenext restore <backup-id>   # files saved by sync/init in .catenext/backups/<id>
 ```
 
-The `ui` dashboard also has a **Settings & Health** tab for the `mcp:` config, with a preview before saving.
+The `ui` dashboard is bound to loopback (`127.0.0.1` by default, with strict `Host` header validation and token-checked mutations) and includes a **Settings & Health** tab for the `mcp:` config, with a preview before saving, plus approval actions for pending cards.
 
 **Two retention tiers:**
 
@@ -295,7 +297,7 @@ The `ui` dashboard also has a **Settings & Health** tab for the `mcp:` config, w
 
 ## Local code graph, FTS5 & optional embeddings
 
-Catenext builds a polyglot code graph and full-text index, **fully offline**: JS/TS (including monorepo workspaces and `tsconfig.json` paths), `.vue`, `.svelte`, Python, Go, Rust, PHP (PSR-4), and Java/Kotlin symbols. The index stores identifier-token search (`symbols_fts`) and named `imports_symbol`/`references` edges in SQLite (schema 17).
+Catenext builds a polyglot code and docs graph plus full-text index, **fully offline**: JS/TS (including monorepo workspaces and `tsconfig.json` paths), `.vue`, `.svelte`, Python, Go, Rust, PHP (PSR-4), Java/Kotlin symbols, and **Markdown** (`.md`/`.mdx` unfenced ATX headings `#`–`###` and relative links). The index stores identifier-token search (`symbols_fts`) and named `imports_symbol`/`references` edges in SQLite (schema 17).
 
 ```bash
 catenext index
@@ -313,10 +315,10 @@ catenext graph files src/auth --glob "**/*.ts" --limit 50 --compact
 catenext search "login handler" --source code --path src/auth --compact
 ```
 
-- `catenext index` skips work when the index is fresh (`--force` rebuilds). Graph queries re-index small sets of changed files automatically; when a full rebuild is needed, `catenext brief` says `Code graph index is stale (…) — run catenext index`.
+- `catenext index` skips work when the index is fresh (`--force` rebuilds). Graph queries re-index small sets of changed files automatically, and `review approve` (plus chat elicitation and `catenext ui` approvals) runs a best-effort auto-reindex after `DONE` (respecting `CATENEXT_NO_AUTO_REINDEX`). When a full rebuild is needed, `catenext brief` says `Code graph index is stale (…) — run catenext index`.
 - `read_symbol` returns one symbol's body (optionally with its imports), capped at `max_lines` (default 120) and 8192 bytes.
 - `graph_impact` walks one or more seed paths level by level (up to 3 hops). `graph_neighbors` supports `direction`.
-- Nested `workspace_roots` are indexed once under their `@<label>/...` prefix. `search_context` snippets are capped at 280 characters.
+- Nested `workspace_roots` are indexed once under their `@<label>/...` prefix. `search_context` (and CLI `catenext search`) defaults to compact single-line plain text, includes `"code"` in default `sources`, and caps snippets at 280 characters.
 
 ### MCP tools
 
@@ -369,7 +371,7 @@ catenext template export -o team.json
 catenext template import team.json [--dry-run] [--personas-only] [--skills-only]
 ```
 
-- `persona set` replaces the persona's rules and regenerates its stubs. `persona remove` refuses while a task is delegated to the persona or it owns a workspace root.
+- `persona set` replaces the persona's rules and regenerates its stubs. `persona remove` refuses while a task is delegated to the persona or it owns a workspace root. The `scribe` (`docs`, read-only) persona is included in `minimal`/`matched`/`all` seeds and ensured on `init`/`sync`/`--reconfigure`; `init` also creates a minimal Keep a Changelog `CHANGELOG.md` only when missing (never overwriting existing history).
 - The MCP `save_document` tool can also update or archive one Markdown section (`section`, `section_content`, `archive`, `archive_section`) instead of rewriting the whole document.
 
 ---
@@ -419,7 +421,7 @@ retention:                # optional
 overrides:                # optional
   default_agent_alias: be
   default_role: backend
-  max_scope_files: 8      # 1–20 or null; keeps tasks small
+  max_scope_files: 8      # 1–30 or null (<= 12–15 recommended); keeps tasks small
   extra_rules:
     - "Always run pnpm test before handoff."
 ```
@@ -433,6 +435,7 @@ The `mcp:` block can never switch off the orchestrator role or the human approva
 | Variable | Effect |
 | --- | --- |
 | `CATENEXT_MCP_COMPACT=0` | Return the full MCP tool list in one page |
+| `CATENEXT_NO_AUTO_REINDEX` | Disable best-effort automatic graph re-indexing on read-only graph tools and post-`DONE` approvals (`0`/`false` keeps it enabled in git hooks) |
 | `CATENEXT_OPENCODE_VERSION` | Skip the `opencode --version` check and use this version (`1`, `2`, or a full version such as `2.0.1`) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Keys for cloud embeddings (never put them in the config) |
 | `NO_COLOR` | Plain output without colors |
@@ -451,7 +454,7 @@ The `mcp:` block can never switch off the orchestrator role or the human approva
 | `config` | - | Validate `.catenext/config.yaml` |
 | `brief` | `session_brief` | Compact session summary and pending approval cards (`--verbose`, `--json`, `--pretty`) |
 | `board` | `get_project_board` | Task board, active first (`--task`, `--status`, `--persona`, `--repo`, `--watch`, `--all`, `--verbose`, `--no-color`, `--pretty`) |
-| `watch` / `ui` | - | Read-only terminal monitor and local web dashboard |
+| `watch` / `ui` | - | Read-only terminal monitor and loopback web dashboard (board, approvals, Settings & Health) |
 | `explain [topic]` | - | Explain error codes and Catenext terms (`-l/--list`, `--json`, `--pretty`) |
 | `epic list\|templates\|create\|update\|delete\|summary\|archive\|restore` | `list_epics`, `create_epic` (+ `update_epic` with `--allow-crud`) | Plan epics and archive finished ones |
 | `task templates\|create\|update\|cancel\|deps` | `create_tasks` (+ `update_task`, `cancel_task`, `set_dependencies` with `--allow-crud`) | Create and edit task plans |
@@ -489,7 +492,7 @@ catenext sync --platform <id> --fix --yes
 catenext verify --platform <id>
 ```
 
-Then restart your app. `sync` refreshes MCP entries, entry pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, and new built-in skills, and leaves your own skills alone. Pass `--force` if stubs or pointers still look outdated (your own `CLAUDE.md` keeps its text). A newer CLI can migrate the database to a schema older versions refuse, so back up first and upgrade a whole team together.
+Then restart your app. Since 1.1.0, `sync` and `init` detect version changes before planning and automatically refresh all managed artifacts across all 6 platforms (MCP entries, entry pointers, `AGENTS.md`/`CATENEXT.md`, persona stubs, obsolete config keys, retired MCP servers, existing managed global Antigravity stubs, and new built-in skills) while preserving unmanaged user files and your own skills. Pass `--force` if stubs or pointers still look outdated (your own `CLAUDE.md` keeps its text). A newer CLI can migrate the database to a schema older versions refuse, so back up first and upgrade a whole team together.
 
 For Antigravity, `--global`, `--global-agents`, and `--global-skills` optionally sync shared global agents and skills (preview with `--dry-run`). During `init`, Catenext checks existing global agents for Antigravity/Gemini, Claude Code, and OpenCode and suggests reusing them.
 

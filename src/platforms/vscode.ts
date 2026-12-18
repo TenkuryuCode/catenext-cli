@@ -5,7 +5,7 @@ import type { PlatformAdapter } from "./types.js";
 
 // Built-in aliases per the VS Code custom-agent reference; only the orchestrator lists Catenext MCP.
 const VSCODE_ORCHESTRATOR_TOOLS =
-  "tools: ['agent', 'read', 'search', 'execute', 'web', 'catenext/*']";
+  "tools: ['agent', 'read', 'edit', 'search', 'execute', 'web', 'catenext/*']";
 const VSCODE_READ_VERIFY_TOOLS = "tools: ['read', 'search', 'execute']";
 const VSCODE_CODING_TOOLS = "tools: ['read', 'edit', 'search', 'execute']";
 

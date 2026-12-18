@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { IdSchema, type PlatformId, PlatformIdSchema, SUPPORTED_PLATFORMS } from "@catenext/shared";
 import { InvalidArgumentError } from "commander";
@@ -15,7 +16,11 @@ import { ConfigError } from "../core/config.js";
 import { GitError } from "../core/git-types.js";
 import { nodeLauncherWarning, stableNodeCommand } from "../core/node-command.js";
 import { BackupError } from "../db/backup.js";
+import { checkGraphFreshness } from "../db/graph-index.js";
+import { LocalStore } from "../db/store.js";
+import { isAutoReindexDisabled } from "../graph/auto-reindex.js";
 import { McpConfigError } from "../init/mcp-config.js";
+import { AUTO_REINDEX_LOCK_TIMEOUT_MS, autoReindexStaleGraph } from "../service/brief-hints.js";
 import { type LocalService, LocalServiceError } from "../service/index.js";
 import { SkillError } from "../skills/index.js";
 import { TemplateBundleError } from "../skills/template-bundle.js";
@@ -258,6 +263,82 @@ function gateError(code: string, message: string): never {
   throw new LocalServiceError(code, message);
 }
 
+const EPIC_COMPLETED_NEXT_STEPS = [
+  "Summarize the completed epic in `sync-board`.",
+  "Delegate a quick docs/`CHANGELOG.md` audit to `@scribe`.",
+  "Start a fresh chat session before the next epic.",
+] as const;
+
+function readHandoffFreshnessHints(
+  db: DatabaseSync,
+  projectId: string,
+  taskId: string,
+): { filesModified: string[]; commitSha?: string } {
+  const row = db
+    .prepare("SELECT handoff_json FROM tasks WHERE project_id = ? AND id = ?")
+    .get(projectId, taskId) as { handoff_json: string | null } | undefined;
+  if (!row?.handoff_json) return { filesModified: [] };
+  try {
+    const parsed = JSON.parse(row.handoff_json) as {
+      files_modified?: unknown;
+      last_commit_hash?: unknown;
+    };
+    const filesModified = Array.isArray(parsed.files_modified)
+      ? parsed.files_modified.filter(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+        )
+      : [];
+    const commitSha =
+      typeof parsed.last_commit_hash === "string" && parsed.last_commit_hash.trim().length > 0
+        ? parsed.last_commit_hash.trim()
+        : undefined;
+    return { filesModified, commitSha };
+  } catch {
+    return { filesModified: [] };
+  }
+}
+
+async function tryAutoReindexAfterApprove(service: LocalService, taskId: string): Promise<void> {
+  if (!existsSync(service.stateFile)) return;
+  try {
+    const config = service.getConfig();
+    const projectId = config.project_id;
+    const store = new LocalStore(service.stateFile, {
+      lockTimeoutMs: AUTO_REINDEX_LOCK_TIMEOUT_MS,
+    });
+    const check = await store.inspect((db) => {
+      db.exec("PRAGMA busy_timeout = 0");
+      const indexed = db.prepare("SELECT 1 FROM files WHERE project_id = ? LIMIT 1").get(projectId);
+      if (!indexed) return undefined;
+      const rootRows = db
+        .prepare("SELECT id, path FROM workspace_roots WHERE project_id = ? ORDER BY path, id")
+        .all(projectId) as Array<{ id: string; path: string }>;
+      const graphRoots = [
+        { rootId: null, dir: service.getRepoRoot() },
+        ...rootRows.map((r) => ({ rootId: r.id, dir: r.path })),
+      ];
+      const hints = readHandoffFreshnessHints(db, projectId, taskId);
+      return {
+        graphRoots,
+        freshness: checkGraphFreshness(db, projectId, graphRoots, {
+          ttlMs: 0,
+          candidateFiles: hints.filesModified,
+          commitSha: hints.commitSha,
+        }),
+      };
+    });
+    if (check?.freshness.stale) {
+      await autoReindexStaleGraph(
+        { config, store, stateFile: service.stateFile },
+        check.graphRoots,
+        check.freshness,
+      );
+    }
+  } catch {
+    // Best-effort post-approval reindex: never fail an already-committed approval.
+  }
+}
+
 /**
  * Validate -> snapshot_changed -> write with snapshot re-checked inside the transaction.
  * Runs directly in both TTY and non-TTY without `--yes` or a `[y/N]` prompt.
@@ -287,7 +368,30 @@ export async function approveWithHumanGate(
     const { from } = APPROVAL_TRANSITIONS[action];
     if (card.status !== from)
       gateError("invalid_transition", `Action ${action} is not valid for status ${card.status}.`);
-    await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
+    if (action !== "approve") {
+      await taskManage(service, { action, task_id: taskId }, Boolean(opts.json), snapshot);
+      return;
+    }
+    const res = await service.callTool(
+      "manage_task",
+      { action, task_id: taskId },
+      { approvalSnapshot: snapshot },
+    );
+    if (!isAutoReindexDisabled()) {
+      await tryAutoReindexAfterApprove(service, taskId);
+    }
+    const nextSteps = res.epic_completed ? [...EPIC_COMPLETED_NEXT_STEPS] : undefined;
+    if (opts.json) {
+      console.log(JSON.stringify(nextSteps ? { ...res, next_steps: nextSteps } : res));
+      return;
+    }
+    if (res.cleanup_warning) console.error(res.cleanup_warning);
+    console.log(`OK ${res.task_id} (${res.status})`);
+    console.log("  Approved locally; PR merge status not verified.");
+    if (nextSteps) {
+      console.log(`  Epic completed${res.epic_id ? ` (${res.epic_id})` : ""}. Next steps:`);
+      for (const step of nextSteps) console.log(`  - ${step}`);
+    }
   } catch (err) {
     if (opts.json && err instanceof LocalServiceError) {
       console.log(JSON.stringify({ error: { code: err.code, message: err.message } }, null, 2));

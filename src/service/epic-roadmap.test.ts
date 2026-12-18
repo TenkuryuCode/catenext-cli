@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import { planFeatureRoadmap } from "./epic.js";
 import { LocalService } from "./index.js";
+import { handoff } from "./test-helpers.js";
 
 let root: string;
 let service: LocalService;
@@ -254,5 +255,37 @@ describe("createRoadmapFromIdea & updateRoadmapOnScopeChange", () => {
         remove_task_ids: [apiTask.id],
       }),
     ).rejects.toThrow(/Hanya task DRAFT/);
+  });
+
+  it("rejects updateEpic on an archived epic with already_archived", async () => {
+    const { epic } = await service.callTool("create_epic", { title: "Completed Epic" });
+    const { created } = await service.callTool("create_tasks", {
+      epic_id: epic.id,
+      tasks: [
+        {
+          ref: "only",
+          title: "Only task",
+          prompt_instruction: "Complete the task and hand off.",
+          depends_on: [],
+          requires_approval: true,
+        },
+      ],
+    });
+    const taskId = created[0]?.task_id;
+    expect(taskId).toBeTruthy();
+    if (!taskId) return;
+    await service.callTool("manage_task", { action: "approve_plan", task_id: taskId });
+    await service.callTool("manage_task", { action: "start", task_id: taskId });
+    await service.callTool("manage_task", {
+      action: "record",
+      task_id: taskId,
+      handoff_summary: handoff(),
+    });
+    await service.callTool("manage_task", { action: "approve", task_id: taskId });
+    await service.archiveEpic(epic.id);
+
+    await expect(service.updateEpic(epic.id, { title: "New Title" })).rejects.toMatchObject({
+      code: "already_archived",
+    });
   });
 });

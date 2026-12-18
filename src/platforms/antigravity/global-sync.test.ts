@@ -19,6 +19,7 @@ import {
   ANTIGRAVITY_GLOBAL_ORCHESTRATOR_MARKER,
   ANTIGRAVITY_GLOBAL_PERSONA_MARKER,
   applyAntigravityGlobalEdits,
+  detectManagedAntigravityGlobal,
   isManagedGlobalAgent,
   isManagedGlobalSkill,
   planAntigravityGlobalClean,
@@ -87,7 +88,7 @@ describe("antigravity global paths & renderers", () => {
     expect(content).toContain("subagent: false");
     expect(content).toContain("mainAgent: true");
     expect(content).toContain(
-      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
+      "tools: [read_file, edit_file, write_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
     );
     expect(content).not.toContain("inheritMcp:");
     expect(content).toContain(ANTIGRAVITY_GLOBAL_MARKER);
@@ -432,5 +433,84 @@ describe("maintenance & interview-setup integration", () => {
     expect(parseAntigravityGlobalChoice("skills")).toEqual({ agents: false, skills: true });
     expect(parseAntigravityGlobalChoice("both")).toEqual({ agents: true, skills: true });
     expect(parseAntigravityGlobalChoice("invalid")).toBeUndefined();
+  });
+
+  it("auto-refreshes only existing managed global Antigravity files on version upgrade", async () => {
+    const agentsDir = resolveAntigravityGlobalAgentsDir(homeDir);
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(join(agentsDir, "custom.md"), "---\nname: custom\n---\nUser agent\n");
+    expect(await detectManagedAntigravityGlobal(homeDir)).toMatchObject({
+      hasAgents: false,
+      hasSkills: false,
+    });
+
+    const staleManaged = [
+      "---",
+      "name: be",
+      "inheritMcp: false",
+      "---",
+      ANTIGRAVITY_GLOBAL_MARKER,
+      ANTIGRAVITY_GLOBAL_PERSONA_MARKER,
+      "Old global body",
+      "",
+    ].join("\n");
+    await writeFile(join(agentsDir, "be.md"), staleManaged);
+    await writeFile(join(agentsDir, "reviewer.md"), "---\nname: reviewer\n---\nUser reviewer\n");
+
+    expect(await detectManagedAntigravityGlobal(homeDir)).toMatchObject({
+      hasAgents: true,
+      hasSkills: false,
+    });
+
+    const existingOnly = await planAntigravityGlobalSync({
+      homeDir,
+      agents: true,
+      skills: false,
+      personas: [BE_PERSONA, REVIEWER_PERSONA, SCRIBE_PERSONA],
+      existingOnly: true,
+    });
+    expect(existingOnly.edits.map((e) => e.displayPath)).toEqual(["~/.gemini/config/agents/be.md"]);
+    expect(existingOnly.edits[0]?.after).not.toContain("inheritMcp");
+    expect(existingOnly.skipped).toEqual([]);
+
+    const cmd = { command: "node", args: ["cli.js"] };
+    await applyInit(
+      repoRoot,
+      await planInit({
+        root: repoRoot,
+        platforms: ["antigravity"],
+        mcpCommand: cmd,
+        version: "1.0.0",
+      }),
+    );
+
+    // Same version does not trigger global auto-refresh.
+    const sameVer = await planSync({
+      root: repoRoot,
+      platforms: ["antigravity"],
+      fix: false,
+      version: "1.0.0",
+      defaultCommand: () => cmd,
+      antigravityGlobal: { homeDir, personas: [BE_PERSONA] },
+    });
+    expect(sameVer.global).toBeUndefined();
+
+    // Version upgrade triggers existing-only refresh of managed global agent; no skills created.
+    const upgraded = await planSync({
+      root: repoRoot,
+      platforms: ["antigravity"],
+      fix: false,
+      version: "2.0.0",
+      defaultCommand: () => cmd,
+      antigravityGlobal: { homeDir, personas: [BE_PERSONA] },
+    });
+    expect(upgraded.global?.edits.map((e) => e.displayPath)).toEqual([
+      "~/.gemini/config/agents/be.md",
+    ]);
+    expect(upgraded.global?.edits[0]?.after).not.toContain("inheritMcp");
+    expect(existsSync(resolveAntigravityGlobalSkillsDir(homeDir))).toBe(false);
+    expect(await readFile(join(agentsDir, "custom.md"), "utf8")).toBe(
+      "---\nname: custom\n---\nUser agent\n",
+    );
   });
 });

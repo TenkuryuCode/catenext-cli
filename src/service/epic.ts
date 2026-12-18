@@ -101,6 +101,7 @@ export async function updateEpic(
     (project, dirty) => {
       const epic = project.epics.find((e) => e.id === epicId);
       if (!epic) fail("not_found", "Epic tidak ditemukan di proyek ini.");
+      if (epic.archived_at) fail("already_archived", "Restore epic before editing archived epic.");
       let changed = false;
       if (parsed.data.title !== undefined && parsed.data.title !== epic.title) {
         epic.title = parsed.data.title;

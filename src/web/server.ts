@@ -165,8 +165,11 @@ function openBrowserUrl(url: string): void {
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 
 function tokensEqual(expected: string, actual: string | string[] | undefined): boolean {
-  if (typeof actual !== "string" || actual.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(actual, "utf8"));
+  if (typeof actual !== "string") return false;
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const actualBuf = Buffer.from(actual, "utf8");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(expectedBuf, actualBuf);
 }
 
 function getBoundPort(server: Server, fallbackPort?: number): number | null {
@@ -178,6 +181,42 @@ function getBoundPort(server: Server, fallbackPort?: number): number | null {
     return fallbackPort;
   }
   return null;
+}
+
+export function isAllowedHost(req: IncomingMessage, boundPort: number | null): boolean {
+  const host = req.headers.host;
+  if (typeof host !== "string" || boundPort === null) {
+    return false;
+  }
+  const trimmed = host.trim();
+  if (!trimmed || /[\s/@?#\\]/.test(trimmed)) {
+    return false;
+  }
+  let hostname: string;
+  let portStr: string | null = null;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end === -1) return false;
+    hostname = trimmed.slice(0, end + 1);
+    const rest = trimmed.slice(end + 1);
+    if (rest.length > 0) {
+      if (!rest.startsWith(":")) return false;
+      portStr = rest.slice(1);
+    }
+  } else {
+    const colon = trimmed.indexOf(":");
+    if (colon !== -1) {
+      if (trimmed.indexOf(":", colon + 1) !== -1) return false;
+      hostname = trimmed.slice(0, colon);
+      portStr = trimmed.slice(colon + 1);
+    } else {
+      hostname = trimmed;
+    }
+  }
+  if (!hostname || !isLoopbackHost(hostname)) return false;
+  if (portStr === null) return boundPort === 80;
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+  return Number(portStr) === boundPort;
 }
 
 export function isAllowedOrigin(req: IncomingMessage, boundPort: number | null): boolean {
@@ -1171,16 +1210,24 @@ export function createUiServer(options: UiServerOptions): {
   };
 
   const server = createServer((req, res) => {
-    const onErr = (err: unknown) => {
+    const onErr = (_err: unknown) => {
       if (!res.headersSent) {
         sendJson(res, 500, {
           error: "internal_error",
-          message: err instanceof Error ? err.message : "Internal server error",
+          message: "Internal server error",
         });
       } else if (!res.writableEnded) {
         res.end();
       }
     };
+
+    if (!isAllowedHost(req, getBoundPort(server, options.port))) {
+      sendJson(res, 403, {
+        error: "forbidden",
+        message: "Invalid or disallowed Host header.",
+      });
+      return;
+    }
 
     if (req.method === "POST") {
       void handlePost(req, res).catch(onErr);

@@ -3,6 +3,7 @@
 How to upgrade Catenext safely, without losing tasks, documents, or your workflow, and what changed in each version.
 
 - [Quick upgrade checklist](#quick-upgrade-checklist)
+- [1.0.x → 1.1.0](#10x--110)
 - [1.0.0 → 1.0.1](#100--101)
 - [0.27.0 → 1.0.0](#0270--100)
 - [0.26.6 → 0.27.0](#0266--0270)
@@ -37,6 +38,20 @@ catenext doctor
 5. **Restart your AI app completely** (quit and reopen) so it starts the new MCP server.
 
 An upgrade never deletes `.catenext/catenext.sqlite` (epics, tasks, handoffs, docs, skills, audit log), but it can migrate it to a newer schema that older versions refuse. Keep the backup from step 1 until everyone who shares the project has upgraded. To roll back, reinstall the old version and run `catenext restore ./catenext-backup.sqlite --force`; changes made after the backup are lost.
+
+---
+
+## 1.0.x → 1.1.0
+
+No database migration (schema stays 17) and no breaking config change. Run `catenext sync --platform <id> --fix --yes`, then start a fresh chat session.
+
+| Area | What changed | What to do |
+| --- | --- | --- |
+| **Version-upgrade auto-refresh** | `catenext sync` and `catenext init` detect version changes before planning and automatically refresh all Catenext-managed artifacts across all 6 platforms (project blocks, `CATENEXT.md`, entry pointers, persona stubs, obsolete config keys, retired MCP servers, and existing managed global Antigravity stubs) while preserving unmanaged user files and honoring `--dry-run`. | Run `catenext sync --platform <id> --fix --yes` and restart your AI app. |
+| **Claude Code `.env` deny rules** | Retires the broad `Read(**/.env.*)` rule and legacy prefix globs (`Read(**/.env.dev*)`, `Read(**/.env.test*)`, `Read(**/.env.staging*)`, `Read(**/.env.prod*)`, `Read(**/.env.secret*)`) into `CLAUDE_DENY_RULES_RETIRED`, replacing them with 30 explicit `Read` and `Grep` secret `.env` deny patterns so `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` stay accessible. Because deny beats allow in Claude Code, unlisted `.env.<custom>` files remain readable unless added to `permissions.deny`. | `sync --fix` / `init` auto-prunes the retired rules. Add any custom `.env.<custom>` secret filenames to `permissions.deny`. |
+| **Built-in skills & `scribe`** | Adds `orchestrator-playbook` and `config-reference` skills (6 total in `.catenext/skills/`, loaded on demand) and ensures the `scribe` (`docs`) persona. Existing skill files are not overwritten automatically. | Refresh older `.catenext/skills/` files (`config-reference.md`, `docs-hygiene.md`, `human-approval-flow.md`) if desired. |
+| **Scope & indexing** | Raises `overrides.max_scope_files` to `1–30` (`<= 12–15` recommended). `catenext index` now indexes `.md`/`.mdx` headings and relative links, and `search_context` defaults to compact plain text including `"code"`. | Optional: adjust `overrides.max_scope_files` in `.catenext/config.yaml`. |
+| **Post-`DONE` & security** | `review approve`, chat elicitation, and `catenext ui` approvals return `unlocked_task_ids` + `epic_completed`/`next_steps` and run best-effort auto-reindex (set `CATENEXT_NO_AUTO_REINDEX=1` to disable). Adds `SECURITY.md`, strict `Host` header validation in `catenext ui`, symlink/traversal checks in `loadBackup`, MCP `allowedTools` enforcement on resources/completions, and expanded secret scrubbing. | Nothing required; keep `catenext ui` bound to loopback. |
 
 ---
 

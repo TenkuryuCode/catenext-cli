@@ -148,7 +148,7 @@ describe("subagent persona — cross-platform & frozen stubs", () => {
     expect(orch).toContain("mainAgent: true");
     expect(orch).not.toContain("inheritMcp:");
     expect(orch).toContain(
-      "tools: [read_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
+      "tools: [read_file, edit_file, write_file, run_command, invoke_subagent, define_subagent, manage_subagents, send_message, manage_task, ask_question, search_web]",
     );
     expect(orch).not.toContain("subagent: true");
     expect(orch).not.toContain("mainAgent: false");
@@ -258,14 +258,14 @@ describe("non-claude stub output is frozen", () => {
   const ctx = { stack: ["node", "ts"], personas, repoName: "app", layout: "monorepo" as const };
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
-  // Frozen after the role decision template and per-host permission parity; budgets verified below.
+  // Frozen after v1.1.0 L1 senior-stub upgrade (direct-edit, critical partner, fast execution, anti-AI-slop).
   const FROZEN: Record<Exclude<PlatformId, "claude-code">, string> = {
-    cursor: "7583a02322ca4a054b179938276b8b206bfb7d9ead0872d391e88031217296d7",
-    antigravity: "1c8e7bd39266d91a6451cbc7038bcb869ff9ee78315269f8e551a0fd1b451583",
-    opencode: "97a7031c4b678d740e971d53b896c172d6946378a632085a1ff72f50201c25b1",
-    codex: "4d13ad69b582689db76bbff970786d0d147d424d158ce5c61dae813a9083a621",
-    vscode: "e8a968db4140a707ca9dad7172b6847cacaafb7666cd1d7a27d91bfd16927321",
-    windsurf: "f30a35b65d087f6684e383b2974b936d3cf28b6f090e9e77ccfb9004e3996900",
+    cursor: "4939ff40eea3e41f587878e78bdc4b3794a5c8718814ba810ccaccec9b965f71",
+    antigravity: "86a66a0022c27fa6b5132e1ea5608810be39e95c46112303cff270d796ff3c5b",
+    opencode: "ace67c1bda76dbb2310c5afef6cec5add2a5dfe50f45fbbe8eb2ba39163331b7",
+    codex: "24168f4fea1b909382a7d76d08d36f375b3fc9cf41118e3982a4ccccaa0d9b1e",
+    vscode: "0b510e88e0a6d8f5727339463ae63d062abe33c3f4a2d669e64e47b6eb310327",
+    windsurf: "f5e95276b66152b0fc0ba8bd8e894793fe6dc282ebc52855c551c4ba62749283",
   };
 
   it.each(Object.keys(FROZEN) as Exclude<PlatformId, "claude-code">[])(
@@ -297,7 +297,7 @@ describe("non-claude stub output is frozen", () => {
 
   it("platform-less renderSubagentBody is byte-identical", () => {
     const body = personas.map((p) => renderSubagentBody(p, ctx)).join("\u0000");
-    expect(sha(body)).toBe("89cf08b5088aa2a5660896b80aeeab24f2938582b0af1783d329259be23d8605");
+    expect(sha(body)).toBe("4050a73d4e9397a8f87498cc643bf49b89d64c16448fa291ae47883b3d39a8a0");
   });
 });
 
@@ -329,6 +329,12 @@ describe("orchestrator stubs describe the 1/2/3 approval flow only", () => {
       expect(stub).not.toContain("--watch");
       expect(stub).not.toContain("--bell");
       expect(stub).not.toContain("human-terminal");
+      expect(stub).toContain("search_context");
+      expect(stub).toContain("catenext search");
+      expect(stub).toContain("get_document('sync-board')");
+      expect(stub).toContain("send verbatim");
+      expect(stub).toContain("verify");
+      expect(stub).not.toContain("CONSTRAINTS");
     }
   });
 
@@ -835,6 +841,8 @@ describe("persona stub execution discipline lines", () => {
           expect(body, label).toContain("git reset --hard");
           expect(body, label).toContain("git clean");
           expect(body, label).toContain("sed -i");
+          expect(body, label).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>");
+          expect(body, label).not.toContain("<task id>");
           const b = measurePromptBudget("persona_stub", body);
           expect(b.withinBudget, `${label} tokens=${b.estimatedTokens}`).toBe(true);
           expect(b.estimatedTokens, `${label} headroom`).toBeLessThanOrEqual(540);

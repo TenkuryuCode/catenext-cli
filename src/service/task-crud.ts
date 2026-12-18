@@ -39,6 +39,7 @@ export async function updateTask(
     (project, dirty, _db, afterSave) => {
       const task = project.tasks.find((t) => t.id === taskId);
       if (!task) fail("not_found", "Task tidak ditemukan di proyek ini.");
+      if (task.archived_at) fail("already_archived", "Restore epic before editing archived task.");
       const data = parsed.data;
       const changedFields: string[] = [];
 
@@ -197,6 +198,8 @@ export async function cancelTask(
       const idx = project.tasks.findIndex((t) => t.id === taskId);
       const task = project.tasks[idx];
       if (!task) fail("not_found", "Task tidak ditemukan di proyek ini.");
+      if (task.archived_at)
+        fail("already_archived", "Restore epic before cancelling archived task.");
       if (task.status === "IN_PROGRESS") {
         fail(
           "task_locked",
@@ -356,6 +359,7 @@ export async function setTaskDependencies(
     (project, dirty, _db, afterSave) => {
       const task = project.tasks.find((t) => t.id === taskId);
       if (!task) fail("not_found", "Task tidak ditemukan di proyek ini.");
+      if (task.archived_at) fail("already_archived", "Restore epic before editing archived task.");
       assertAcyclicTaskDependencies(
         project.tasks.map((t) => (t.id === task.id ? { id: t.id, dependencies: nextDeps } : t)),
       );

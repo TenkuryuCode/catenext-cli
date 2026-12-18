@@ -1,13 +1,18 @@
-import { mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BRIEF_LIMITS, CatenextConfigSchema, InitAnswersSchema } from "@catenext/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { generatorVersion } from "../agents/subagents.js";
+import { LocalStore } from "../db/store.js";
 import { AGENTS_MD, upsertAgentsBlock } from "../init/agents-md.js";
 import { buildProjectContext } from "../init/answers.js";
 import { rmTemp } from "../test-helpers/rm-temp.js";
-import { sessionBriefHints } from "./brief-hints.js";
+import {
+  AUTO_REINDEX_LOCK_TIMEOUT_MS,
+  autoReindexStaleGraph,
+  sessionBriefHints,
+} from "./brief-hints.js";
 import type { ServiceContext } from "./types.js";
 
 afterEach(() => {
@@ -130,6 +135,61 @@ it("emits planned scope overlap and missing --role hints while capping at BRIEF_
   } finally {
     if (prevRole === undefined) delete process.env.CATENEXT_MCP_ROLE;
     else process.env.CATENEXT_MCP_ROLE = prevRole;
+    await rmTemp(dir);
+  }
+});
+
+it("autoReindexStaleGraph uses short lockTimeoutMs on contention and skips readOnly contexts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "catenext-brief-lock-"));
+  const stateFile = join(dir, "state.sqlite");
+  const lockPath = `${stateFile}.lock`;
+  try {
+    const config = CatenextConfigSchema.parse({
+      schema_version: 1,
+      project_id: "22222222-3333-4444-8555-666666666666",
+      repo_name: "test",
+    });
+    const store = new LocalStore(stateFile, { lockTimeoutMs: 5_000 });
+    const freshness = { stale: true, reason: "modified_files", modified_files: ["src/a.ts"] };
+
+    // Read-only context returns null without attempting writeRaw.
+    const spy = vi.spyOn(LocalStore.prototype, "writeRaw");
+    expect(
+      await autoReindexStaleGraph(
+        { config, store, stateFile, capabilities: { readOnly: true } },
+        [{ rootId: null, dir }],
+        freshness,
+      ),
+    ).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+
+    // Simulate a lock appearing right after the existsSync pre-check (TOCTOU):
+    // must time out near AUTO_REINDEX_LOCK_TIMEOUT_MS (150ms) instead of 5000ms.
+    const origWriteRaw = LocalStore.prototype.writeRaw;
+    spy.mockRestore();
+    vi.spyOn(LocalStore.prototype, "writeRaw").mockImplementationOnce(async function (
+      this: LocalStore,
+      run,
+    ) {
+      await writeFile(
+        lockPath,
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+      );
+      return await origWriteRaw.call(this, run);
+    });
+
+    const t0 = Date.now();
+    const res = await autoReindexStaleGraph(
+      { config, store, stateFile },
+      [{ rootId: null, dir }],
+      freshness,
+    );
+    const elapsed = Date.now() - t0;
+    expect(res).toBeNull();
+    expect(elapsed).toBeGreaterThanOrEqual(AUTO_REINDEX_LOCK_TIMEOUT_MS - 50);
+    expect(elapsed).toBeLessThan(2_000);
+  } finally {
+    await rm(lockPath, { force: true });
     await rmTemp(dir);
   }
 });

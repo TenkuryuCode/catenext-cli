@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ProjectContextSchema } from "@catenext/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { upsertAgentsBlock } from "../init/agents-md.js";
 import { applyFileEdits } from "../init/maintenance.js";
@@ -238,6 +239,28 @@ describe("planEntryPointers", () => {
     const planned = new Set([MASTER_PROMPT_FILE]);
     const edits = await planEntryPointers(root, ["claude-code"], { planned });
     expect(edits.map((e) => e.path)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("passes projectContext through so antigravity entry pointer matches lean profile", async () => {
+    const projectContext = ProjectContextSchema.parse({
+      schema_version: 1,
+      platforms: ["antigravity"],
+      work_style: "lean",
+      persona_seed: "matched",
+      stack: ["node", "typescript"],
+      commands: {},
+      folder_map: [],
+      conventions: { commit: "conventional" },
+      docs_index: [],
+      confirmed: true,
+      detected_at: "2026-12-01T00:00:00.000Z",
+      fingerprint: "a".repeat(64),
+    });
+    const edits = await planEntryPointers(root, ["antigravity"], { projectContext });
+    const anti = edits.find((e) => e.path === PLATFORM_ENTRY_FILES.antigravity);
+    expect(anti?.after).toBe(
+      renderEntryPointer("antigravity", ".agents/CATENEXT.md", projectContext),
+    );
   });
 });
 

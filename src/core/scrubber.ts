@@ -202,16 +202,33 @@ export interface ScrubResult<T> {
 
 /**
  * Rules still applied to exempted (skip-key) fields: credentials embedded in a URL userinfo
- * (`https://user:token@host`, `https://ghp_...@host`) are never legitimate identity metadata.
+ * (`https://user:token@host`, `https://ghp_...@host`), secret-named query/fragment params, or
+ * high-confidence token patterns inside URLs are never legitimate identity metadata.
  */
-const URL_USERINFO_TOKEN_KINDS = new Set([
+const URL_TOKEN_KINDS = new Set([
+  "catenext_key",
+  "aws_key",
   "github_token",
   "npm_token",
-  "gitlab_token",
+  "slack_token",
+  "stripe_key",
+  "llm_api_key",
+  "google_api_key",
   "huggingface_token",
+  "gitlab_token",
   "pypi_token",
-  "catenext_key",
+  "jwt",
 ]);
+
+const URL_TOKEN_RULES = RULES.filter((rule) => URL_TOKEN_KINDS.has(rule.kind));
+const URL_USERINFO_TOKEN_PATTERNS = URL_TOKEN_RULES.map(
+  (rule) => new RegExp(rule.pattern.source, rule.pattern.flags.replace("g", "")),
+);
+
+const URL_SPAN_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s"[\]()<>'`{},;]|\[REDACTED:[a-z_]+\])+/gi;
+
+const URL_SECRET_PARAM_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret|token|passw(?:or)?d|pwd|auth|authorization|signature|sig|credential|key)(?:$|[_-])|token|secret|passw(?:or)?d|api[_-]?key|apikey/i;
 
 const URL_USERINFO_RULE: Rule = {
   kind: "url_password",
@@ -220,13 +237,25 @@ const URL_USERINFO_RULE: Rule = {
     if (userinfo.includes("[REDACTED:")) return m;
     const colon = userinfo.indexOf(":");
     if (colon >= 0) return `${scheme}${userinfo.slice(0, colon + 1)}${redact("url_password")}${at}`;
-    const tokenLike = RULES.some(
-      (rule) =>
-        URL_USERINFO_TOKEN_KINDS.has(rule.kind) && new RegExp(rule.pattern.source).test(userinfo),
-    );
+    const tokenLike = URL_USERINFO_TOKEN_PATTERNS.some((pattern) => pattern.test(userinfo));
     return tokenLike ? `${scheme}${redact("url_password")}${at}` : m;
   },
 };
+
+const URL_QUERY_SECRET_RULE: Rule = {
+  kind: "url_query_secret",
+  pattern: /([?&#])([^=&#]+)=([^&#]*)/g,
+  replace: (m, sep, name, value) => {
+    if (!value || value.includes("[REDACTED:") || !URL_SECRET_PARAM_RE.test(name)) return m;
+    return `${sep}${name}=${redact("url_query_secret")}`;
+  },
+};
+
+const URL_CREDENTIAL_RULES: readonly Rule[] = [
+  URL_USERINFO_RULE,
+  URL_QUERY_SECRET_RULE,
+  ...URL_TOKEN_RULES,
+];
 
 function applyRules(text: string, rules: readonly Rule[], counts: Record<string, number>): string {
   let out = text;
@@ -248,7 +277,7 @@ export function scrubText(text: string, counts: Record<string, number> = {}): st
 
 /** Minimal scrub for exempted fields: only URL-embedded credentials are redacted. */
 export function scrubUrlCredentials(text: string, counts: Record<string, number> = {}): string {
-  return applyRules(text, [URL_USERINFO_RULE], counts);
+  return text.replace(URL_SPAN_RE, (url) => applyRules(url, URL_CREDENTIAL_RULES, counts));
 }
 
 /** Sensor semua string di dalam objek/array (rekursif). Kunci objek tidak diubah. */

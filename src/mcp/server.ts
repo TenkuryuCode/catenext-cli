@@ -482,15 +482,27 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
           await sendResult(transport, id, paged.page);
           return;
         }
-        case "resources/list":
-          await sendHandlerResult(transport, id, await listResources(resolveContext));
+        case "resources/list": {
+          const catalog = await resolveToolCatalog();
+          await sendHandlerResult(
+            transport,
+            id,
+            await listResources(resolveContext, catalog.allowedTools),
+          );
           return;
+        }
         case "resources/templates/list":
           await sendHandlerResult(transport, id, listResourceTemplates());
           return;
-        case "resources/read":
-          await sendHandlerResult(transport, id, await readResource(resolveContext, params));
+        case "resources/read": {
+          const catalog = await resolveToolCatalog();
+          await sendHandlerResult(
+            transport,
+            id,
+            await readResource(resolveContext, params, catalog.allowedTools),
+          );
           return;
+        }
         case "resources/subscribe": {
           const outcome = subscribeResource(subscribedUris, params);
           await sendHandlerResult(transport, id, outcome);
@@ -521,9 +533,15 @@ export function createCatenextMcpServer(opts: ServerOptions): CatenextMcpServer 
         case "prompts/get":
           await sendHandlerResult(transport, id, await getPrompt(params, resolveContext));
           return;
-        case "completion/complete":
-          await sendHandlerResult(transport, id, await completePrompt(resolveContext, params));
+        case "completion/complete": {
+          const catalog = await resolveToolCatalog();
+          await sendHandlerResult(
+            transport,
+            id,
+            await completePrompt(resolveContext, params, catalog.allowedTools),
+          );
           return;
+        }
         case "tools/call": {
           const catalog = await resolveToolCatalog();
           const outcome = await handleToolsCall({

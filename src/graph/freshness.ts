@@ -7,7 +7,7 @@ import { cleanGitEnv, SAFE_GIT_ARGS } from "../core/git-parsers.js";
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_SKIP_DIRS, isWithinRoot } from "../workspace/index.js";
 import { computeNestedRootExcludesSync, isInsideAnyDir } from "../workspace/roots.js";
 import { type GraphRootDirs, isGraphParserCurrent, withDatabase } from "./db-helpers.js";
-import { CODE_EXT } from "./parser-constants.js";
+import { INDEXABLE_EXT } from "./parser-constants.js";
 import { safeRealpathSync, toRelInsideRoot } from "./resolvers/shared.js";
 
 export type GraphFreshnessResult = {
@@ -71,7 +71,7 @@ function hasAnyCodeFileBounded(absDir: string, excludeDirs: readonly string[] = 
           }
           continue;
         }
-        if (lst.isFile() && CODE_EXT.has(extname(entry.name).toLowerCase())) {
+        if (lst.isFile() && INDEXABLE_EXT.has(extname(entry.name).toLowerCase())) {
           const realFile = realpathSync(full);
           if (isWithinRoot(realRoot, realFile)) return true;
         }
@@ -250,11 +250,60 @@ function readGitPorcelainForRoot(realDir: string): string[] {
   }
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function readGitCommitFilesForRoot(realDir: string, commitSha: string): string[] {
+  if (!COMMIT_SHA_RE.test(commitSha)) return [];
+  try {
+    const env = cleanGitEnv();
+    const git = resolveBin("git", { cwd: realDir, env, exclude: [realDir] });
+    if (!git) return [];
+    const options: ExecFileSyncOptionsWithStringEncoding = {
+      cwd: realDir,
+      env,
+      encoding: "utf8",
+      timeout: GIT_FRESHNESS_TIMEOUT_MS,
+      maxBuffer: 2 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    };
+    const prefix = execFileSync(
+      git,
+      [...SAFE_GIT_ARGS, "rev-parse", "--show-prefix"],
+      options,
+    ).replace(/\r?\n$/, "");
+    const raw = execFileSync(
+      git,
+      [
+        ...SAFE_GIT_ARGS,
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        "-z",
+        commitSha,
+      ],
+      options,
+    );
+    return raw
+      .split("\0")
+      .filter((path) => path.length > 0 && path.startsWith(prefix))
+      .map((path) => path.slice(prefix.length));
+  } catch {
+    return [];
+  }
+}
+
 export function checkGraphFreshness(
   dbOrPath: DatabaseSync | string,
   projectId: string,
   rootDirs: GraphRootDirs,
-  options?: { ttlMs?: number; includeStaleFiles?: boolean },
+  options?: {
+    ttlMs?: number;
+    includeStaleFiles?: boolean;
+    candidateFiles?: readonly string[];
+    commitSha?: string;
+  },
 ): GraphFreshnessResult {
   return withDatabase(dbOrPath, (db) => {
     const totalFiles = (
@@ -274,6 +323,9 @@ export function checkGraphFreshness(
       return { stale: false, checked_files: 0 };
     }
 
+    const candidateFiles = options?.candidateFiles ?? [];
+    const commitSha = options?.commitSha;
+    const hasCandidates = candidateFiles.length > 0 || Boolean(commitSha);
     const gitState = readGitStateMtimes(rootDirs);
     const ttlMs = options?.ttlMs ?? (gitState.hasGit ? DEFAULT_GRAPH_FRESHNESS_TTL_MS : 0);
     const cacheKey = `${projectId}\0${rootDirs
@@ -281,7 +333,7 @@ export function checkGraphFreshness(
       .sort()
       .join("|")}`;
 
-    if (ttlMs > 0) {
+    if (ttlMs > 0 && !hasCandidates) {
       const cached = freshnessCache.get(cacheKey);
       if (
         cached &&
@@ -312,62 +364,111 @@ export function checkGraphFreshness(
     let hasMissing = false;
     let hasModifiedOrAdded = false;
 
-    if (gitState.hasGit) {
+    if (gitState.hasGit || hasCandidates) {
       const prefixByRootId = buildRootPrefixMap(db, projectId, rootDirs);
       const lookupFileStmt = db.prepare(
         "SELECT id, mtime_ms FROM files WHERE project_id = ? AND path = ?",
       );
-      for (const rootDir of rootDirs) {
-        const rootEntry = rootById.get(rootDir.rootId);
-        if (!rootEntry) continue;
-        const prefix = prefixByRootId.get(rootDir.rootId) ?? "";
-        for (const gitRel of readGitPorcelainForRoot(rootEntry.realDir)) {
-          const absCandidate = resolve(rootEntry.realDir, gitRel);
-          // Files owned by a nested sub-root are tracked under that root's prefix instead.
-          if (isInsideAnyDir(absCandidate, rootEntry.excludeDirs)) continue;
-          const relInRoot = toRelInsideRoot(rootEntry.realDir, absCandidate);
-          if (!relInRoot || !isCandidateRelSafe(relInRoot)) continue;
-          const displayPath = prefix ? `${prefix}/${relInRoot}` : relInRoot;
-          const existing = lookupFileStmt.get(projectId, displayPath) as
-            | { id: number; mtime_ms: number | null }
-            | undefined;
-          if (existing) {
-            try {
-              const lst = lstatSync(absCandidate);
-              if (lst.isSymbolicLink() || !lst.isFile()) {
-                hasMissing = true;
-                dirtySet.add(displayPath);
-                continue;
-              }
-              const realCand = realpathSync(absCandidate);
-              if (!isWithinRoot(rootEntry.realDir, realCand)) {
-                hasMissing = true;
-                dirtySet.add(displayPath);
-                continue;
-              }
-              if (existing.mtime_ms === null || Math.floor(lst.mtimeMs) !== existing.mtime_ms) {
-                hasModifiedOrAdded = true;
-                dirtySet.add(displayPath);
-              }
-            } catch {
+      const checkCandidate = (rootId: string | null, rawRel: string): void => {
+        const rootEntry = rootById.get(rootId);
+        if (!rootEntry) return;
+        const prefix = prefixByRootId.get(rootId) ?? "";
+        const absCandidate = resolve(rootEntry.realDir, rawRel);
+        // Files owned by a nested sub-root are tracked under that root's prefix instead.
+        if (isInsideAnyDir(absCandidate, rootEntry.excludeDirs)) return;
+        const relInRoot = toRelInsideRoot(rootEntry.realDir, absCandidate);
+        if (!relInRoot || !isCandidateRelSafe(relInRoot)) return;
+        const displayPath = prefix ? `${prefix}/${relInRoot}` : relInRoot;
+        if (dirtySet.has(displayPath)) return;
+        const existing = lookupFileStmt.get(projectId, displayPath) as
+          | { id: number; mtime_ms: number | null }
+          | undefined;
+        if (existing) {
+          try {
+            const lst = lstatSync(absCandidate);
+            if (lst.isSymbolicLink() || !lst.isFile()) {
               hasMissing = true;
               dirtySet.add(displayPath);
+              return;
             }
-          } else {
-            const ext = extname(relInRoot).toLowerCase();
-            if (!CODE_EXT.has(ext)) continue;
-            try {
-              const lst = lstatSync(absCandidate);
-              if (lst.isSymbolicLink() || !lst.isFile() || lst.size > DEFAULT_MAX_FILE_BYTES) {
-                continue;
-              }
-              const realCand = realpathSync(absCandidate);
-              if (!isWithinRoot(rootEntry.realDir, realCand)) continue;
+            const realCand = realpathSync(absCandidate);
+            if (!isWithinRoot(rootEntry.realDir, realCand)) {
+              hasMissing = true;
+              dirtySet.add(displayPath);
+              return;
+            }
+            if (existing.mtime_ms === null || Math.floor(lst.mtimeMs) !== existing.mtime_ms) {
               hasModifiedOrAdded = true;
               dirtySet.add(displayPath);
-            } catch {
-              // Ignore vanished untracked entry
             }
+          } catch {
+            hasMissing = true;
+            dirtySet.add(displayPath);
+          }
+        } else {
+          const ext = extname(relInRoot).toLowerCase();
+          if (!INDEXABLE_EXT.has(ext)) return;
+          try {
+            const lst = lstatSync(absCandidate);
+            if (lst.isSymbolicLink() || !lst.isFile() || lst.size > DEFAULT_MAX_FILE_BYTES) {
+              return;
+            }
+            const realCand = realpathSync(absCandidate);
+            if (!isWithinRoot(rootEntry.realDir, realCand)) return;
+            hasModifiedOrAdded = true;
+            dirtySet.add(displayPath);
+          } catch {
+            // Ignore vanished untracked entry
+          }
+        }
+      };
+
+      if (gitState.hasGit) {
+        for (const rootDir of rootDirs) {
+          const rootEntry = rootById.get(rootDir.rootId);
+          if (!rootEntry) continue;
+          for (const gitRel of readGitPorcelainForRoot(rootEntry.realDir)) {
+            checkCandidate(rootDir.rootId, gitRel);
+          }
+          if (commitSha) {
+            for (const commitRel of readGitCommitFilesForRoot(rootEntry.realDir, commitSha)) {
+              checkCandidate(rootDir.rootId, commitRel);
+            }
+          }
+        }
+      }
+
+      if (hasCandidates) {
+        const rootIdByPrefix = new Map<string, string>();
+        for (const [rootId, prefix] of prefixByRootId) {
+          if (rootId !== null && prefix) rootIdByPrefix.set(prefix, rootId);
+        }
+        const primaryEntry = rootById.get(null);
+        for (const rawCandidate of candidateFiles) {
+          const candidate = rawCandidate.trim().replaceAll("\\", "/");
+          if (!candidate) continue;
+          if (candidate.startsWith("@")) {
+            const slashIdx = candidate.indexOf("/");
+            if (slashIdx > 1) {
+              const matchedRootId = rootIdByPrefix.get(candidate.slice(0, slashIdx));
+              if (matchedRootId !== undefined) {
+                checkCandidate(matchedRootId, candidate.slice(slashIdx + 1));
+                continue;
+              }
+            }
+          }
+          if (!primaryEntry) continue;
+          const absFromPrimary = resolve(primaryEntry.realDir, candidate);
+          if (isInsideAnyDir(absFromPrimary, primaryEntry.excludeDirs)) {
+            for (const r of rootDirs) {
+              if (r.rootId === null) continue;
+              const sub = rootById.get(r.rootId);
+              if (!sub || isInsideAnyDir(absFromPrimary, sub.excludeDirs)) continue;
+              const relInSub = toRelInsideRoot(sub.realDir, absFromPrimary);
+              if (relInSub) checkCandidate(r.rootId, relInSub);
+            }
+          } else {
+            checkCandidate(null, candidate);
           }
         }
       }

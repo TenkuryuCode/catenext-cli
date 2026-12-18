@@ -128,7 +128,7 @@ describe("claude-code persona frontmatter (built-in tool allowlist, no MCP)", ()
       const body = bodyOf(renderSubagent(p, ctx, "claude-code"));
       expect(body).toContain("Do not run `catenext`, call Catenext MCP tools");
       expect(body).toContain("REPORT:");
-      expect(body).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task id>");
+      expect(body).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>");
       expect(body).not.toContain("catenext-worker");
       expect(body).not.toContain("claim_task");
       expect(body).not.toContain("--lease");

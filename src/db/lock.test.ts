@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rmTemp } from "../test-helpers/rm-temp.js";
 import {
@@ -10,6 +12,7 @@ import {
   inspectLock,
   parseProcStatStartTicks,
   releaseLock,
+  runSqlTransaction,
   win32PidQueryScript,
   win32ProcessInfo,
   withFileLock,
@@ -360,5 +363,124 @@ describe("state_busy message and inspectLock", () => {
     expect(formatLockAge(5000)).toBe("5s");
     expect(formatLockAge(125_000)).toBe("2m 5s");
     expect(formatLockAge(3_700_000)).toBe("1h 1m");
+  });
+});
+
+describe("stale lock recovery lock and rollback error preservation", () => {
+  let dir: string;
+  let lockPath: string;
+  let recoverPath: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "catenext-lock-recover-"));
+    lockPath = join(dir, "state.sqlite.lock");
+    recoverPath = `${lockPath}.recover`;
+  });
+  afterEach(async () => {
+    await rmTemp(dir);
+  });
+
+  const stalePayload = JSON.stringify({
+    pid: process.pid,
+    startedAt: "2020-01-01T00:00:00.000Z",
+    procStart: "T-dead",
+  });
+
+  it("defers stale lock recovery while a live .recover lock is held and does not remove the lock file", async () => {
+    await writeFile(lockPath, stalePayload);
+    await writeFile(
+      recoverPath,
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        procStart: "T-live-recover",
+      }),
+    );
+
+    await expect(
+      acquireLock(lockPath, 100, 30_000, () => ({ start: "T-live-recover", cmd: null })),
+    ).rejects.toMatchObject({ code: "state_busy" });
+    expect(await readFile(lockPath, "utf8")).toBe(stalePayload);
+  });
+
+  it("reclaims a stale .recover lock, acquires the lock, and cleans up .recover", async () => {
+    await writeFile(lockPath, stalePayload);
+    await writeFile(
+      recoverPath,
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: "2020-01-01T00:00:00.000Z",
+        procStart: "T-dead-recover",
+      }),
+    );
+
+    const owner = await acquireLock(lockPath, 500, 30_000, () => ({ start: "T-new", cmd: null }));
+    expect(owner.pid).toBe(process.pid);
+    expect(existsSync(recoverPath)).toBe(false);
+    await releaseLock(lockPath, owner);
+  });
+
+  it("serializes concurrent waiters recovering the same stale lock with no overlapping holders", async () => {
+    await writeFile(lockPath, stalePayload);
+    let active = 0;
+    let maxActive = 0;
+    let completed = 0;
+    const probe = () => ({ start: "T-current", cmd: null });
+
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        withFileLock(
+          lockPath,
+          2000,
+          30_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await new Promise((r) => setTimeout(r, 15));
+            active -= 1;
+            completed += 1;
+          },
+          probe,
+        ),
+      ),
+    );
+
+    expect(completed).toBe(6);
+    expect(maxActive).toBe(1);
+    expect(existsSync(recoverPath)).toBe(false);
+  });
+
+  it("preserves the original error when SQLite auto-aborts a transaction in runSqlTransaction", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY UNIQUE ON CONFLICT ROLLBACK)");
+      db.exec("INSERT INTO items (id) VALUES (1)");
+      expect(() =>
+        runSqlTransaction(db, () => {
+          db.exec("INSERT INTO items (id) VALUES (2)");
+          db.exec("INSERT INTO items (id) VALUES (1)");
+        }),
+      ).toThrow(/UNIQUE constraint failed/);
+      expect(db.isTransaction).toBe(false);
+      const count = db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number };
+      expect(count.n).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("preserves the original error when ROLLBACK itself throws in runSqlTransaction", () => {
+    const boom = new Error("original failure");
+    const fakeDb = {
+      isTransaction: true,
+      exec(sql: string) {
+        if (sql === "ROLLBACK") throw new Error("rollback failed");
+      },
+    } as unknown as DatabaseSync;
+
+    expect(() =>
+      runSqlTransaction(fakeDb, () => {
+        throw boom;
+      }),
+    ).toThrow(boom);
   });
 });

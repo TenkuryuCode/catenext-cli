@@ -511,9 +511,9 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
 
       logs.length = 0;
       await searchShow("queryDb", { source: ["code"], path: "src/core", compact: true }, service);
-      expect(logs.length).toBeGreaterThanOrEqual(1);
-      for (const line of logs) {
-        expect(line).not.toContain("\n");
+      const lines = logs.flatMap((entry) => entry.split("\n"));
+      expect(lines.length).toBeGreaterThanOrEqual(1);
+      for (const line of lines) {
         expect(line).toContain("[code]");
         expect(line).toContain("src/core/");
       }
@@ -605,19 +605,27 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
       await taskBrief(ctx.root, config, mainId, { json: false });
       const text = logs.at(-1) ?? "";
       for (const heading of [
-        `TASK_ID: ${mainId}`,
+        `TASK_ID: ${mainId} (DRAFT, @be)`,
         "GOAL: Wire API route",
         "FILES:",
         "CONTRACTS:",
         "GRAPH_HINTS:",
         "VERIFY: pnpm test",
-        "CONSTRAINTS:",
+        "RULES:",
         "DONE WHEN:",
+        "  - VERIFY passes",
       ]) {
         expect(text).toContain(heading);
       }
+      expect(text).not.toContain("Verifikasi lulus");
+      expect(text).not.toContain("CONSTRAINTS:");
       expect(text).toContain("REPORT:");
-      expect(text).toContain("jangan jalankan catenext");
+      expect(text).toContain("ASK: <persona> · NEED: <one line> · BLOCKS: <task_id>");
+      expect(text).toContain("Self-contained brief: execute immediately");
+      expect(text).toContain("Edit only FILES unless strictly required.");
+      expect(text).toContain(
+        "If VERIFY fails: fix within FILES (max 2 retries); else stop and reply ASK.",
+      );
       expect(text).toContain("src/core/db.ts (impact=2)");
       expect(text).not.toContain("--lease");
       expect(text).toContain("src/core/db.test.ts");
@@ -627,7 +635,9 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
 
       logs.length = 0;
       await taskBrief(ctx.root, config, mainId, { json: true });
-      const jsonOut = JSON.parse(logs.at(-1) ?? "{}") as {
+      const rawJson = logs.at(-1) ?? "";
+      expect(rawJson).not.toContain("\n");
+      const jsonOut = JSON.parse(rawJson || "{}") as {
         task_id: string;
         files: { scope_files: string[]; test_files: string[] };
         contracts: {
@@ -651,8 +661,8 @@ describe("catenext graph, search --path/--compact, and task brief CLI DX", () =>
 
       await expect(
         taskBrief(ctx.root, config, "00000000-0000-4000-8000-000000000000"),
-      ).rejects.toThrow(/tidak ditemukan/);
-      await expect(taskBrief(ctx.root, config, "not-a-uuid")).rejects.toThrow(/UUID yang valid/);
+      ).rejects.toThrow(/not found/);
+      await expect(taskBrief(ctx.root, config, "not-a-uuid")).rejects.toThrow(/valid UUID/);
 
       // Isolation config no longer changes the brief: the host owns checkouts.
       const inplaceConfig = CatenextConfigSchema.parse({

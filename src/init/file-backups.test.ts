@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -118,5 +119,49 @@ describe("applyRepoEdits backups", () => {
     const now = new Date(Date.UTC(2026, 11, 2, 10, 0, 0, 5));
     expect(await snapshotFiles(root, target, [], now)).toBe("20261202T100000005Z");
     expect(await snapshotFiles(root, target, [], now)).toBe("20261202T100000005Z-2");
+  });
+
+  it("rejects symlinked backup entries, backslash traversal, NUL bytes, and absolute manifest paths", async () => {
+    const { backup } = await applyRepoEdits(root, [
+      { path: "CATENEXT.md", before: "old master\n", after: "new master\n" },
+    ]);
+    const id = backup as string;
+    const backupDir = join(root, BACKUPS_DIR, id);
+    const manifestPath = join(backupDir, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      version: 1;
+      id: string;
+      created_at: string;
+      files: { path: string; sha256: string }[];
+      created: string[];
+    };
+    const dummyHash = createHash("sha256").update("x").digest("hex");
+
+    for (const badPath of ["..\\AGENTS.md", "/etc/passwd", "a/../../b", "AGENTS\0.md"]) {
+      await writeFile(
+        manifestPath,
+        JSON.stringify({ ...manifest, files: [{ path: badPath, sha256: dummyHash }] }),
+      );
+      await expect(loadBackup(root, id)).rejects.toThrow(/path tidak valid/);
+    }
+
+    // Restore valid manifest, replace copied entry with a symlink.
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const entryPath = join(backupDir, "files", "CATENEXT.md");
+    await rm(entryPath);
+    await symlink(join(root, "CATENEXT.md"), entryPath);
+    await expect(loadBackup(root, id)).rejects.toThrow(/symlink/);
+
+    // Symlinked manifest.json
+    const outsideManifest = join(root, "outside-manifest.json");
+    await writeFile(outsideManifest, JSON.stringify(manifest));
+    await rm(manifestPath);
+    await symlink(outsideManifest, manifestPath);
+    await expect(loadBackup(root, id)).rejects.toThrow(/symlink/);
+
+    // Symlinked backup directory
+    const symId = "20261202T100000099Z";
+    await symlink(backupDir, join(root, BACKUPS_DIR, symId));
+    await expect(loadBackup(root, symId)).rejects.toThrow(/symlink/);
   });
 });

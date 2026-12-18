@@ -1,6 +1,12 @@
+import { mkdir, utimes, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseImports, parseSymbols } from "../db/graph-index.js";
-import { parseSymbolReferences } from "./parser.js";
+import { openDatabaseAt } from "../db/open.js";
+import { checkGraphFreshness } from "./freshness.js";
+import { indexProjectGraph } from "./indexer.js";
+import { microReindexModifiedFiles } from "./micro-reindex.js";
+import { CODE_EXT, DOC_EXT, INDEXABLE_EXT, parseSymbolReferences } from "./parser.js";
 import { MAX_SYMBOL_REFERENCES_PER_FILE, parseTsJsNamedImports } from "./parser-ts-js.js";
 import { createGraphContext } from "./test-helpers.js";
 
@@ -290,4 +296,122 @@ it("extracts named aliases and bounded lexical references with declaration locat
   expect(
     parseSymbolReferences(large, ".ts", []).filter((ref) => ref.kind === "references"),
   ).toHaveLength(MAX_SYMBOL_REFERENCES_PER_FILE);
+});
+
+describe("Markdown indexing and parsing", () => {
+  it("keeps CODE_EXT strictly for code and includes DOC_EXT in INDEXABLE_EXT", () => {
+    expect(DOC_EXT.has(".md")).toBe(true);
+    expect(DOC_EXT.has(".mdx")).toBe(true);
+    expect(CODE_EXT.has(".md")).toBe(false);
+    expect(CODE_EXT.has(".mdx")).toBe(false);
+    expect(INDEXABLE_EXT.has(".md")).toBe(true);
+    expect(INDEXABLE_EXT.has(".mdx")).toBe(true);
+    expect(INDEXABLE_EXT.has(".ts")).toBe(true);
+  });
+
+  it("extracts ATX headings (#-###) outside fenced code blocks with accurate line numbers", () => {
+    const md = [
+      "# Overview",
+      "",
+      "## Getting Started ##",
+      "### Deep Dive",
+      "#### Ignored Level 4",
+      "```md",
+      "# Heading Inside Backtick Fence",
+      "## Also Ignored",
+      "```",
+      "~~~markdown",
+      "### Heading Inside Tilde Fence",
+      "~~~",
+      "  ### Indented Heading",
+      "`````",
+      "# Inside Longer Fence",
+      "```",
+      "## Still Inside Longer Fence",
+      "`````",
+      "## Final Section",
+    ].join("\n");
+
+    expect(parseSymbols(md, ".md")).toEqual([
+      { name: "Overview", kind: "heading", line: 1 },
+      { name: "Getting Started", kind: "heading", line: 3 },
+      { name: "Deep Dive", kind: "heading", line: 4 },
+      { name: "Indented Heading", kind: "heading", line: 13 },
+      { name: "Final Section", kind: "heading", line: 19 },
+    ]);
+    expect(parseSymbols("# MDX Title\n## Part", ".mdx")).toEqual([
+      { name: "MDX Title", kind: "heading", line: 1 },
+      { name: "Part", kind: "heading", line: 2 },
+    ]);
+    expect(parseSymbolReferences(md, ".md", [])).toEqual([]);
+  });
+
+  it("extracts relative Markdown links, strips anchors, and ignores external/fenced/image links", () => {
+    const md = [
+      "See [guide](./guide.md#install) and [dup](./guide.md).",
+      'Also check [api](../src/index.ts "API docs") and [spaced](<./my doc.md#top>).',
+      "Ignore [web](https://example.com), [http](http://example.com), [mail](mailto:a@b.com),",
+      "[local](#section), ![logo](./logo.png), [bare](docs/other.md), and `[code](./inline.md)`.",
+      "```md",
+      "[fenced](./ignored.md)",
+      "```",
+    ].join("\n");
+
+    expect(parseImports(md, ".md")).toEqual(["./guide.md", "../src/index.ts", "./my doc.md"]);
+    expect(parseImports("[ref](../other.mdx#sec)", ".mdx")).toEqual(["../other.mdx"]);
+  });
+
+  it("indexes, tracks freshness, and micro-reindexes Markdown documents with graph edges", async () => {
+    await mkdir(join(ctx.root, "docs"), { recursive: true });
+    await mkdir(join(ctx.root, "src"), { recursive: true });
+    const guidePath = join(ctx.root, "docs", "guide.md");
+    await writeFile(join(ctx.root, "src", "app.ts"), "export function run() {}\n");
+    await writeFile(guidePath, "# Guide\n\nSee [app](../src/app.ts#run).\n");
+
+    const rootDirs = [{ rootId: null, dir: ctx.root }];
+    expect(checkGraphFreshness(ctx.dbPath, ctx.projectId, rootDirs).stale).toBe(true);
+
+    const indexed = await indexProjectGraph(ctx.dbPath, ctx.projectId, ctx.root);
+    expect(indexed.files).toBe(2);
+    expect(checkGraphFreshness(ctx.dbPath, ctx.projectId, rootDirs).stale).toBe(false);
+
+    const db = openDatabaseAt(ctx.dbPath);
+    try {
+      const syms = db
+        .prepare(
+          `SELECT s.name, s.kind, s.line FROM symbols s
+           JOIN files f ON f.id = s.file_id
+           WHERE s.project_id = ? AND f.path = 'docs/guide.md'`,
+        )
+        .all(ctx.projectId);
+      expect(syms).toEqual([{ name: "Guide", kind: "heading", line: 1 }]);
+
+      const edges = db
+        .prepare(
+          `SELECT f2.path AS target, e.kind FROM edges e
+           JOIN files f1 ON f1.id = e.from_file_id
+           JOIN files f2 ON f2.id = e.to_file_id
+           WHERE e.project_id = ? AND f1.path = 'docs/guide.md'`,
+        )
+        .all(ctx.projectId);
+      expect(edges).toEqual([{ target: "src/app.ts", kind: "imports" }]);
+    } finally {
+      db.close();
+    }
+
+    await writeFile(guidePath, "# Guide\n## Updated\n");
+    const future = new Date(Date.now() + 5_000);
+    await utimes(guidePath, future, future);
+
+    const freshness = checkGraphFreshness(ctx.dbPath, ctx.projectId, rootDirs, { ttlMs: 0 });
+    expect(freshness.stale).toBe(true);
+    expect(freshness.modified_files).toEqual(["docs/guide.md"]);
+
+    const micro = await microReindexModifiedFiles(ctx.dbPath, ctx.projectId, rootDirs);
+    expect(micro.applied).toBe(true);
+    expect(micro.reindexed).toBe(1);
+    expect(checkGraphFreshness(ctx.dbPath, ctx.projectId, rootDirs, { ttlMs: 0 }).stale).toBe(
+      false,
+    );
+  });
 });

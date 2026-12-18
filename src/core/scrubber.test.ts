@@ -347,6 +347,57 @@ describe("URL credentials in exempted (skip-key) fields", () => {
   it("still leaves non-URL secret-looking values in skipped keys untouched", () => {
     const value = "/tmp/token_sk_live_abcdefghijklmnop/repo";
     expect(scrubDeep({ path: value }, DEFAULT_SCRUB_SKIP_KEYS).value.path).toBe(value);
+    expect(
+      scrubDeep({ query: "auth_token=supersecretvalue123" }, DEFAULT_SCRUB_SKIP_KEYS).value.query,
+    ).toBe("auth_token=supersecretvalue123");
+  });
+
+  it("redacts secret-named query and fragment params in URLs while keeping benign params", () => {
+    const url =
+      "https://api.example.com/v1/items?author=alice&page=2&api_key=abc123&token=tok999&sig=sigval&access_token=acc1&key=k1&secret=s1&password=p1&auth=a1&clientSecret=cs1&X-Amz-Signature=deadbeef&empty=#id_token=idt1&tab=info";
+    const result = scrubDeep({ url }, DEFAULT_SCRUB_SKIP_KEYS);
+    expect(result.value.url).toBe(
+      "https://api.example.com/v1/items?author=alice&page=2&api_key=[REDACTED:url_query_secret]&token=[REDACTED:url_query_secret]&sig=[REDACTED:url_query_secret]&access_token=[REDACTED:url_query_secret]&key=[REDACTED:url_query_secret]&secret=[REDACTED:url_query_secret]&password=[REDACTED:url_query_secret]&auth=[REDACTED:url_query_secret]&clientSecret=[REDACTED:url_query_secret]&X-Amz-Signature=[REDACTED:url_query_secret]&empty=#id_token=[REDACTED:url_query_secret]&tab=info",
+    );
+    expect(result.redactions.url_query_secret).toBe(11);
+
+    // Idempotent and handles partially redacted URLs
+    const second = scrubDeep({ url: result.value.url }, DEFAULT_SCRUB_SKIP_KEYS);
+    expect(second.value.url).toBe(result.value.url);
+    expect(second.total).toBe(0);
+
+    const partial = "https://user:[REDACTED:url_password]@api.example.com/v1?token=freshsecret";
+    expect(scrubDeep({ url: partial }, DEFAULT_SCRUB_SKIP_KEYS).value.url).toBe(
+      "https://user:[REDACTED:url_password]@api.example.com/v1?token=[REDACTED:url_query_secret]",
+    );
+  });
+
+  it.each([
+    [["sk_live", "abcdefghijklmnop"].join("_"), "stripe_key"],
+    [["sk-ant-api03", "abcdefghijklmnopqrstuvwxyz"].join("-"), "llm_api_key"],
+    [["xoxb", "1234567890", "abcdefghij"].join("-"), "slack_token"],
+    [["AKIA", "ABCDEFGHIJKLMNOP"].join(""), "aws_key"],
+    [["AIza", "SyTestFixture", "0123456789abcdef012345"].join(""), "google_api_key"],
+    [
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+      "jwt",
+    ],
+  ])("redacts %s token (%s) in URL userinfo, path, and non-secret query params", (tok, kind) => {
+    const userinfoRes = scrubDeep(
+      { url: `https://${tok}@api.example.com/v1` },
+      DEFAULT_SCRUB_SKIP_KEYS,
+    );
+    expect(userinfoRes.value.url).toBe("https://[REDACTED:url_password]@api.example.com/v1");
+    expect(userinfoRes.redactions.url_password).toBe(1);
+
+    const pathRes = scrubDeep(
+      { url: `https://api.example.com/hooks/${tok}/notify?v=${tok}` },
+      DEFAULT_SCRUB_SKIP_KEYS,
+    );
+    expect(pathRes.value.url).toBe(
+      `https://api.example.com/hooks/[REDACTED:${kind}]/notify?v=[REDACTED:${kind}]`,
+    );
+    expect(pathRes.redactions[kind]).toBe(2);
   });
 });
 

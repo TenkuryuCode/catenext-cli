@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CatenextConfig, CatenextConfigSchema } from "@catenext/shared";
@@ -18,7 +19,7 @@ import {
   runUi,
   startUiServer,
 } from "./index.js";
-import { formatConfigValidationHints, isAllowedOrigin } from "./server.js";
+import { formatConfigValidationHints, isAllowedHost, isAllowedOrigin } from "./server.js";
 
 const NOW = Date.parse("2026-01-01T09:00:00.000Z");
 const EPIC_1 = "11111111-1111-4111-8111-111111111111";
@@ -1510,6 +1511,86 @@ describe("HTTP server (read-only enforcement & endpoints)", () => {
       c1.abort();
       c2.abort();
       c3.abort();
+      await running.close();
+    }
+  });
+
+  it("rejects non-loopback or mismatched Host headers, non-ASCII CSRF tokens, and masks HTTP 500 messages", async () => {
+    const fakeReq = (host?: string) =>
+      ({
+        headers: host === undefined ? {} : { host },
+      }) as unknown as import("node:http").IncomingMessage;
+    expect(isAllowedHost(fakeReq("127.0.0.1:4173"), 4173)).toBe(true);
+    expect(isAllowedHost(fakeReq("localhost:4173"), 4173)).toBe(true);
+    expect(isAllowedHost(fakeReq("[::1]:4173"), 4173)).toBe(true);
+    expect(isAllowedHost(fakeReq(undefined), 4173)).toBe(false);
+    expect(isAllowedHost(fakeReq("127.0.0.1"), 4173)).toBe(false);
+    expect(isAllowedHost(fakeReq("127.0.0.1:9999"), 4173)).toBe(false);
+    expect(isAllowedHost(fakeReq("evil.example:4173"), 4173)).toBe(false);
+
+    const dir = await mkdtemp(join(tmpdir(), "catenext-ui-sec-"));
+    dirs.push(dir);
+    const running = await startUiServer({
+      root: dir,
+      config: makeConfig(),
+      host: "127.0.0.1",
+      port: 0,
+      collectSnapshot: async () => {
+        throw new Error("sensitive-internal-detail");
+      },
+    });
+
+    try {
+      const sendWithHost = (path: string, hostHeader: string) =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port: running.port,
+              path,
+              method: "GET",
+              headers: { Host: hostHeader },
+            },
+            (res) => {
+              let body = "";
+              res.setEncoding("utf8");
+              res.on("data", (chunk) => {
+                body += chunk;
+              });
+              res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        });
+
+      const evilRes = await sendWithHost("/", `evil.example:${running.port}`);
+      expect(evilRes.status).toBe(403);
+      expect(evilRes.body).not.toContain(running.csrfToken);
+
+      const wrongPortRes = await sendWithHost("/api/health", `127.0.0.1:${running.port + 1}`);
+      expect(wrongPortRes.status).toBe(403);
+
+      const nonAsciiToken = `${"a".repeat(63)}\u00e9`;
+      expect(nonAsciiToken.length).toBe(64);
+      const tokenRes = await fetch(`${running.url}/api/settings/preview`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Catenext-Token": nonAsciiToken,
+          Origin: running.url,
+        },
+        body: JSON.stringify({ approval: { mode: "terminal" } }),
+      });
+      expect(tokenRes.status).toBe(403);
+
+      const errRes = await fetch(`${running.url}/api/board`);
+      expect(errRes.status).toBe(500);
+      expect(await errRes.json()).toEqual({
+        error: "internal_error",
+        message: "Internal server error",
+      });
+    } finally {
       await running.close();
     }
   });

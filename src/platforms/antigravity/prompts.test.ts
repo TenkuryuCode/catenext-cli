@@ -202,6 +202,11 @@ describe("antigravity orchestrator stub (balanced & lean profiles)", () => {
       expect(stub).toContain("git stash");
       expect(stub).toContain("secrets");
       expect(stub).toContain("load_skill");
+      expect(stub).toContain("search_context");
+      expect(stub).toContain("catenext search");
+      expect(stub).toContain("get_document('sync-board')");
+      expect(stub).toContain("send verbatim");
+      expect(stub).toContain("verify");
     }
   });
 

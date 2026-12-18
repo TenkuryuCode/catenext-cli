@@ -1,4 +1,5 @@
 import {
+  DOC_EXT,
   MAX_INDEXED_FILE_SYMBOLS,
   patternsForExt,
   SFC_EXT,
@@ -19,6 +20,8 @@ import {
 
 export {
   CODE_EXT,
+  DOC_EXT,
+  INDEXABLE_EXT,
   MAX_INDEXED_FILE_SYMBOLS,
   SFC_EXT,
   TS_JS_EXT,
@@ -43,6 +46,7 @@ export function parseImports(
     }
     return [...new Set(hits)];
   }
+  if (normalizedExt && DOC_EXT.has(normalizedExt)) return parseMarkdownImports(content);
   if (normalizedExt === ".php") return parsePhpImports(content);
   if (normalizedExt === ".py") return parsePythonImports(content);
   if (normalizedExt === ".go") return parseGoImports(content);
@@ -153,6 +157,91 @@ function parseTsJsSymbolsForBlock(
   return deduped;
 }
 
+function forEachUnfencedMarkdownLine(
+  content: string,
+  visit: (line: string, lineNumber: number) => boolean | undefined,
+): void {
+  const lines = content.split(/\r?\n/);
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const trimmed = line.replace(/^ {0,3}/, "");
+    if (fenceChar !== null) {
+      if (trimmed.startsWith(fenceChar)) {
+        const closeMatch = trimmed.match(/^(`{3,}|~{3,})[ \t]*$/);
+        if (closeMatch?.[1] && closeMatch[1].length >= fenceLen) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+      }
+      continue;
+    }
+
+    const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (openMatch?.[1]) {
+      const char = openMatch[1][0] as "`" | "~";
+      const rest = trimmed.slice(openMatch[1].length);
+      if (char === "~" || !rest.includes("`")) {
+        fenceChar = char;
+        fenceLen = openMatch[1].length;
+        continue;
+      }
+    }
+
+    if (visit(line, i + 1) === false) break;
+  }
+}
+
+function parseMarkdownImports(content: string): string[] {
+  const hits: string[] = [];
+  const linkRe = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g;
+
+  forEachUnfencedMarkdownLine(content, (line) => {
+    const withoutInlineCode = line.replace(/`+[^`]*`+/g, "");
+    for (const match of withoutInlineCode.matchAll(linkRe)) {
+      const raw = match[1]?.trim();
+      if (!raw) continue;
+      let target: string;
+      if (raw.startsWith("<")) {
+        const closeIdx = raw.indexOf(">");
+        if (closeIdx === -1) continue;
+        target = raw.slice(1, closeIdx).trim();
+      } else {
+        target = raw.split(/\s+/)[0] ?? "";
+      }
+      if (!target || /^(?:https?|mailto):/i.test(target)) continue;
+      if (!target.startsWith("./") && !target.startsWith("../")) continue;
+      const hashIdx = target.indexOf("#");
+      if (hashIdx !== -1) target = target.slice(0, hashIdx);
+      if (!target || target === "./" || target === "../") continue;
+      hits.push(target);
+    }
+    return undefined;
+  });
+
+  return [...new Set(hits)];
+}
+
+function parseMarkdownSymbols(
+  content: string,
+): Array<{ name: string; kind: string; line: number }> {
+  const symbols: Array<{ name: string; kind: string; line: number }> = [];
+  const headingRe = /^ {0,3}(#{1,3})[ \t]+(.+?)[ \t]*$/;
+
+  forEachUnfencedMarkdownLine(content, (line, lineNumber) => {
+    const match = line.match(headingRe);
+    if (!match?.[2]) return undefined;
+    const name = match[2].replace(/[ \t]+#+[ \t]*$/, "").trim();
+    if (!name) return undefined;
+    symbols.push({ name, kind: "heading", line: lineNumber });
+    return symbols.length < MAX_INDEXED_FILE_SYMBOLS ? undefined : false;
+  });
+
+  return symbols;
+}
+
 /**
  * Extracts top-level symbol declarations and TS/JS barrel re-exports from source content.
  */
@@ -161,6 +250,9 @@ export function parseSymbols(
   ext?: string,
 ): Array<{ name: string; kind: string; line: number }> {
   const normalizedExt = ext?.toLowerCase();
+  if (normalizedExt && DOC_EXT.has(normalizedExt)) {
+    return parseMarkdownSymbols(content);
+  }
   if (normalizedExt && SFC_EXT.has(normalizedExt)) {
     const symbols: Array<{ name: string; kind: string; line: number }> = [];
     for (const block of extractSfcScriptBlocks(content)) {

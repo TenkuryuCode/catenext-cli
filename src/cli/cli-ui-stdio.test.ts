@@ -156,8 +156,9 @@ describe("CLI stdio — validation, dry-run, NO_COLOR, and JSON output", () => {
       await writeFile(orchPath, stale, "utf8");
 
       const dryOut = h.cli(["sync", "--platform", "claude-code", "--dry-run"]);
+      expect(dryOut.replace(/\\/g, "/")).toContain("AGENTS.md");
       expect(dryOut.replace(/\\/g, "/")).toContain(".claude/agents/orchestrator.md");
-      expect(dryOut).toContain("(dry-run) 1 file akan berubah. Tidak ada yang ditulis.");
+      expect(dryOut).toContain("(dry-run) 2 file akan berubah. Tidak ada yang ditulis.");
       expect(await readFile(orchPath, "utf8")).toBe(stale);
     },
     slow(20_000),

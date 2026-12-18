@@ -36,7 +36,7 @@ import {
   MICRO_REINDEX_MAX_FILES,
 } from "./freshness.js";
 import { createImportResolver } from "./indexer-resolver.js";
-import { CODE_EXT, parseSymbols } from "./parser.js";
+import { INDEXABLE_EXT, parseSymbols } from "./parser.js";
 import { toRelInsideRoot } from "./resolvers/shared.js";
 
 const MAX_MICRO_GITIGNORE_BYTES = 64 * 1024;
@@ -256,7 +256,7 @@ export async function microReindexModifiedFiles(
       const rootMeta = rootMetaById.get(rootId);
       if (!rootMeta) return { applied: false, reindexed: 0, counts };
       const ext = extname(relInRoot).toLowerCase();
-      if (!CODE_EXT.has(ext)) return { applied: false, reindexed: 0, counts };
+      if (!INDEXABLE_EXT.has(ext)) return { applied: false, reindexed: 0, counts };
 
       const candidate = resolve(rootMeta.absRoot, relInRoot);
       if (toRelInsideRoot(rootMeta.absRoot, candidate) !== relInRoot) {
@@ -532,11 +532,17 @@ export async function microReindexModifiedFiles(
 
       db.exec(useSavepoint ? "RELEASE SAVEPOINT graph_micro_reindex" : "COMMIT");
     } catch (error) {
-      db.exec(
-        useSavepoint
-          ? "ROLLBACK TO SAVEPOINT graph_micro_reindex; RELEASE SAVEPOINT graph_micro_reindex"
-          : "ROLLBACK",
-      );
+      try {
+        if (db.isTransaction) {
+          db.exec(
+            useSavepoint
+              ? "ROLLBACK TO SAVEPOINT graph_micro_reindex; RELEASE SAVEPOINT graph_micro_reindex"
+              : "ROLLBACK",
+          );
+        }
+      } catch {
+        /* ignore rollback failure so the original error propagates */
+      }
       throw error;
     }
 

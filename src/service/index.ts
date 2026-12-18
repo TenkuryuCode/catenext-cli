@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import type {
   ApprovalCardOutcome,
   CatenextConfig,
@@ -16,14 +17,17 @@ import { ConfigError, readConfig } from "../core/config.js";
 import { LocalServiceError } from "../core/errors.js";
 import { scrubText } from "../core/scrubber.js";
 import type { LocalPermission, LocalTask } from "../core/state.js";
+import { checkGraphFreshness } from "../db/graph-index.js";
 import { LocalStore } from "../db/store.js";
 import {
   insertTaskEvents,
   type ReadTaskEventsOptions,
   type TaskEventRecord,
 } from "../db/task-events.js";
+import { isAutoReindexDisabled } from "../graph/auto-reindex.js";
 import type { UpsertEpicSummaryInput } from "../retention/index.js";
 import { approvalSnapshot, type PendingApprovalCard } from "./brief.js";
+import { AUTO_REINDEX_LOCK_TIMEOUT_MS, autoReindexStaleGraph } from "./brief-hints.js";
 import { callServiceTool } from "./call-tool.js";
 import { ensureSeed } from "./context.js";
 import {
@@ -65,6 +69,35 @@ export type {
 } from "./epic.js";
 export type { ReadTaskEventsOptions, TaskEventRecord };
 export { LocalServiceError };
+
+function readHandoffFreshnessHints(
+  db: DatabaseSync,
+  projectId: string,
+  taskId: string,
+): { filesModified: string[]; commitSha?: string } {
+  const row = db
+    .prepare("SELECT handoff_json FROM tasks WHERE project_id = ? AND id = ?")
+    .get(projectId, taskId) as { handoff_json: string | null } | undefined;
+  if (!row?.handoff_json) return { filesModified: [] };
+  try {
+    const parsed = JSON.parse(row.handoff_json) as {
+      files_modified?: unknown;
+      last_commit_hash?: unknown;
+    };
+    const filesModified = Array.isArray(parsed.files_modified)
+      ? parsed.files_modified.filter(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+        )
+      : [];
+    const commitSha =
+      typeof parsed.last_commit_hash === "string" && parsed.last_commit_hash.trim().length > 0
+        ? parsed.last_commit_hash.trim()
+        : undefined;
+    return { filesModified, commitSha };
+  } catch {
+    return { filesModified: [] };
+  }
+}
 
 /** Shared local orchestration boundary for standalone CLI and MCP processes. */
 export class LocalService {
@@ -329,7 +362,52 @@ export class LocalService {
       },
     );
     await ensurePrivateStateFile(existed, this.stateFile);
+    if (input.decision === "approve" && input.action === "approve" && !isAutoReindexDisabled()) {
+      await this.tryAutoReindexAfterApprove(freshConfig, input.taskId);
+    }
     return outcome;
+  }
+
+  private async tryAutoReindexAfterApprove(config: CatenextConfig, taskId: string): Promise<void> {
+    if (!existsSync(this.stateFile)) return;
+    try {
+      const projectId = config.project_id;
+      const store = new LocalStore(this.stateFile, {
+        lockTimeoutMs: AUTO_REINDEX_LOCK_TIMEOUT_MS,
+      });
+      const check = await store.inspect((db) => {
+        db.exec("PRAGMA busy_timeout = 0");
+        const indexed = db
+          .prepare("SELECT 1 FROM files WHERE project_id = ? LIMIT 1")
+          .get(projectId);
+        if (!indexed) return undefined;
+        const rootRows = db
+          .prepare("SELECT id, path FROM workspace_roots WHERE project_id = ? ORDER BY path, id")
+          .all(projectId) as Array<{ id: string; path: string }>;
+        const graphRoots = [
+          { rootId: null, dir: this.repoRoot },
+          ...rootRows.map((r) => ({ rootId: r.id, dir: r.path })),
+        ];
+        const hints = readHandoffFreshnessHints(db, projectId, taskId);
+        return {
+          graphRoots,
+          freshness: checkGraphFreshness(db, projectId, graphRoots, {
+            ttlMs: 0,
+            candidateFiles: hints.filesModified,
+            commitSha: hints.commitSha,
+          }),
+        };
+      });
+      if (check?.freshness.stale) {
+        await autoReindexStaleGraph(
+          { config, store, stateFile: this.stateFile },
+          check.graphRoots,
+          check.freshness,
+        );
+      }
+    } catch {
+      // Best-effort post-approval reindex: never fail an already-committed approval.
+    }
   }
 
   /** Seed default personas/docs/permissions once (idempotent). */
